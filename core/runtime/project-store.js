@@ -8,6 +8,7 @@ export function errorMessage(error) {
   if(error?.name==='AbortError')return '操作已取消'
   if(error?.code==='ENOENT')return '未找到本地文件，请确认工程路径'
   if(['EPERM','EACCES'].includes(error?.code))return '无法访问本地文件，请检查目录权限'
+  if(['EBUSY','ENOTEMPTY'].includes(error?.code))return '临时文件正被占用，请稍后重试'
   if(error?.code==='ERR_INVALID_URL')return '请填写有效的服务地址'
   if(message==='fetch failed')return '服务连接失败，请核对地址与网络'
   if(error instanceof SyntaxError)return '数据格式不完整，请检查文件或模型响应'
@@ -23,13 +24,24 @@ export function redact(value, keys = []) {
     return v.replace(/(?:["']?(?:api[_-]?key|token|secret|authorization)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:Bearer\s+)?[^\s,}]+)|sk-[\w.-]+|Bearer\s+\S+|api[_-]?key|token|secret|authorization)/ig,'[已隐藏]')
   }))
 }
+export function safeCleanup(target) {
+  if (!target) return
+  try {
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 })
+  } catch {
+    const timer = setTimeout(() => {
+      try { fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 }) } catch {}
+    }, 600)
+    timer.unref?.()
+  }
+}
 export function atomicWrite(file, data) {
   fs.mkdirSync(path.dirname(file), {recursive:true})
   const temp = file + '.' + randomUUID() + '.tmp'
   try {
     fs.writeFileSync(temp,data,{flag:'wx',mode:0o600})
     fs.renameSync(temp,file)
-  } finally { fs.rmSync(temp,{force:true}) }
+  } finally { safeCleanup(temp) }
 }
 export function createProjectStore(dataDir) {
   const file = name => path.join(dataDir,name+'.json')

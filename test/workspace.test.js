@@ -2,9 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import http from 'node:http'
+import {once} from 'node:events'
 import JSZip from 'jszip'
 import {startServer} from '../server/index.js'
 import {attachments} from '../server/attachments.js'
+import {errorMessage,safeCleanup} from '../core/runtime/project-store.js'
 
 test('附件扩展名、大小、数量、重名和压缩 PCB 摘要',async()=>{
   const file={name:'..\\...\\CON.txt',base64:Buffer.from('检查电源').toString('base64')}
@@ -67,4 +70,26 @@ test('本机目录配置、越界保护、工作目录切换与免电路板审�
   await api(folder,{path:task.workspaceDir})
   await api(folder,{path:path.join(dataDir,'workspace.json')},400)
   await api(folder,{path:projectsRoot},400)
+})
+
+test('临时目录安全清理、EBUSY 中文提示与桌面端端口释放重连',async t=>{
+  assert.equal(errorMessage({code:'EBUSY'}),'临时文件正被占用，请稍后重试')
+  const tmp=fs.mkdtempSync(path.resolve('tmp/verify/clean-'))
+  fs.writeFileSync(path.join(tmp,'a.txt'),'1')
+  assert.doesNotThrow(()=>safeCleanup(tmp))
+  assert.equal(fs.existsSync(tmp),false)
+  assert.doesNotThrow(()=>safeCleanup(path.join(tmp,'missing')))
+
+  const dataDir=fs.mkdtempSync(path.resolve('tmp/verify/port-'))
+  const projectsRoot=path.join(dataDir,'projects')
+  const holder=http.createServer((_,res)=>res.end('ok'))
+  await once(holder.listen(0,'127.0.0.1'),'listening')
+  const savedPort=holder.address().port
+  fs.writeFileSync(path.join(dataDir,'desktop-port.txt'),String(savedPort))
+  setTimeout(()=>{holder.closeAllConnections?.();holder.close()},160)
+  const {server,url}=await startServer({dataDir,projectsRoot,headless:true,rememberPort:true})
+  t.after(()=>{server.closeAllConnections();server.close()})
+  assert.equal(url,'http://127.0.0.1:'+savedPort)
+  const cfg=await (await fetch(url+'/api/workspace/config')).json()
+  assert.equal(cfg.temporaryOrigin,undefined)
 })

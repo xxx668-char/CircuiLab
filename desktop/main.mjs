@@ -13,6 +13,18 @@ const profile=path.join(base,'profile')
 fs.mkdirSync(profile,{recursive:true})
 app.setName('CircuiLab')
 app.setPath('userData',profile)
+if(!smoke){
+  if(!app.requestSingleInstanceLock()){
+    app.quit()
+    process.exit(0)
+  }
+  app.on('second-instance',()=>{
+    if(!win)return
+    if(win.isMinimized())win.restore()
+    win.show()
+    win.focus()
+  })
+}
 app.setPath('sessionData',profile)
 app.setPath('crashDumps',path.join(base,'crashes'))
 app.setPath('logs',path.join(base,'logs'))
@@ -73,7 +85,7 @@ async function launch(){
   app.quit()
 }
 app.on('window-all-closed',()=>app.quit())
-app.on('before-quit',()=>server?.close())
+app.on('before-quit',()=>{server?.closeAllConnections?.();server?.close()})
 launch().catch(e=>{
   console.error('CIRCUILAB_SMOKE_JSON:'+JSON.stringify({ok:false,pageErrors:[...pageErrors,e.message]}))
   app.exit(1)

@@ -3,6 +3,7 @@ import path from 'node:path'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {sexpr} from './board-loader.js'
+import {safeCleanup} from '../runtime/project-store.js'
 
 export function kicadStatus(){
   const base='C:/Program Files/KiCad'
@@ -25,7 +26,7 @@ export async function runKicadDrc(pcbFile,{signal,dataDir=path.dirname(pcbFile)}
     return {available:true,passed:issues.length+rats.length===0,drcCount:issues.length,ratlineCount:rats.length,
       groups:Object.entries(Object.groupBy(issues,v=>v.type)).map(([name,g])=>({name,count:g.length})),
       sampleViolations:[...issues,...rats].slice(0,12).map(v=>({...v,...v.items?.[0]?.pos}))}
-  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+  }finally{safeCleanup(dir)}
 }
 export function parseKicadFootprint(source){
   const text=source.trimStart().startsWith('(')?source:fs.readFileSync(source,'utf8')

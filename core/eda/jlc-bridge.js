@@ -4,6 +4,7 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {randomUUID} from 'node:crypto'
 import {makeBlank} from './auto-board/blank.js'
+import {safeCleanup} from '../runtime/project-store.js'
 const run=promisify(execFile)
 const policy=Object.freeze({headless:true,fallbackToVisible:false})
 const owned=new Map()
@@ -85,7 +86,7 @@ export async function invokeSession(sessionId,code,args={},{timeoutMs=90000,sign
   const file=path.join(dir,randomUUID()+'.js')
   fs.writeFileSync(file,code,{flag:'wx'})
   try{return await cli(['invoke','--session',id,'--timeout',String(timeoutMs),'--args',JSON.stringify(args),'--code-file',file],{...options,timeoutMs:timeoutMs+5000,signal})}
-  finally{fs.unlinkSync(file)}
+  finally{safeCleanup(file)}
 }
 export async function closeSession(sessionId){
   const id=String(sessionId),options=owned.get(id)
@@ -154,7 +155,7 @@ export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/cat
         }
         return [...items.values()]
       }finally{await closeSession(s.sessionId)}
-    }finally{fs.rmSync(dir,{recursive:true,force:true})}
+    }finally{safeCleanup(dir)}
   },signal)
 }
 export async function runNativeJlcDrc(projectDir,{withEdaLock=direct,signal,dataDir}={}){

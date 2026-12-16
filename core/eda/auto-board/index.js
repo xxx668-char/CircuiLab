@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {atomicWrite,redact} from '../../runtime/project-store.js'
+import {atomicWrite,redact,safeCleanup} from '../../runtime/project-store.js'
 import {parseBoardText,validateSchematic,sexpr} from '../board-loader.js'
 import * as cli from '../jlc-bridge.js'
 import {runKicadDrc} from '../kicad-bridge.js'
@@ -209,7 +209,7 @@ export async function designBoardOnJlc(options){
           geometry,diffPairs:geometry?.diffPairs||[]})
         if(!(e instanceof LayoutConflict)||attempt===3)throw e
         progress(5,'调整布局并重试',prevFeedback.summary)
-      }finally{fs.rmSync(path.dirname(trial),{recursive:true,force:true})}
+      }finally{safeCleanup(path.dirname(trial))}
     }
   }
   Object.assign(report,{repairHistory,diffPairs:report.geometry?.diffPairs||[],layers:design?.layers||Math.max(2,board.layers?.length||0)})

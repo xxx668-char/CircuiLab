@@ -75,8 +75,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.3.0')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.3.0')
+  assert.equal(await $('.brand small').innerText(),'v0.3.1')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.3.1')
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 4 \/ 4 项/)

@@ -131,7 +131,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.3.0'})
+        case 'GET /api/health':return send({ok:true,version:'0.3.1'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -218,9 +218,15 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   const preferred=Number.isInteger(saved)&&saved>=1024&&saved<=65535?saved:0
   let temporaryOrigin=false
   const listen=value=>once(server.listen(value,'127.0.0.1'),'listening')
-  try{await listen(port||preferred)}
-  catch(error){
-    if(!preferred||error.code!=='EADDRINUSE')throw error
+  let bound=false
+  for(let attempt=0;attempt<4;attempt++){
+    try{await listen(port||preferred);bound=true;break}
+    catch(error){
+      if(!preferred||error.code!=='EADDRINUSE')throw error
+      if(attempt<3)await new Promise(r=>setTimeout(r,150))
+    }
+  }
+  if(!bound){
     temporaryOrigin=true
     await listen(0)
   }

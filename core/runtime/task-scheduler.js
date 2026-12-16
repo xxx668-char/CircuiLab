@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import {createStateGraph} from './state-graph.js'
 import {buildPlan,planMarkdown} from './task-plan.js'
 import path from 'node:path'
-import {createProjectStore,createWorkspace,atomicWrite,redact,errorMessage} from './project-store.js'
+import {createProjectStore,createWorkspace,confinedWorkspace,conversation,nextRevision,atomicWrite,redact,errorMessage} from './project-store.js'
 
 function semaphore(limit) {
   if (!Number.isInteger(limit) || limit < 1) throw Error('并发数无效')
@@ -46,12 +46,30 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       requireApproval:meta.requireApproval===true,attachments:files.map(a=>a.info),
       created:Date.now(),status:'queued',progress:0,steps:[],output:''})
     const root=typeof projectsRoot==='function'?projectsRoot():projectsRoot
-    const workspace=state.workspaceDir=createWorkspace(root,state.title,id)
+    const continuing=meta.continueInWorkspace===true
+    const known=[...jobs.values()].map(j=>j.state).concat(store.recent())
+    const previous=continuing&&known.find(t=>meta.projectId?t.projectId===meta.projectId||t.id===meta.projectId:
+      meta.workspaceDir&&!path.relative(t.workspaceDir,meta.workspaceDir))
+    if(continuing&&meta.projectId&&!previous)throw Error('未找到当前工程')
+    const workspace=state.workspaceDir=continuing?confinedWorkspace(root,meta.workspaceDir||previous?.workspaceDir):createWorkspace(root,state.title,id)
+    if(previous&&path.relative(workspace,previous.workspaceDir))throw Error('工程目录不匹配')
+    if([...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir)))throw Error('工程仍在执行，请新建并行任务')
+    state.projectId=previous?.projectId||previous?.id||id
+    const history=conversation(workspace)
+    const {revision,revisionDir}=nextRevision(workspace)
+    state.revision=revision
+    const recent=history.slice(-8).map(t=>t.role+' '+t.content.slice(0,1000)).join('\n')
+    const append=(role,content)=>{
+      history.push(clean({role,content:String(content||''),revision,taskId:id,time:Date.now()}))
+      atomicWrite(path.join(workspace,'agent','conversation.json'),JSON.stringify(history,null,2))
+    }
+    append('user',request||state.title)
+    const uploadDir=revision===1?path.join(workspace,'uploads'):path.join(revisionDir,'uploads')
     for(const {info,bytes} of files){
       if(path.basename(info.name)!==info.name)throw Error('附件名无效')
-      atomicWrite(path.join(workspace,'uploads',info.name),bytes)
+      atomicWrite(path.join(uploadDir,info.name),bytes)
     }
-    if(meta.source){
+    if(meta.source&&!continuing&&meta.mode!=='design'){
       const {text,board,name}=meta.source
       atomicWrite(path.join(workspace,'board',text?'source'+path.extname(name):'snapshot.json'),text||JSON.stringify(board))
     }
@@ -77,10 +95,15 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const {output,...record}=state
       save('project.circuilab.json',record)
     }
-    const context={id,workspace,signal,emit,withEdaLock:fn=>withEdaLock(fn,signal)}
+    const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,withEdaLock:fn=>withEdaLock(fn,signal)}
     const graph=createStateGraph({initialState:'plan',onTransition:event=>trace.push(event),nodes:{
-      plan(){
+      async plan(){
         context.plan=state.plan=clean(buildPlan(state,metrics,request))
+        if(meta.prepare){
+          context.prepared=await meta.prepare(context)
+          Object.assign(state.plan,clean(context.prepared.plan))
+          state.plan.steps[0].title='生成 '+state.plan.backend+' 原理图和 PCB'
+        }
         save('plan.md',planMarkdown(state.plan))
         return {summary:state.plan.summary,next:'execute',pause:true}
       },
@@ -90,7 +113,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       },
       verify(){
         for(const a of state.attachments){
-          const digest=createHash('sha256').update(fs.readFileSync(path.join(workspace,'uploads',a.name))).digest('hex')
+          const digest=createHash('sha256').update(fs.readFileSync(path.join(uploadDir,a.name))).digest('hex')
           if(digest!==a.sha256)throw Error('附件校验失败')
         }
         const artifact=context.result?.artifact
@@ -107,7 +130,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     async function run(){
       emit('start',{started:Date.now(),status:'running'})
       const {resumeAt}=await graph.run(context,{signal})
-      // Planning is local. Only execution competes for a worker slot.
+      // Planning may query the model and library. Only execution competes for a worker slot.
       signal.throwIfAborted()
       const gate=state.requireApproval?Promise.withResolvers():null
       state.status=gate?'awaiting_approval':'queued'
@@ -122,6 +145,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         signal.removeEventListener('abort',gate.resolve)
         signal.throwIfAborted()
         context.note=state.note=clean(note)
+        if(context.note)append('user',context.note)
         emit('queued',{status:'queued'})
       }
       await acquire(async()=>{
@@ -139,8 +163,13 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         job.controller=null
         job.resume=null
         try{
+          append('assistant',state.error||state.result?.summary||state.status)
           if(state.error)save('report.md','# '+state.title+'\n\n'+state.error)
           persist()
+          for(const name of ['plan.md','report.md','trace.json','project.circuilab.json']){
+            const f=path.join(workspace,'agent',name)
+            if(fs.existsSync(f))atomicWrite(path.join(revisionDir,name),fs.readFileSync(f))
+          }
           store.saveTask(state)
         }catch(e){state.status='failed';state.error=clean(errorMessage(e))}
         emit('end')

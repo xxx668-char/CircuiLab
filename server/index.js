@@ -1,4 +1,5 @@
 import http from 'node:http'
+import {once} from 'node:events'
 import path from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import fs from 'node:fs'
@@ -6,19 +7,48 @@ import {randomUUID} from 'node:crypto'
 import {attachments,metrics} from './attachments.js'
 import {workspaceConfig,openFolder} from '../core/runtime/workspace.js'
 import {createTaskScheduler} from '../core/runtime/task-scheduler.js'
-import {createProjectStore,createWorkspace,safeName,atomicWrite,redact,errorMessage} from '../core/runtime/project-store.js'
+import {createProjectStore,createWorkspace,workspaceFile,conversation,confinedWorkspace,safeName,atomicWrite,redact,errorMessage} from '../core/runtime/project-store.js'
 import {loadSource,createSyntheticLargeBoard} from '../core/eda/board-loader.js'
-import {edaStatus} from '../core/eda/jlc-bridge.js'
-import {providers,listModels,ask} from '../core/llm/client.js'
-import {inspect,runEngineeringTask} from './engineering.js'
+import {kicadStatus} from '../core/eda/kicad-bridge.js'
+import {edaStatus,lookupCatalog} from '../core/eda/jlc-bridge.js'
+import {providers,listModels,testConnection} from '../core/llm/client.js'
+import {prepareEngineering,inspect,runEngineeringTask} from './engineering.js'
 import {sha256} from '../core/eda/modular-edit.js'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const web=path.join(root,'web')
-export async function startServer({dataDir=path.join(root,'data'),port=0,converter,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT}={}){
+export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
+  function project(id,dir){
+    const rows=[...tasks.list(),...store.recent()]
+    const row=rows.find(r=>id?r.projectId===id||r.id===id:dir&&r.workspaceDir&&!path.relative(dir,r.workspaceDir))
+    if(!row)throw Error('未找到已登记的工程')
+    const workspace=confinedWorkspace(config.root(),config.resolveFolder(row.workspaceDir))
+    if(dir&&path.relative(dir,workspace))throw Error('工程目录不匹配')
+    return {workspace,id:row.projectId||row.id,row}
+  }
+  async function latest({workspace,id,row}){
+    const entries=tasks.list().filter(t=>t.workspaceDir===workspace&&t.status==='completed')
+    const artifact=entries.find(t=>t.result?.artifact)?.result.artifact
+    const file=Array.isArray(artifact)?artifact[0]:artifact?.file
+    const candidate=file||['source.kicad_pcb','source.epcb2'].map(n=>workspaceFile(workspace,'board',n)).find(f=>fs.existsSync(f))
+    if(!candidate)return boards.get(row.boardId)
+    const src=await loadSource(workspaceFile(workspace,candidate))
+    if(artifact?.sha256&&artifact.sha256!==sha256(src.text))throw Error('修订文件校验失败')
+    const key=id+'-rev-'+(entries[0]?.revision||0)
+    const svg=workspaceFile(workspace,'agent','schematic-preview.svg')
+    Object.assign(src.board,{id:key,projectId:id,revision:entries[0]?.revision||0,workspaceDir:workspace,
+      schematicUrl:fs.existsSync(svg)?'/api/projects/'+id+'/schematic':undefined})
+    boards.set(key,src)
+    return src
+  }
   async function open(body){
+    if(body.projectId){
+      const source=await latest(project(body.projectId))
+      if(!source)throw Error('工程尚无板图')
+      return source.board
+    }
     if(body.fixture==='large-150'){
       const board={...createSyntheticLargeBoard(),id:'large-150'}
       boards.set(board.id,{board})
@@ -48,6 +78,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     }
     const record={id,path:path.resolve(file),workspaceDir,...metrics(board)}
     atomicWrite(path.join(workspaceDir,'agent','project.circuilab.json'),JSON.stringify(redact(record),null,2))
+    Object.assign(board,{projectId:id,workspaceDir})
     boards.set(id,source)
     store.remember(record)
     return board
@@ -73,19 +104,37 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         for await(const part of req){if((size+=part.length)>(url==='/api/tasks'?215:90)*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
       }
+      const resource=url.match(/^\/api\/projects\/([\w-]+)\/(conversation|schematic)$/)
+      if(req.method==='GET'&&resource){
+        const {workspace}=project(resource[1])
+        if(resource[2]==='conversation')return send(conversation(workspace))
+        const file=workspaceFile(workspace,'agent','schematic-preview.svg')
+        if(!fs.existsSync(file))return send({error:'暂无原理图'},404)
+        res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'no-store',
+          'Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'",'X-Content-Type-Options':'nosniff'})
+        return fs.createReadStream(file).pipe(res)
+      }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.1.0'})
-        case 'GET /api/workspace/config':return send(config.get())
+        case 'GET /api/health':return send({ok:true,version:'0.2.0'})
+        case 'GET /api/workspace/config':return send(temporaryOrigin?{...config.get(),temporaryOrigin}:config.get())
         case 'POST /api/workspace/config':return send(config.update(body.projectsRoot))
         case 'POST /api/workspace/open-folder':return send(await openFolder(config.resolveFolder(body.path),headless))
         case 'GET /api/providers':return send(providers())
-        case 'GET /api/eda/status':return send(edaStatus())
+        case 'GET /api/eda/status':return send({...edaStatus(),kicad:kicadStatus()})
+        case 'GET /api/catalog/search':{
+          const q=searchParams.get('q')?.trim()
+          if(!edaStatus().available&&lookup===lookupCatalog)return send({available:false,items:[],message:'未检测到嘉立创专业版 CLI'})
+          if(!q)return send({available:true,items:[]})
+          try{
+            const items=await lookup([q],{withEdaLock:tasks.withEdaLock,dataDir:path.join(dataDir,'catalog'),signal:AbortSignal.timeout(120000)})
+            return send({available:true,items})
+          }catch(e){return send({available:false,items:[],message:redact(errorMessage(e))})}
+        }
         case 'POST /api/llm/models':return send(await listModels(body))
         case 'POST /api/llm/test':{
           const workspace=path.join(dataDir,'checks',randomUUID())
           fs.mkdirSync(workspace,{recursive:true})
-          const reply=await ask(body,{prompt:'仅回复连接成功',workspace,signal:AbortSignal.timeout(45000)})
-          return send({ok:!!reply.summary})
+          return send(await testConnection(body,{workspace,signal:AbortSignal.timeout(45000)}))
         }
         case 'GET /api/boards/recent':return send(store.recent())
         case 'POST /api/boards/open':return send(await open(body))
@@ -96,19 +145,27 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
         case 'GET /api/tasks':return send(tasks.list())
         case 'POST /api/tasks':{
-          const src=boards.get(body.boardId)
+          const continuing=body.continueInWorkspace===true
+          const prior=continuing?project(body.projectId,body.workspaceDir):null
+          const src=prior?await latest(prior):boards.get(body.boardId)
+          if(prior)body.boardId=src?.board.id
           body.mode??='read'
           if(!['edit','read','design'].includes(body.mode))throw Error('任务模式无效')
           if(body.requireApproval!==undefined&&typeof body.requireApproval!=='boolean')throw Error('执行策略无效')
-          if(!src&&(body.boardId||body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
-          if(['design','edit'].includes(body.mode)&&!body.provider)throw Error('请先选择模型服务')
+          if(!src&&(body.boardId||!prior&&body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
+          if((body.mode==='edit'||body.mode==='design'&&!body.componentPlan)&&!body.provider)throw Error('请先选择模型服务')
           if(body.mode==='edit'&&!src?.text)throw Error('压力测试板仅用于检查')
           if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
           const files=await attachments(body.attachments,[body.apiKey])
           delete body.attachments
-          const {id}=tasks.start({title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
+          const {id}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
+            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup):undefined,title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
-            ctx=>runEngineeringTask(ctx,src,body),[body.apiKey])
+            async ctx=>{
+              const result=await runEngineeringTask(ctx,src,body)
+              if(result.artifact)result.projectId=ctx.projectId
+              return result
+            },[body.apiKey])
           return send(tasks.get(id),202)
         }
       }
@@ -131,7 +188,23 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       send({error:'未找到请求的资源'},404)
     }catch(e){send({error:redact(errorMessage(e),[body?.apiKey])},400)}
   })
-  await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve))
+  // Electron's localStorage is scoped to the full origin, including the loopback port.
+  const portFile=path.join(dataDir,'desktop-port.txt')
+  const reuse=rememberPort&&!port
+  const saved=reuse&&fs.existsSync(portFile)?Number(fs.readFileSync(portFile,'utf8')):0
+  const preferred=Number.isInteger(saved)&&saved>=1024&&saved<=65535?saved:0
+  let temporaryOrigin=false
+  const listen=value=>once(server.listen(value,'127.0.0.1'),'listening')
+  try{await listen(port||preferred)}
+  catch(error){
+    if(!preferred||error.code!=='EADDRINUSE')throw error
+    temporaryOrigin=true
+    await listen(0)
+  }
+  if(reuse&&!preferred){
+    try{atomicWrite(portFile,String(server.address().port))}
+    catch(error){server.close();throw error}
+  }
   return {server,resolveFolder:config.resolveFolder,url:'http://127.0.0.1:'+server.address().port}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

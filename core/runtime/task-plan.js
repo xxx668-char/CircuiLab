@@ -2,7 +2,7 @@ export function buildPlan(task,board,request) {
   const {title,mode,scope={},attachments}=task
   const targets=[...(scope?.refs||scope?.components||[]),...(scope?.nets||[])]
   if(scope?.bboxMm)targets.unshift('框选区域 '+JSON.stringify(scope.bboxMm))
-  const operation={edit:'在选定范围内调整走线并生成隔离修订',design:'生成 KiCad 原理图和 PCB',read:board?'检查几何间距、连通性与物料':'整理附件内容与需求'}[mode]||'处理工程请求'
+  const operation={edit:'在选定范围内调整走线并生成隔离修订',design:'核验器件并生成原理图和 PCB',read:board?'检查几何间距、连通性与物料':'整理附件内容与需求'}[mode]||'处理工程请求'
   const summary=board?board.name+' · '+board.width+' × '+board.height+' mm · '+board.components+' 器件 · '+board.nets+' 网络':
     (attachments.length?'根据上传的 '+attachments.length+' 份资料处理需求':'新建工程')
   return {title,summary,targets:targets.length?targets:[board?'全板':'工程需求'],attachments,
@@ -18,6 +18,7 @@ export function buildPlan(task,board,request) {
 export function planMarkdown(plan) {
   return ['# '+plan.title,plan.summary,'范围 · '+plan.targets.join('、'),'## 执行规划',
     ...plan.steps.map((s,i)=>(i+1)+'. '+s.title+' — '+s.detail),
+    ...(plan.catalogPreview?.length?['## BOM 与封装核对',...plan.catalogPreview.map(c=>[c.ref,c.role,c.part,c.footprint,c.pins.length+' 引脚'].join(' · '))]:[]),
     '## 附件',...plan.attachments.map(a=>'- '+a.name+' · '+a.size+' B\n'+(a.excerpt||a.warning||(a.board?JSON.stringify(a.board):''))),
     '## 注意事项',...plan.risks].join('\n\n')
 }

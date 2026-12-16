@@ -65,3 +65,32 @@ export function createWorkspace(projectsRoot,title,id) {
   return dir
 }
 
+
+export function confinedWorkspace(root,input){
+  if(!input||!path.isAbsolute(input)||path.relative(root,path.dirname(input))||
+    path.relative(input,fs.realpathSync.native(input)))throw Error('工程目录越界或包含链接')
+  for(const name of ['agent','board','uploads','revisions']){
+    const dir=path.join(input,name)
+    if(!fs.statSync(dir).isDirectory()||path.relative(dir,fs.realpathSync.native(dir)))throw Error('工程目录无效')
+  }
+  return path.resolve(input)
+}
+export function workspaceFile(workspace,...parts){
+  const file=path.resolve(workspace,...parts),rel=path.relative(workspace,file)
+  if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('工程文件越界')
+  let current=file
+  while(!fs.existsSync(current))current=path.dirname(current)
+  if(path.relative(current,fs.realpathSync.native(current)))throw Error('禁止读取链接文件')
+  return file
+}
+export function conversation(workspace){
+  const file=workspaceFile(workspace,'agent','conversation.json')
+  return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[]
+}
+export function nextRevision(workspace){
+  const root=path.join(workspace,'revisions')
+  const revision=1+Math.max(0,...fs.readdirSync(root).filter(n=>/^rev-\d+$/.test(n)).map(n=>Number(n.slice(4))))
+  const revisionDir=path.join(root,'rev-'+String(revision).padStart(3,'0'))
+  fs.mkdirSync(revisionDir)
+  return {revision,revisionDir}
+}

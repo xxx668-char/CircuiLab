@@ -50,5 +50,7 @@ test('回环服务集成 · 范围检查、模型修复、隔离改板与模块�
   const design=await job('design')
   assert.equal(design.result.artifact.length,2)
   assert.ok(design.result.artifact.every(f=>fs.existsSync(f)))
-  assert.deepEqual(await api('llm/test',options),{ok:true})
+  const check=await api('llm/test',options)
+  assert.ok(check.ok&&check.latencyMs>=0)
+  assert.equal(check.model,options.model)
 })

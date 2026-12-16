@@ -1,10 +1,12 @@
+import {bom,setupCatalog,setupSheet,planningView,showPart} from './library.js'
 import {attachFiles,encodeFile} from './attachments.js'
 import {icon,logo,artwork} from './art.js'
 import {createCanvas,colors} from './pcb-canvas.js'
+import {setupProviders} from './providers.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-let board,scope,active,toastTimer,providers=[],config=JSON.parse(localStorage.connections||'{}')
-const keys={},jobs=new Map(),cache=new Map(),feeds=new Set()
+let board,scope,active,toastTimer,providers=[],manager
+const jobs=new Map(),cache=new Map(),feeds=new Set()
 const busy=t=>['queued','running','awaiting_approval'].includes(t?.status)
 function toast(message){
   $('#toast').textContent=message;$('#toast').hidden=false
@@ -17,15 +19,18 @@ async function api(url,body){
   return data
 }
 const safe=fn=>async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}
-const tabs={launchpad:'启动台',workbench:'工作台',tasks:'任务舱',settings:'设置'}
+const tabs={launchpad:'启动台',workbench:'工作台',catalog:'器件库',tasks:'任务舱',settings:'设置'}
 $('#rail').innerHTML=logo+Object.entries(tabs).map(([k,v])=>'<button data-nav="'+k+'" title="'+v+'" aria-label="'+v+'">'+icon(k)+(k==='tasks'?'<span id="badge" hidden></span>':'')+'</button>').join('')+'<button id="themeToggle" data-theme-button></button><span id="edaStatusDot"></span>'
 all('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon))
 $('#dropzone').insertAdjacentHTML('beforeend',artwork())
+let returnView='launchpad'
 function navigate(view){
+  if(view==='catalog')returnView=$('[data-view=workbench]').hidden?'launchpad':'workbench'
   all('section[data-view]').forEach(el=>el.hidden=el.dataset.view!==view)
   all('#rail [data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===view))
   if(view==='launchpad')safe(recent)()
   if(view==='workbench')renderer.invalidate()
+  if(view==='settings')manager?.showProviders()
 }
 function theme(light){
   localStorage.theme=document.documentElement.dataset.theme=light?'light':'dark'
@@ -74,6 +79,14 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join(''):'选择器件、走线或网络查看属性'
   }
 })
+const loadSheet=setupSheet({safe,probe:ref=>{$('#spotlightInput').value=ref;renderer.spotlight(ref)}})
+setupCatalog({api,safe,back:text=>{
+  navigate(returnView)
+  if(returnView==='workbench')drawer('aiBtn',true)
+  const el=$(returnView==='workbench'?'#copilotInput':'#launchInput')
+  if(text)el.value+=(el.value?'\n':'')+text
+  el.focus()
+}})
 $('#single').onclick=renderer.toggle
 $('#spotlightInput').oninput=e=>board&&renderer.spotlight(e.target.value)
 const metrics=b=>b.width+' × '+b.height+' mm · '+(b.layers.length??b.layers)+'L · '+(b.components.length??b.components)+' 器件 · '+(b.nets.length??b.nets)+' 网络'
@@ -84,6 +97,8 @@ async function recent(){
 async function openBoard(args){
   const b=cache.get(args.cached)||await api('boards/open',args)
   cache.set(b.id,b);board=b
+  loadSheet(b.schematicUrl)
+  active=null;renderTasks()
   navigate('workbench');drawer('layerBtn',false);drawer('aiBtn',false)
   $('#blank').hidden=true;$('.minimap').hidden=false
   $('#boardTitle').textContent=b.name
@@ -114,32 +129,15 @@ for(const el of all('input[type=file]'))el.onchange=safe(async()=>{
 document.ondragover=e=>{e.preventDefault();$('#dropzone').classList.add('drag')}
 document.ondragleave=()=>$('#dropzone').classList.remove('drag')
 document.ondrop=safe(async e=>{e.preventDefault();document.ondragleave();await upload(e.dataTransfer.files[0])})
-const settings=id=>({provider:id,model:providers.find(p=>p.id===id)?.model,...config[id],apiKey:keys[id]})
-const groups={'cli-account':'账号直连',relay:'兼容中转站',api:'官方 API'}
-function renderSettings(){
-  $('#providers').innerHTML=Object.entries(groups).map(([g,title])=>'<div class="provider"><h3>'+title+'</h3>'+providers.filter(p=>p.group===g).map(p=>{
-    const c=settings(p.id)
-    return '<div class="row" data-provider="'+p.id+'"><strong>'+p.id+'</strong>'+
-      (g==='cli-account'?'<span class="dim">'+account(p)+'</span>':(g==='relay'?'<input type="url" aria-label="服务地址" placeholder="服务地址 /v1" value="'+esc(c.baseUrl||p.baseUrl)+'">':'')+'<input type="password" autocomplete="off" aria-label="密钥" placeholder="API 密钥">')+
-      '<input class="model" aria-label="模型名称" list="models-'+p.id+'" placeholder="模型名称" value="'+esc(c.model)+'"><datalist id="models-'+p.id+'"></datalist><button data-test>测试连接</button><button data-models>拉取模型列表</button></div>'
-  }).join('')+'</div>').join('')
-  for(const el of all('#providers input'))el.oninput=()=>{
-    const r=el.closest('.row'),id=r.dataset.provider
-    keys[id]=r.querySelector('[type=password]')?.value
-    const baseUrl=r.querySelector('[type=url]')?.value.trim()
-    config[id]={model:r.querySelector('.model').value.trim(),baseUrl}
-    const saved=Object.fromEntries(Object.entries(config).filter(([,c])=>!/[?#@]/.test(c.baseUrl||'')))
-    localStorage.connections=JSON.stringify(saved)
-    updateRuntime()
-  }
-}
 const account=p=>!p.available?'未安装':p.credentials?'已检测凭据':'待验证'
 async function updateRuntime(){
   const eda=await api('eda/status')
   $('#edaStatusDot').classList.toggle('ok',eda.available)
   $('#edaStatusDot').title='嘉立创 EDA 专业版 · '+(eda.available?'已检测到 CLI':'未检测到 CLI')
   const row=(i,n,v,ok)=>'<div class="row">'+icon(i)+n+'<span><b class="dot '+(ok?'ok':'')+'"></b>'+v+'</span></div>'
-  const n=Object.values(keys).filter(Boolean).length
+  const n=manager.apiCount()
+  $('#edaTools').innerHTML=row('chip','JLCEDA Pro CLI',eda.available?'已检测到':'未检测到',eda.available)+
+    row('workbench','KiCad CLI',eda.kicad.available?'已检测到':'未检测到',eda.kicad.available)
   $('#runtime').innerHTML=providers.filter(p=>p.group==='cli-account').map(p=>row('terminal',p.id,account(p),p.available&&p.credentials)).join('')+row('link','API 与中转站',n?'已配置 '+n+' 项':'未配置',n)+row('workbench','嘉立创 EDA 专业版',eda.available?'已检测到 CLI':'未安装',eda.available)
 }
 function composer(launch){
@@ -147,21 +145,22 @@ function composer(launch){
   host.innerHTML='<div class="composer"><input class="attachment-input" type="file" multiple hidden><div class="attachments"></div><button class="scope" hidden></button><textarea id="'+(launch?'launchInput':'copilotInput')+'" placeholder="'+(launch?'描述诊断目标、指定网络的改板需求，或要设计的电路模块…':'输入工程任务，可限定网络、位号或框选区域…')+'"></textarea><div class="actions">'+
     '<button class="upload" title="拖入附件或选择文件，每次最多 8 个，单个不超过 20 MiB">'+icon('clip')+'上传文件</button>'+
     '<select aria-label="执行策略" class="policy"><option value="auto">规划后自动执行</option><option value="approve">先规划后确认</option></select>'+
-    '<select aria-label="模型" class="service"><option value="">本地几何检查</option>'+providers.map(p=>'<option>'+p.id+'</option>').join('')+'</select>'+
+    '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理供应商…</button>'+
     '<select aria-label="思考强度" class="effort"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
+    '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版</option><option value="kicad">KiCad</option></select>'+
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
+  get('.mode').onchange=()=>get('.target').hidden=get('.mode').value!=='design'
   get('.effort').value=localStorage.effort||'medium'
-  get('.service').value=localStorage.service||''
-  for(const name of ['effort','service'])get('.'+name).onchange=()=>{
-    localStorage[name]=get('.'+name).value
-    all('.'+name).forEach(s=>s.value=localStorage[name])
+  get('.effort').onchange=()=>{
+    localStorage.effort=get('.effort').value
+    all('.effort').forEach(s=>s.value=localStorage.effort)
   }
   get('textarea').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'&&!get('.run').hidden)get('.run').click()}
   get('.run').onclick=safe(async()=>{
-    const prompt=get('textarea').value.trim(),provider=get('.service').value,mode=get('.mode').value
+    const prompt=get('textarea').value.trim(),profileId=get('.service').value,mode=get('.mode').value
     if(host.inert||get('.run').hidden)return
     if(!prompt)throw Error('请输入工程任务')
     if(!board&&mode!=='design'&&(!attachments.files.length||mode==='edit'))return choose()
@@ -169,7 +168,8 @@ function composer(launch){
     let job
     host.inert=true
     try{
-      job=await api('tasks',{boardId:board?.id,prompt,scope,mode,...settings(provider),reasoningEffort:get('.effort').value,
+      const current=!launch&&jobs.get(active)
+      job=await api('tasks',{boardId:board?.id,continueInWorkspace:!!current,projectId:current?.projectId,target:get('.target').value,prompt,scope,mode,...manager.settings(profileId),reasoningEffort:get('.effort').value,
         requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
       attachments.clear()
       get('textarea').value=''
@@ -182,7 +182,11 @@ const notes=new Map()
 function folderRow(dir){
   return dir?'<div class="workspace"><small>工作目录：'+esc(dir)+'</small><button data-folder="'+esc(dir)+'">'+icon('folder')+'打开目录</button></div>':''
 }
-function showRoot({projectsRoot}){
+function showRoot({projectsRoot,temporaryOrigin}){
+  if(temporaryOrigin){
+    $('.storage-note').textContent='原端口被占用，此窗口使用独立存储。请关闭其他实例后重启，以恢复原有配置。密钥在本机以明文保存。'
+    toast('原端口被占用，此窗口无法读取原有供应商配置')
+  }
   $('#projectsRoot').value=projectsRoot
   $('#activeRoot').textContent='当前目录：'+projectsRoot
   $('#openRoot').dataset.folder=projectsRoot
@@ -194,7 +198,7 @@ $('#saveRoot').onclick=safe(async()=>{
 function approvalCard(t){
   const p=t.plan
   return '<div class="plan-approval-card"><strong>执行规划</strong><p>'+esc(p.summary)+'</p>'+
-    '<p>范围 · '+esc(p.targets.join('、'))+'</p><ol>'+p.steps.map(s=>'<li><b>'+esc(s.title)+'</b><p>'+esc(s.detail)+'</p></li>').join('')+'</ol>'+
+    bom(p.catalogPreview)+'<p>范围 · '+esc(p.targets.join('、'))+'</p><ol>'+p.steps.map(s=>'<li><b>'+esc(s.title)+'</b><p>'+esc(s.detail)+'</p></li>').join('')+'</ol>'+
     p.attachments.map(a=>'<div class="plan-file">'+icon('clip')+esc(a.name)+(a.board?' · '+esc(metrics(a.board)):'')+
       (a.excerpt?'<details data-step="'+t.id+'-'+esc(a.name)+'"><summary>查看摘要</summary><pre>'+esc(a.excerpt)+'</pre></details>':'')+'</div>').join('')+
     '<p>'+esc(p.risks.join(' · '))+'</p>'+folderRow(t.workspaceDir)+
@@ -217,7 +221,7 @@ function taskCard(t,kind){
   const waiting=t.status==='awaiting_approval',running=busy(t)&&!waiting,current=t.steps.find(s=>['active','retry'].includes(s.status))
   const n=t.steps.filter(s=>s.status==='done').length
   const steps=t.steps.map((s,i)=>'<details class="step '+s.status+'" data-step="'+t.id+'-'+i+'"><summary>'+
-    ({pending:'○',active:'◉',done:'✓',retry:'↻',stopped:'✕',failed:'✕',cancelled:'✕'})[s.status]+'　'+(i+1)+'. '+s.label+
+    ({pending:'○',active:'◉',done:'✓',retry:'↻',stopped:'✕',failed:'✕',cancelled:'✕'})[s.status]+'　'+(i+1)+'. '+esc(s.label)+
     (s.ms!=null?'<time>'+s.ms+' ms</time>':'')+'</summary><pre>'+esc(s.summary||'等待工具输出')+(s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>').join('')
   const work='<div class="barline"><span>'+(current?'正在执行：'+current.label:status[t.status])+'</span><b>'+n+' / '+t.steps.length+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
   const fragment=t.output.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
@@ -237,15 +241,34 @@ function renderTasks(){
   const count=list.filter(busy).length
   $('#badge').hidden=!count;$('#badge').textContent=count
   const empty='<div class="empty"><svg class="wave" viewBox="0 0 190 46" fill="none" stroke="currentColor"><path d="M0 23h55l6-5 8 10 9-18 10 31 11-37 10 25 8-11 6 5h67" stroke-width="1.6"/><circle cx="132" cy="23" r="3" fill="var(--copper)" stroke="none"/></svg><strong>暂无运行中的任务</strong>提交工程任务后，可在这里查看进度</div>'
-  const open=all('details[open]').map(d=>d.dataset.step)
+  const open=all('details[open][data-step]').map(d=>d.dataset.step)
   $('#workspaces').innerHTML=list.filter(t=>t.workspaceDir).map(t=>'<div class="saved-task"><button class="subtle" data-jump="'+t.id+'">'+icon('tasks')+esc(t.title)+'</button>'+folderRow(t.workspaceDir)+'</div>').join('')
   $('#dock').innerHTML=list.slice(0,Math.max(count,4)).map(t=>taskCard(t,'dock')).join('')||empty
   $('#taskList').innerHTML=list.map(t=>taskCard(t,'list')).join('')||empty
   const strip=$('#strip'),left=strip.scrollLeft
-  strip.innerHTML='<button id="newTask" title="新并行任务">'+icon('plus')+'新并行任务</button>'+[...jobs.values()].sort((a,b)=>a.created-b.created).map((t,i)=>'<button data-jump="'+t.id+'" class="'+t.status+(t.id===active?' active':'')+'"><b class="dot"></b>#'+(i+1)+' '+esc(t.title.slice(0,8))+'</button>').join('')
+  strip.innerHTML='<button id="newTask" title="新并行任务">'+icon('plus')+'并行新任务</button>'+[...jobs.values()].sort((a,b)=>a.created-b.created).map((t,i)=>'<button data-jump="'+t.id+'" class="'+t.status+(t.id===active?' active':'')+'"><b class="dot"></b>#'+(i+1)+' '+esc(t.title.slice(0,8))+'</button>').join('')
   strip.scrollLeft=left
   $('#stream').innerHTML=active?taskCard(jobs.get(active),'stream'):'<div class="empty">选择网络或框选区域，限定本次任务的范围。</div>'
   const current=jobs.get(active)
+  const preview=$('#planPreview'),items=current?.plan?.catalogPreview
+  preview.hidden=current?.status!=='awaiting_approval'||!items?.length||!!board
+  if(!preview.hidden&&preview.dataset.job!==current.id){
+    preview.dataset.job=current.id
+    preview.innerHTML=planningView(items)
+    showPart(preview,items)
+    preview.onclick=e=>{
+      const value=e.target.closest('[data-preview]')?.dataset.preview
+      if(value!=null)showPart(preview,items,Number(value))
+    }
+  }
+  const thread=$('#thread')
+  thread.hidden=!current
+  if(current&&thread.dataset.revision!==current.id){
+    thread.dataset.revision=current.id
+    thread.open=false
+    $('#history').replaceChildren()
+  }
+  $('#continuity').textContent=current?'继续当前工程 · rev-'+String(current.revision||1).padStart(3,'0'):''
   $('.stop').hidden=!busy(current)||current.status==='awaiting_approval'
   $('#copilotComposer').hidden=current?.status==='awaiting_approval'
   $('#copilotComposer .run').hidden=busy(current)
@@ -254,8 +277,15 @@ function renderTasks(){
     input?.focus({preventScroll:true})
     input?.setSelectionRange(focused.selectionStart,focused.selectionEnd)
   }
-  all('details').forEach(d=>{if(open.includes(d.dataset.step))d.open=true})
+  all('details[data-step]').forEach(d=>{if(open.includes(d.dataset.step))d.open=true})
 }
+$('#thread').ontoggle=safe(async e=>{
+  const t=jobs.get(active)
+  if(!e.target.open||!t)return
+  const history=await api('projects/'+t.projectId+'/conversation')
+  if(active===t.id)$('#history').innerHTML=history.slice(-16).map(row=>
+    '<p><b>'+esc(row.role==='user'?'你':'副驾')+' · rev-'+esc(row.revision)+'</b><br>'+esc(row.content)+'</p>').join('')
+})
 function watch(id){
   if(feeds.has(id))return
   feeds.add(id)
@@ -264,7 +294,19 @@ function watch(id){
     const msg=JSON.parse(e.data)
     if(msg.task)jobs.set(id,msg.task)
     else if(msg.type==='delta')jobs.get(id).output+=msg.text
-    if(msg.type==='end')notes.delete(id)
+    if(msg.type==='end'){
+      notes.delete(id)
+      if(msg.task?.status==='completed'&&msg.task.result?.projectId&&id===active)
+        safe(async()=>{
+          const b=await api('boards/open',{projectId:msg.task.projectId})
+          if(id!==active)return
+          cache.set(b.id,b)
+          await openBoard({cached:b.id})
+          active=id;drawer('aiBtn',true);renderTasks()
+          $('#copilotComposer .mode').value='read'
+          $('#copilotComposer .target').hidden=true
+        })()
+    }
     // Park approval cards without consuming a browser HTTP connection.
     if(msg.type==='end'||msg.task?.status==='awaiting_approval'){
       events.close()
@@ -303,28 +345,21 @@ document.addEventListener('click',safe(async e=>{
   }
   if(d.jump){
     const t=jobs.get(d.jump)
-    if(t.boardId&&board?.id!==t.boardId)await openBoard({id:t.boardId,cached:t.boardId})
+    if(t.result?.projectId)await openBoard({projectId:t.projectId})
+    else if(t.boardId&&board?.id!==t.boardId){
+      if(t.boardId.includes('-rev-'))await openBoard({projectId:t.projectId})
+      else await openBoard({id:t.boardId,cached:t.boardId})
+    }
     active=t.id;navigate('workbench');drawer('aiBtn',true);renderTasks()
     $('#strip .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
-  }
-  if(d.test!==undefined||d.models!==undefined){
-    const row=el.closest('.row'),id=row.dataset.provider
-    const models=d.models!==undefined
-    el.disabled=true
-    try{
-      const res=await api('llm/'+(models?'models':'test'),settings(id))
-      if(models){
-        row.querySelector('datalist').innerHTML=res.map(n=>'<option value="'+esc(n)+'"></option>').join('')
-        row.querySelector('.model').focus()
-      }
-      toast(models?(id.endsWith('-cli')?'已载入命令行配置的模型':'已获取 '+res.length+' 个模型'):'连接成功')
-    }finally{el.disabled=false}
   }
 }))
 theme((window.circuilab?.theme||localStorage.theme)==='light')
 showRoot(await api('workspace/config'))
 providers=await api('providers')
-composer(true);composer(false);renderSettings();navigate('launchpad')
+composer(true);composer(false)
+manager=setupProviders({presets:providers,api,esc,safe,toast,refresh:safe(updateRuntime)})
+navigate('launchpad')
 for(const t of await api('tasks')){jobs.set(t.id,t);if(busy(t))watch(t.id)}
 renderTasks()
 await updateRuntime()

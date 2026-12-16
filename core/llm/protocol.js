@@ -1,5 +1,5 @@
 export const schema={type:'object',additionalProperties:false,required:['summary'],properties:{
-  summary:{type:'string'},net:{type:'string'},widthMm:{type:'number'},clearanceMm:{type:'number'},schematic:{type:'string'},pcb:{type:'string'}}}
+  summary:{type:'string'},tool:{type:'string'},args:{type:'object'},queries:{type:'array',items:{type:'string'}},design:{type:'object'},net:{type:'string'},widthMm:{type:'number'},clearanceMm:{type:'number'},schematic:{type:'string'},pcb:{type:'string'}}}
 export async function invokeStructuredStep(invoke,{signal,reasoningEffort='medium',onRetry}={}){
   for(const tier of ['tools','content','json']){
     signal?.throwIfAborted()
@@ -18,20 +18,37 @@ export async function invokeStructuredStep(invoke,{signal,reasoningEffort='mediu
 }
 export async function readCompletion(response,onDelta){
   if(!response.ok)throw Object.assign(Error('模型请求失败，HTTP '+response.status),{status:response.status})
-  if(!response.headers.get('content-type')?.includes('text/event-stream'))return response.json()
-  let buffer='',content='',args=''
+  if(!response.headers.get('content-type')?.includes('text/event-stream')){
+    const data=await response.json()
+    if(!Array.isArray(data.content))return data
+    return data.content.find(b=>b.type==='tool_use')?.input??
+      data.content.filter(b=>b.type==='text').map(b=>b.text).join('')
+  }
+  let buffer='',content='',args='',toolIndex,initialInput
+  function consume(line){
+    if(!line.startsWith('data:'))return
+    const data=line.slice(5).trim()
+    if(!data||data==='[DONE]')return
+    const event=JSON.parse(data)
+    if(event.type==='error')throw Error('模型流式请求失败')
+    if(event.content_block?.type==='tool_use'&&toolIndex===undefined){
+      toolIndex=event.index
+      initialInput=event.content_block.input
+    }
+    const delta=event.choices?.[0]?.delta??event.delta
+    const text=delta?.content??delta?.text??event.content_block?.text??''
+    const fragment=delta?.tool_calls?.[0]?.function?.arguments??
+      (toolIndex===undefined||event.index===toolIndex?delta?.partial_json:'')??''
+    content+=text
+    args+=fragment
+    if(text||fragment)onDelta?.(text||fragment)
+  }
   for await(const part of response.body.pipeThrough(new TextDecoderStream())){
     buffer+=part
     const lines=buffer.split(/\r?\n/)
     buffer=lines.pop()
-    for(const line of lines){
-      if(!line.startsWith('data:')||line.includes('[DONE]'))continue
-      const delta=JSON.parse(line.slice(5)).choices?.[0]?.delta
-      const text=delta?.content||''
-      const fragment=delta?.tool_calls?.[0]?.function?.arguments||''
-      content+=text;args+=fragment
-      if(text||fragment)onDelta?.(text||fragment)
-    }
+    for(const line of lines)consume(line)
   }
-  return args||content
+  consume(buffer)
+  return args||initialInput||content
 }

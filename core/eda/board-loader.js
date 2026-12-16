@@ -30,7 +30,7 @@ function finish(b) {
   b.nets=unique([...b.nets,...b.tracks,...b.pads,...b.vias].map(o=>typeof o==='string'?o:o.net))
   return b
 }
-function sexpr(text,kind='kicad_pcb'){
+export function sexpr(text,kind='kicad_pcb'){
   const stack=[[]]
   for(const [token] of text.matchAll(/"(?:\\.|[^"\\])*"|;[^\n]*|[()]|[^\s()";]+/g)){
     if(token==='('){const n=[];stack.at(-1).push(n);stack.push(n)}
@@ -71,7 +71,7 @@ export function parseKicad(text,name='板图.kicad_pcb'){
       const [x,y]=xy(o,'at'),angle=+child(o,'at')[3]||0
       const prop=k=>children(o,'property').find(p=>p[1]===k)?.[2]??children(o,'fp_text').find(p=>p[1]===k.toLowerCase())?.[2]
       const ref=prop('Reference')||'X'+(b.components.length+1)
-      const c={x,y,angle,ref,value:prop('Value')||o[1],layer,w:1,h:1}
+      const c={x,y,angle,ref,footprint:o[1],locked:o.includes('locked')||val(o,'locked')==='yes',value:prop('Value')||o[1],layer,w:1,h:1}
       for(const p of children(o,'pad')){
         const [dx,dy]=xy(p,'at'),[w,h]=xy(p,'size'),drill=+child(p,'drill').find((v,i)=>i>0&&Number.isFinite(+v))||0
         const pad={...place(c,dx,dy),w,h,ref,num:p[1],angle:-(+child(p,'at')[3]||0),net:net(p),drill,
@@ -96,16 +96,25 @@ export function parseKicad(text,name='板图.kicad_pcb'){
 const copper = i=>+i===1?'TOP':+i===2?'BOTTOM':+i===12?'ALL':i>=15&&i<=46?'INNER_'+(i-14):null
 export function records(text){
   return text.replace(/^\uFEFF/,'').split(/\|\s*(?=\{\s*"type"\s*:)|\r?\n/).flatMap((raw,index)=>{
-    const line=raw.trim().replace(/\|$/,'')
+    const line=raw.trim().replace(/(?<!\|)\|$/,'')
     if(!line)return []
     const sep=line.indexOf('||')
     if(sep<0)throw Error('无法识别第 '+(index+1)+' 条 EDA 记录')
     const {type,id}=JSON.parse(line.slice(0,sep))
-    return [{type,id,data:JSON.parse(line.slice(sep+2)),index}]
+    return [{type,id,data:JSON.parse(line.slice(sep+2)||'{}'),index}]
   })
 }
 export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
-  const b=empty(name),rows=records(text),mm=v=>+v*.0254
+  const b=empty(name),all=records(text),mm=v=>+v*.0254
+  const start=all.findLastIndex(r=>r.type==='DOCHEAD'&&r.data?.docType==='PCB')
+  const rows=all.slice(Math.max(0,start))
+  let fp
+  for(const row of all.slice(0,Math.max(0,start))){
+    if(row.type==='DOCHEAD'){
+      fp=row.data.docType==='FOOTPRINT'?[]:null
+      if(fp)library.set(row.data.uuid,fp)
+    }else if(fp)fp.push(row)
+  }
   const attrs=new Map(),pinNets=new Map()
   for(const {type,id,data:d} of rows){
     if(type==='ATTR'){
@@ -119,10 +128,19 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     }
   }
   function pad(d,c){
-    const p=d.defaultPad||{},w=mm(p.width||d.width||30),h=mm(p.height||d.height||30)
-    const x=mm(d.centerX),y=-mm(d.centerY),drill=mm(d.hole?.diameter||d.hole?.width||0)
+    const p=d.defaultPad||{};let w=mm(p.width||d.width||30),h=mm(p.height||d.height||30)
+    let x=mm(d.centerX),y=-mm(d.centerY),angle=d.padAngle||0
+    const drill=mm(d.hole?.diameter||d.hole?.width||0)
+    if(p.padType?.startsWith('POLY')&&p.path){
+      const points=p.path.flat(3).filter(Number.isFinite).map(mm)
+      const xs=points.filter((_,i)=>!(i%2)),ys=points.filter((_,i)=>i%2)
+      const u=(Math.max(...xs)+Math.min(...xs))/2,v=(Math.max(...ys)+Math.min(...ys))/2
+      w=Math.max(...xs)-Math.min(...xs);h=Math.max(...ys)-Math.min(...ys)
+      if(Math.hypot(u-x,v+y)<Math.hypot(u,v)){x=u;y=-v;angle=0}
+      else ({x,y}=place({x,y,angle},u,-v))
+    }
     b.pads.push({...c?place(c,x,y):{x,y},w,h,drill,round:p.padType==='ELLIPSE',num:d.num,ref:c?.ref,
-      angle:-(d.padAngle||0)-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
+      angle:-angle-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
       net:pinNets.get(c?.id+':'+d.num)||d.netName})
   }
   for(const {type,id,data:d,index} of rows){
@@ -131,7 +149,7 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     if(type==='LAYER'&&d.enabled!==false&&d.used!==false)b.layers.push(copper(d.layerId??id))
     if(type==='COMPONENT'){
       const a=attrs.get(id)||d.attrs||{}
-      const c={id,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
+      const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
       b.components.push(c)
       for(const r of library.get(a.Footprint)||[])if(r.type==='PAD'){
         pad(r.data,c)
@@ -186,6 +204,7 @@ async function project(entries){
 export async function loadSource(file,opts={}){
   const name=path.basename(file)
   const st=opts.buffer?null:await fs.stat(file)
+  if(st?.isFile()&&/\.eprj3$/i.test(name))return loadSource(path.join(path.dirname(file),'pcb','PCB1.epcb2'),opts)
   if(st?.isDirectory()){
     if(!/\.eprj3$/i.test(name))throw Error('请选择 .eprj3 工程目录')
     const entries=[]

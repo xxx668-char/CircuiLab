@@ -1,4 +1,5 @@
 const paths={
+ catalog:'M3 5h7v15H3zM6 8h1m6-3 5-1 4 15-5 1z',
  launchpad:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
  workbench:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
  tasks:'M10 5h11M10 12h11M10 19h11M3 5l1 1 3-3M3 12l1 1 3-3M3 19l1 1 3-3',

@@ -46,7 +46,7 @@ async function launch(){
   ipcMain.handle('project',async(event,dir)=>{
     if(event.sender!==web||event.senderFrame!==web.mainFrame)return
     const files=await dialog.showOpenDialog(win,dir?{title:'打开 .eprj3 工程目录',properties:['openDirectory']}:
-      {title:'打开本地工程',properties:['openFile'],filters:[{name:'PCB 工程',extensions:['epcb2','kicad_pcb','epro2','zip','PcbDoc']}]})
+      {title:'打开本地工程',properties:['openFile'],filters:[{name:'PCB 工程',extensions:['eprj3','epcb2','kicad_pcb','epro2','zip','PcbDoc']}]})
     return files.filePaths[0]
   })
   await win.loadURL(runtime.url)

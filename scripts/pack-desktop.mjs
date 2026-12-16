@@ -17,5 +17,8 @@ for(const [p,meta] of Object.entries(lock.packages)){
   if(!p.startsWith('node_modules/')||meta.dev)continue
   fs.cpSync(p,path.join(app,p),{recursive:true,filter:f=>!['test','tests','examples','.github'].includes(path.basename(f))})
 }
+const executable=path.join(dest,'CircuiLab.exe')
+if(!fs.statSync(executable).size||JSON.parse(fs.readFileSync(path.join(app,'package.json'))).version!==pkg.version)
+  throw Error('桌面程序或资源版本校验失败')
 fs.writeFileSync('dist/active.txt',dir+'\n')
-console.log(path.join(dest,'CircuiLab.exe'))
+console.log(executable)

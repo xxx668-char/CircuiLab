@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.1.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.2.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -28,26 +28,71 @@
 <section data-view="workbench" hidden>
 <div class="hud">
 <div class="boardName"><strong id="boardTitle">工作台</strong><span id="metrics"></span></div>
+<div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="schTab">原理图</button></div>
 <label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
 <div id="tools"></div>
 <button id="layerBtn"><i data-icon="layers"></i>图层</button><button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
 </div>
 <div class="stage"><div class="viewport">
-<canvas id="pcbCanvas"></canvas><button class="primary" data-open id="blank">打开本地工程</button>
+<canvas id="pcbCanvas"></canvas>
+<div id="planPreview" hidden></div><div id="schematic" hidden><div id="sheetPage"></div></div><button class="primary" data-open id="blank">打开本地工程</button>
 <div class="minimap" hidden><canvas id="minimapCanvas" width="168" height="116"></canvas></div>
 <div id="telemetry" hidden></div>
 <aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
-<aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3><div id="strip"></div><div id="stream"></div><div id="copilotComposer"></div></aside>
+<aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3><details id="thread" hidden><summary id="continuity"></summary><div id="history"></div></details><div id="strip"></div><div id="stream"></div><div id="copilotComposer"></div></aside>
 </div>
 <footer><span id="position"></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span></footer>
 </section>
+<section data-view="catalog" class="page" hidden><div class="wrap">
+<header><div><h1>器件库</h1><p>嘉立创专业版 · LCSC 云端选型</p></div><button id="catalogBack">返回指令</button></header>
+<form id="catalogForm"><input type="search" id="catalogQuery" placeholder="输入 C 编号、型号或关键词" maxlength="180" required aria-label="搜索器件"><button class="primary">搜索</button></form>
+<p id="catalogHint" role="status">选择器件可核对引脚、封装与制造商型号。</p><div id="catalogItems"></div>
+</div></section>
 <section data-view="tasks" class="page" hidden><div class="wrap"><header><h1>任务舱</h1><button data-nav="launchpad"><i data-icon="plus"></i>新建工程任务</button></header><div id="taskList"></div></div></section>
-<section data-view="settings" class="page" hidden><div class="wrap"><header><div><h1>模型与账号</h1><p>密钥仅保存在当前窗口内存中。服务地址、模型与思考强度保存在本机。</p></div></header><div class="provider" id="workspaceSettings"><h3><i data-icon="folder"></i>工程与工作目录</h3>
+<section data-view="settings" class="page" hidden><div class="wrap settings-wrap">
+<h1>设置</h1>
+<div class="settings-tabs" role="tablist" aria-label="设置">
+  <button role="tab" aria-selected="true" aria-controls="providerSettings"><i data-icon="layers"></i>供应商与模型</button>
+  <button role="tab" aria-selected="false" aria-controls="workspaceSettings"><i data-icon="folder"></i>工程与工作目录</button>
+  <button role="tab" aria-selected="false" aria-controls="edaSettings"><i data-icon="chip"></i>EDA 与扩展</button>
+</div>
+<div id="providerSettings" role="tabpanel">
+  <header><div><h3>我的供应商 <small id="profileCount"></small></h3><p>启用后，启动台与 AI 副驾将同步使用所选模型。</p></div>
+  <button class="primary" id="addProvider"><i data-icon="plus"></i>添加供应商</button></header>
+  <div id="providers"></div>
+  <p class="storage-note"><i data-icon="file"></i>配置和密钥以明文保存在此设备的本地存储中，请仅在可信设备上使用。</p>
+</div>
+<div role="tabpanel" class="panel" id="workspaceSettings" hidden><h3><i data-icon="folder"></i>工程与工作目录</h3>
 <div class="row"><label for="projectsRoot">工程总目录</label><input id="projectsRoot" spellcheck="false">
 <button class="primary" id="saveRoot">保存</button><button id="openRoot">打开总目录</button></div>
-<p id="activeRoot"></p></div><div id="providers"></div></div></section>
+<p id="activeRoot"></p><p>每个工程独立保存板图、附件、执行记录与修订。更改目录后，已有工程保留在原位置。</p></div>
+<div role="tabpanel" id="edaSettings" hidden>
+  <div class="panel"><h3><i data-icon="pulse"></i>本机工具检测<button id="refreshEda">重新检测</button></h3><div id="edaTools"></div></div>
+  <div class="panel"><h3><i data-icon="layers"></i>扩展</h3><p>MCP 服务与 Hardware Skills 插件将在此管理，暂未开放。</p></div>
+</div>
+</div></section>
 </main>
+<dialog id="addProviderModal" aria-labelledby="providerTitle">
+  <header><h3 id="providerTitle">添加供应商</h3><button class="subtle" id="closeProvider" aria-label="关闭"><i data-icon="close"></i></button></header>
+  <div class="provider-editor">
+    <div class="preset-picker">
+      <label class="search"><i data-icon="search"></i><input type="search" id="presetSearch" placeholder="搜索名称或接口地址" aria-label="搜索供应商" autocomplete="off"></label>
+      <div id="presetFilters"></div>
+      <div id="presetList"></div>
+    </div>
+    <form id="providerForm" autocomplete="off">
+      <label>配置名称<input id="profileLabel" required maxlength="80" placeholder="例如 主力中转站-GPT"></label>
+      <label>接口地址<input type="url" id="profileUrl" spellcheck="false" placeholder="https://example.com/v1"></label>
+      <label>API 密钥<input type="password" id="profileKey" autocomplete="new-password" spellcheck="false"></label>
+      <div class="model-field"><label for="profileModel">模型</label><button type="button" class="subtle" id="fetchModels"><i data-icon="pulse"></i>拉取实时模型</button>
+        <select id="profileModel"></select></div>
+      <label hidden>自定义模型 ID<input id="customModel" spellcheck="false" placeholder="输入模型 ID"></label>
+      <p role="status" id="providerFeedback"></p>
+      <div class="form-buttons"><button type="button" id="cancelProvider">取消</button><button class="primary" id="saveProvider">保存</button></div>
+    </form>
+  </div>
+</dialog>
 <input id="import" type="file" accept=".epcb2,.kicad_pcb,.zip,.epro2,.PcbDoc" hidden>
 <input id="dirImport" type="file" webkitdirectory hidden>
 <div id="toast" role="status" hidden></div>

@@ -1,47 +1,111 @@
 import {accountStatus,cliInvoke} from './cli-client.js'
 import {invokeStructuredStep,readCompletion,schema} from './protocol.js'
+
+const gpt=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']
+const gemini=['gemini-4-neon','gemini-4-carbon','gemini-4-hydrogen','gemini-3.5-flash-lite']
+const claude=['claude-5.5-opus','claude-5.5-sonnet','claude-5.5-haiku']
+const deepseek=['deepseek-v4-pro','deepseek-v4.1-flash','deepseek-reasoner','deepseek-chat']
+function preset(id,name,group,baseUrl,models,model=models[0]){
+  const supportsFetchModels=group!=='cli-account'
+  return {id,name,group,baseUrl,model,models,supportsFetchModels,requiresKey:supportsFetchModels&&id!=='custom'}
+}
 const registry=[
-  ['codex-cli','cli-account','gpt-6.3-astra'],['gemini-cli','cli-account','gemini-2.5-pro'],
-  ['relay','relay',''],['openrouter','relay','openai/gpt-5','https://openrouter.ai/api/v1'],['custom','relay',''],
-  ['deepseek','api','deepseek-reasoner','https://api.deepseek.com/v1'],
-  ['openai','api','gpt-5','https://api.openai.com/v1'],
-  ['gemini','api','gemini-2.5-pro','https://generativelanguage.googleapis.com/v1beta/openai'],
-  ['qwen','api','qwen-max','https://dashscope.aliyuncs.com/compatible-mode/v1'],
-  ['glm','api','glm-4.6','https://open.bigmodel.cn/api/paas/v4']
-].map(([id,group,model,baseUrl])=>({id,group,model,baseUrl}))
-export const providers=()=>registry.map(p=>p.group==='cli-account'?{...p,...accountStatus(p.id)}:p)
+  preset('codex-cli','Codex CLI（OpenAI 账号）','cli-account','',gpt),
+  preset('gemini-cli','Gemini CLI（Google 账号）','cli-account','',gemini),
+  preset('openai','OpenAI 官方','api','https://api.openai.com/v1',gpt),
+  preset('gemini','Google Gemini 官方','api','https://generativelanguage.googleapis.com/v1beta/openai',gemini),
+  preset('anthropic','Anthropic Claude','api','https://api.anthropic.com/v1',claude,claude[1]),
+  preset('deepseek','DeepSeek 官方','api','https://api.deepseek.com/v1',deepseek),
+  preset('qwen','通义千问 Qwen','api','https://dashscope.aliyuncs.com/compatible-mode/v1',['qwen-4-max','qwen4-35b-a3b','qwen3.8-flash']),
+  preset('glm','智谱 GLM','api','https://open.bigmodel.cn/api/paas/v4',['glm-5.4','glm-5.3','glm-5.3-flash']),
+  preset('openrouter','OpenRouter 聚合','relay','https://openrouter.ai/api/v1',
+    ['openai/'+gpt[0],'google/'+gemini[0],'anthropic/'+claude[1],'deepseek/'+deepseek[0]]),
+  preset('relay','兼容中转站（New API / One API）','relay','',[gpt[0],claude[1],gemini[0],deepseek[0]],''),
+  preset('custom','自定义 OpenAI 兼容接口','relay','',[],'')
+]
+export const providers=()=>registry.map(p=>({...p,models:[...p.models],...(!p.supportsFetchModels&&accountStatus(p.id))}))
+
 function config(opts){
   const p=registry.find(p=>p.id===opts.provider)
   if(!p)throw Error('请选择模型服务')
-  const model=opts.model||p.model
+  for(const field of ['apiKey','model','baseUrl','profileId']){
+    if(opts[field]!=null&&typeof opts[field]!=='string')throw Error('模型配置格式无效')
+  }
+  const model=opts.model?.trim()||p.model
   const reasoningEffort=opts.reasoningEffort||'medium'
   if(!['low','medium','high'].includes(reasoningEffort))throw Error('思考强度无效')
-  if(p.group==='cli-account')return {...opts,id:p.id,model,reasoningEffort}
-  const url=new URL(p.group==='relay'&&opts.baseUrl||p.baseUrl)
-  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))throw Error('中转站必须使用 HTTPS')
+  if(!p.supportsFetchModels)return {p,id:p.id,model,reasoningEffort}
+  const url=new URL(opts.baseUrl||p.baseUrl)
+  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('中转站必须使用 HTTPS')
   if(url.search||url.hash||url.username||url.password)throw Error('服务地址不能包含凭据或查询参数')
-  return {base:url.href.replace(/\/$/,''),model,reasoningEffort,headers:{'Content-Type':'application/json',Authorization:'Bearer '+(opts.apiKey||'')}}
+  const path=url.pathname.replace(/\/+$/,'')
+  const native=p.id==='anthropic'&&url.hostname==='api.anthropic.com'&&!path.endsWith('/chat/completions')
+  const base=url.origin+(native?'/v1':path.replace(/\/chat\/completions$/,''))
+  const headers={'Content-Type':'application/json'}
+  if(native){
+    headers['x-api-key']=opts.apiKey||''
+    headers['anthropic-version']='2023-06-01'
+  }else if(opts.apiKey)headers.Authorization='Bearer '+opts.apiKey
+  return {p,base,model,reasoningEffort,headers,native}
 }
+
 export async function listModels(opts){
   const c=config(opts)
-  if(c.id)return [c.model]
+  const safeId=id=>typeof id==='string'&&id.trim()&&!(opts.apiKey&&id.includes(opts.apiKey))
+  const fallback=()=>c.p.models.filter(safeId)
+  if(c.id)return fallback()
   const r=await fetch(c.base+'/models',{headers:c.headers,signal:AbortSignal.timeout(15000),redirect:'error'})
+  if(c.native&&[404,405,501].includes(r.status))return fallback()
   if(!r.ok)throw Error('模型列表获取失败，HTTP '+r.status)
-  return (await r.json()).data.map(p=>p.id)
+  const data=(await r.json().catch(()=>null))?.data
+  const ids=Array.isArray(data)?data.map(row=>row?.id).filter(safeId).map(id=>id.trim()):[]
+  if(!ids.length){
+    if(c.native)return fallback()
+    throw Error('服务未返回可用模型')
+  }
+  return [...new Set(ids)]
 }
-export async function ask(opts,{prompt,signal,workspace,onDelta,onRetry}){
-  const c=config(opts)
+
+const system='仅分析所给数据，不调用外部命令。用中文回复。'
+async function complete(c,{prompt,signal,workspace,onDelta},tier){
   if(!c.model)throw Error('请先设置模型名称')
-  const instruction='仅分析所给数据，不调用外部命令。用中文回复。根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(schema)+'\n'+prompt
-  return invokeStructuredStep(async({tier,reasoningEffort})=>{
-    if(c.id)return cliInvoke({...c,prompt:instruction,signal,workspace,onDelta})
-    const body={model:c.model,stream:true,reasoning_effort:reasoningEffort,messages:[{role:'user',content:instruction}]}
+  const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(schema):'')
+  const text=instruction+'\n'+prompt
+  if(c.id)return cliInvoke({...c,prompt:text,signal,workspace,onDelta})
+  const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?prompt:text}]}
+  if(c.native){
+    body.system=instruction
+    body.max_tokens=tier?8192:64
+    if(tier==='tools'){
+      body.tools=[{name:'engineering_result',input_schema:schema}]
+      body.tool_choice={type:'tool',name:'engineering_result'}
+    }
+  }else{
+    if(tier)body.reasoning_effort=c.reasoningEffort
     if(tier==='tools'){
       body.tools=[{type:'function',function:{name:'engineering_result',parameters:schema}}]
       body.tool_choice='required'
     }
     if(tier==='json')body.response_format={type:'json_object'}
-    const response=await fetch(c.base+'/chat/completions',{method:'POST',headers:c.headers,body:JSON.stringify(body),redirect:'error',signal})
-    return readCompletion(response,onDelta)
-  },{signal,reasoningEffort:c.reasoningEffort,onRetry})
+  }
+  const response=await fetch(c.base+(c.native?'/messages':'/chat/completions'),
+    {method:'POST',headers:c.headers,body:JSON.stringify(body),redirect:'error',signal})
+  return readCompletion(response,onDelta)
+}
+
+export async function testConnection(opts,context){
+  const c=config(opts)
+  if(opts.apiKey&&c.model.includes(opts.apiKey))throw Error('请检查模型名称')
+  const start=performance.now()
+  const reply=await complete(c,{...context,prompt:'仅回复连接成功'})
+  const message=reply?.choices?.[0]?.message??reply
+  if(!(typeof message==='string'?message.trim():message?.content||message?.tool_calls?.length||message?.summary))
+    throw Error('模型未返回内容')
+  return {ok:true,latencyMs:Math.round(performance.now()-start),model:c.model}
+}
+
+export async function ask(opts,context){
+  const c=config(opts)
+  return invokeStructuredStep(({tier})=>complete(c,context,tier),
+    {signal:context.signal,reasoningEffort:c.reasoningEffort,onRetry:context.onRetry})
 }

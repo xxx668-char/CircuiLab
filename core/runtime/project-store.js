@@ -99,9 +99,15 @@ export function conversation(workspace){
   const file=workspaceFile(workspace,'agent','conversation.json')
   return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[]
 }
+export function appendConversation(workspace,{role,content,revision,taskId},clean=redact){
+  const history=conversation(workspace)
+  history.push(clean({role,content:String(content||''),revision,taskId,time:Date.now()}))
+  atomicWrite(workspaceFile(workspace,'agent','conversation.json'),JSON.stringify(history,null,2))
+}
 export function nextRevision(workspace){
-  const root=path.join(workspace,'revisions')
+  const root=workspaceFile(workspace,'revisions')
   const revision=1+Math.max(0,...fs.readdirSync(root).filter(n=>/^rev-\d+$/.test(n)).map(n=>Number(n.slice(4))))
+  if(!Number.isSafeInteger(revision))throw Error('修订编号无效')
   const revisionDir=path.join(root,'rev-'+String(revision).padStart(3,'0'))
   fs.mkdirSync(revisionDir)
   return {revision,revisionDir}

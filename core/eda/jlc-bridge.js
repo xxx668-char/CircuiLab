@@ -3,8 +3,10 @@ import path from 'node:path'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {randomUUID} from 'node:crypto'
+import JSZip from 'jszip'
 import {makeBlank} from './auto-board/blank.js'
-import {safeCleanup} from '../runtime/project-store.js'
+import {atomicWrite,safeCleanup,workspaceFile} from '../runtime/project-store.js'
+import {records} from './board-loader.js'
 const run=promisify(execFile)
 const policy=Object.freeze({headless:true,fallbackToVisible:false})
 const owned=new Map()
@@ -186,6 +188,85 @@ export async function runNativeJlcDrc(projectDir,{withEdaLock=direct,signal,data
     }finally{await closeSession(s.sessionId)}
   },signal)
 }
+export function decodeJlcText(buf){
+  return (buf[0]===0xff&&buf[1]===0xfe?buf.subarray(2).toString('utf16le'):buf.toString('utf8')).replace(/^\uFEFF/,'')
+}
+
+// Serialized for the headless renderer. Keep binary conversion independent of Node.
+export async function readManufactureData(eda){
+  const boards=await eda.dmt_Board.getAllBoardsInfo()
+  const pcb=boards.find(b=>b.pcb)?.pcb
+  if(!pcb)throw Error('未找到 PCB 文档')
+  const tab=await eda.dmt_EditorControl.openDocument(pcb.uuid)
+  if(!tab||!await eda.dmt_EditorControl.waitForDocumentReady(tab,25000))throw Error('PCB 未就绪')
+  if(eda.dmt_SelectControl?.getCurrentDocumentInfo&&(await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid!==pcb.uuid)
+    throw Error('当前文档与目标 PCB 不匹配')
+  async function base64(file){
+    if(!file?.arrayBuffer)throw Error('未生成制造文件')
+    const bytes=new Uint8Array(await file.arrayBuffer()),chunks=[]
+    if(!bytes.length)throw Error('制造文件为空')
+    // All but the last chunk must be a multiple of three bytes for base64.
+    const size=3*8192
+    for(let i=0;i<bytes.length;i+=size)chunks.push(btoa(String.fromCharCode(...bytes.subarray(i,i+size))))
+    return chunks.join('')
+  }
+  const gerber=await eda.pcb_ManufactureData.getGerberFile('Gerber',false,'mm')
+  const pnp=await eda.pcb_ManufactureData.getPickAndPlaceFile('PickAndPlace','csv','mm')
+  const bom=await eda.pcb_ManufactureData.getBomFile('BOM','csv')
+  return {gerberBase64:await base64(gerber),gerberName:gerber?.name,pnpBase64:await base64(pnp),bomBase64:await base64(bom)}
+}
+
+export async function exportJlcManufactureFiles(projectDir,outDir,{withEdaLock=direct,signal,dataDir,pcbText}={}){
+  const dir=path.resolve(projectDir),out=path.resolve(outDir),parent=path.dirname(out)
+  if(path.basename(parent)!=='exports'||!/^pack-[\w-]+$/.test(path.basename(out)))throw Error('制造包目录无效')
+  const destination=name=>workspaceFile(path.dirname(parent),out,name)
+  const gerberZip=destination('Gerber_JLCEDA.zip'),bomFile=destination('BOM_JLCEDA.csv'),cplFile=destination('CPL_JLCEDA.csv')
+  const manifests=fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/\.eprj3$/i.test(e.name))
+  if(manifests.length!==1||path.relative(dir,fs.realpathSync.native(dir)))throw Error('需提供单个嘉立创工程清单')
+  const tempRoot=path.resolve(dataDir||parent)
+  for(const target of [tempRoot,out]){
+    const rel=path.relative(dir,target)
+    if(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep))throw Error('导出目录不能位于源工程内')
+  }
+  return withEdaLock(async()=>{
+    signal?.throwIfAborted()
+    fs.mkdirSync(tempRoot,{recursive:true})
+    const work=fs.mkdtempSync(path.join(tempRoot,'jlc-export-')),copy=path.join(work,'board')
+    try{
+      fs.cpSync(dir,copy,{recursive:true,filter:f=>{
+        if(fs.lstatSync(f).isSymbolicLink())throw Error('工程包含链接，无法导出')
+        return !/^source\.epcb2$/i.test(path.relative(dir,f))
+      }})
+      let expectedPcb
+      if(pcbText!=null){
+        const pcb=path.join(copy,'pcb','PCB1.epcb2')
+        const uuid=text=>records(text).findLast(r=>r.type==='DOCHEAD'&&r.data.docType==='PCB')?.data.uuid
+        const original=fs.readFileSync(pcb,'utf8'),id=uuid(original)
+        if(fs.readdirSync(path.dirname(pcb)).filter(n=>/\.epcb2$/i.test(n)).length!==1||
+          (original!==pcbText&&(!id||id!==uuid(pcbText))))throw Error('当前修订与工程 PCB 不匹配')
+        expectedPcb=id
+        atomicWrite(pcb,pcbText)
+      }
+      const session=await openHeadlessSession(path.join(copy,manifests[0].name),{dataDir:work,signal})
+      let result
+      try{
+        if(expectedPcb&&(session.pcbs?.length!==1||session.pcbs[0].uuid!==expectedPcb))throw Error('导出工程与目标 PCB 不匹配')
+        result=await invokeSession(session.sessionId,'return await ('+readManufactureData.toString()+')(eda)',{},{signal,timeoutMs:150000})
+      }finally{await closeSession(session.sessionId)}
+      const bytes=Buffer.from(result.gerberBase64,'base64')
+      const zip=await JSZip.loadAsync(bytes)
+      const gerberFiles=Object.keys(zip.files).filter(k=>!zip.files[k].dir)
+      if(!gerberFiles.length)throw Error('Gerber 压缩包为空')
+      const csv=encoded=>'\uFEFF'+decodeJlcText(Buffer.from(encoded,'base64'))
+      signal?.throwIfAborted()
+      atomicWrite(gerberZip,bytes)
+      atomicWrite(bomFile,csv(result.bomBase64))
+      atomicWrite(cplFile,csv(result.pnpBase64))
+      return {ok:true,gerberZip,gerberFiles,bomFile,cplFile}
+    }finally{safeCleanup(work)}
+  },signal)
+}
+
 export async function convertAltium(bytes,{dataDir,converter,withEdaLock=direct}={}){
   if(!edaStatus().available||!converter)throw Error('需要嘉立创 EDA 专业版和无界面 Altium 转换器，请先导出 KiCad 或 EPCB2 文件')
   const dir=path.join(dataDir,'conversion',randomUUID())

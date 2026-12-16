@@ -1,4 +1,8 @@
 const paths={
+ D:'M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4',
+ rotate:'M20 10a8 8 0 1 0-1 7M20 4v6h-6M9 9h6v6H9z',
+ diff:'M3 5h12v14H3zM18 5h3v3m0 3v2m0 3v3h-3M6 12h6m-3-3v6',
+ delivery:'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M8 5l9 4v4',
  catalog:'M3 5h7v15H3zM6 8h1m6-3 5-1 4 15-5 1z',
  launchpad:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
  workbench:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',

@@ -1,9 +1,10 @@
-import {box,pointDistance,selectBox,clearance,inBox} from './geometry.js'
+import {pointDistance,selectBox,clearance,inBox} from './geometry.js'
 export const colors={TOP:'#C05241',BOTTOM:'#3F76B3',INNER_1:'#389282',INNER_2:'#9A8542',pad:'#C8A25A',silk:'#8C9BAE',outline:'#94A3B8',alert:'#E05252'}
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
-export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
+export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveComponent,onClearDiff}){
   const ctx=canvas.getContext('2d'),mc=mini.getContext('2d')
-  let board,W,H,s=1,ox=0,oy=0,dirty=false,mode='V',focus='',target,drag,ruler,region,space=false
+  let board,W,H,s=1,ox=0,oy=0,dirty=false,mode='V',focus='',target,drag,ruler,region,space,diff
+  let components=new Map()
   let single=false,active='TOP',hidden=new Set(),cursor=[0,0],miniMap
   const lod=()=>s<6?'overview':s<=18?'mid':'detail'
   canvas.getLodLevel=lod
@@ -33,11 +34,75 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
   new ResizeObserver(resize).observe(canvas)
   function visible(o){return !o.layer||o.layer==='ALL'||!hidden.has(o.layer)&&(!single||active===o.layer)}
   function matches(o){return !focus||o.net===focus||o.ref===focus}
-  function show(o){ctx.globalAlpha=matches(o)?1:0.12}
+  function show(o){ctx.globalAlpha=matches(o)?1:(diff ? .55 : .12)}
   const world=(x,y)=>[(x-ox)/s,(y-oy)/s]
   function trace(c,line){
     c.moveTo(...line[0])
     for(let i=1;i<line.length;i++)c.lineTo(...line[i])
+  }
+  function setDiff(data){
+    diff=data
+    canvas.toggleAttribute('data-diff',!!diff)
+    invalidate()
+  }
+  // Geometry is in board space, but strokes and dashes stay legible at any zoom.
+  function pen(color,dashed=false,width=2){
+    ctx.strokeStyle=color
+    ctx.lineWidth=width/s
+    ctx.setLineDash(dashed?[6/s,4/s]:[])
+  }
+  function outline({x,y,w,h,angle,round}){
+    ctx.save()
+    ctx.translate(x,y);ctx.rotate((angle||0)*Math.PI/180)
+    if(round){ctx.beginPath();ctx.ellipse(0,0,w/2,h/2,0,0,Math.PI*2);ctx.stroke()}
+    else ctx.strokeRect(-w/2,-h/2,w,h)
+    ctx.restore()
+  }
+  function drawDiff(){
+    ctx.save()
+    function tracks(items,color,dashed){
+      pen(color,dashed,3)
+      ctx.beginPath()
+      for(const item of items){
+        const t=item.to??item
+        ctx.moveTo(t.x1,t.y1);ctx.lineTo(t.x2,t.y2)
+      }
+      ctx.stroke()
+    }
+    tracks(diff.removedTracks,'#E05252',true)
+    tracks(diff.addedTracks,'#22C55E',false)
+    tracks(diff.changedTracks,'#38BDF8',true)
+    for(const removed of [true,false]){
+      pen(removed?'#E05252':'#22C55E',removed)
+      for(const v of removed?diff.removedVias:diff.addedVias){
+        ctx.beginPath()
+        ctx.arc(v.x,v.y,Math.max(5/s,(v.w??v.diam??v.diameter)/2+2/s),0,2*Math.PI)
+        ctx.stroke()
+      }
+      for(const c of removed?diff.removedComponents:diff.addedComponents)outline(c)
+    }
+    for(const {ref,from,to} of diff.movedComponents){
+      const c=components.get(ref)
+      pen('#F59E0B',true)
+      if(c){
+        outline({...c,...from})
+        // A historical comparison may end at a different position than the live board.
+        if(Math.hypot(c.x-to.x,c.y-to.y)>.001||Math.abs((c.angle||0)-to.angle)>.001){
+          pen('#F59E0B',false,1.5)
+          outline({...c,...to})
+        }
+      }
+      const dx=to.x-from.x,dy=to.y-from.y,length=Math.hypot(dx,dy)
+      if(!length)continue
+      ctx.save()
+      ctx.translate(to.x,to.y);ctx.rotate(Math.atan2(dy,dx))
+      pen('#F59E0B',false,1.75)
+      const a=Math.min(8/s,length*.5)
+      ctx.beginPath();trace(ctx,[[-length,0],[0,0],[-a,-a*.55]])
+      trace(ctx,[[0,0],[-a,a*.55]]);ctx.stroke()
+      ctx.restore()
+    }
+    ctx.restore()
   }
   function draw(){
     const light=document.documentElement.dataset.theme==='light'
@@ -118,13 +183,23 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
       }
     }
     ctx.globalAlpha=1
+    if(diff)drawDiff()
     if(region){
       const {x1,y1,x2,y2}=region
       ctx.lineWidth=1.5/s;ctx.strokeStyle='#3B82F6';ctx.fillStyle='#3B82F622'
       ctx.fillRect(x1,y1,x2-x1,y2-y1);ctx.strokeRect(x1,y1,x2-x1,y2-y1)
     }
     let telemetry=''
-    if(ruler){
+    if(drag?.comp){
+      const {comp,pads,dxMm,dyMm}=drag
+      ctx.save()
+      ctx.translate(dxMm,dyMm)
+      pen('#F59E0B',true)
+      outline(comp)
+      for(const pad of pads)outline(pad)
+      ctx.restore()
+      telemetry='ΔX '+dxMm.toFixed(2)+'   ΔY '+dyMm.toFixed(2)+' mm'
+    }else if(ruler){
       const [a,b=ruler[0]]=ruler,dx=b[0]-a[0],dy=b[1]-a[1]
       ctx.strokeStyle='#3B82F6';ctx.lineWidth=2/s
       ctx.beginPath();trace(ctx,[a,b]);ctx.stroke()
@@ -158,33 +233,66 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
     }
     canvas.dataset.spotlight=focus
     onScope(ref?{refs:[ref.ref]}:net?{nets:[net]}:null)
-    onInspect(target||net&&{net,trackCount:board.tracks.filter(t=>t.net===net).length})
+    onInspect(target||net&&{net,trackCount:board.tracks.filter(t=>t.net===net).length},selectedComponent())
     invalidate()
   }
-  function tool(k){mode=k;ruler=null;onMode(k);canvas.style.cursor=k==='V'?'default':'crosshair';invalidate()}
+  function selectedComponent(){return target?.ref&&components.get(target.ref)}
+  function rotateSelected(){
+    const comp=selectedComponent()
+    if(comp&&!drag&&board.id!=='large-150')return onMoveComponent?.({ref:comp.ref,dxMm:0,dyMm:0,rotateDeg:90})
+  }
+  function cancelDrag(){
+    if(drag?.point)region=null
+    drag=null
+    invalidate()
+  }
+  function tool(k){
+    cancelDrag()
+    mode=k;ruler=null;onMode(k)
+    canvas.style.cursor=k==='D'?'move':k==='V'?'default':'crosshair'
+  }
   canvas.oncontextmenu=e=>e.preventDefault()
   canvas.onwheel=e=>{
     e.preventDefault()
-    if(!board)return
+    if(!board||drag)return
     const [x,y]=world(e.offsetX,e.offsetY)
     s=clamp(s*Math.exp(-e.deltaY*.0017),.05,220)
     ox=e.offsetX-x*s;oy=e.offsetY-y*s;invalidate()
   }
   canvas.onpointerdown=e=>{
-    if(!board)return
+    if(!board||!e.isPrimary||drag)return
     canvas.setPointerCapture(e.pointerId)
     const point=world(e.offsetX,e.offsetY)
     if(e.button||space){drag={pan:true,x:e.offsetX-ox,y:e.offsetY-oy};return}
     if(mode==='B'){spotlight('');drag={point};return}
     if(mode==='M'){ruler=ruler?.length===1?[ruler[0],point]:[point];invalidate();return}
     const [x,y]=point,hit={x1:x,y1:y,x2:x,y2:y}
+    if(mode==='D'){
+      const comp=board.components.find(p=>visible(p)&&inBox(p,hit))
+      spotlight(comp?.ref||'',comp)
+      if(comp&&board.id!=='large-150'){
+        drag={comp,start:point,dxMm:0,dyMm:0,pads:board.pads.filter(p=>p.ref===comp.ref)}
+      }
+      return
+    }
     const o=[...board.vias,...board.pads,...board.components].find(p=>visible(p)&&inBox(p,hit))||
       board.tracks.find(t=>visible(t)&&pointDistance(x,y,t)<t.width/2+3/s)
     spotlight(o?.net||o?.ref||'',o)
   }
   canvas.onpointermove=e=>{
+    if(!e.isPrimary)return
     cursor=world(e.offsetX,e.offsetY)
-    if(drag?.pan){ox=e.offsetX-drag.x;oy=e.offsetY-drag.y}
+    if(drag?.pan){
+      const x=e.offsetX-drag.x,y=e.offsetY-drag.y
+      if(space&&(x!==ox||y!==oy))space.moved=true
+      ox=x;oy=y
+    }
+    if(drag?.comp){
+      const units=e.altKey?20:4
+      const snap=d=>Math.round(d*units)/units
+      drag.dxMm=snap(cursor[0]-drag.start[0])
+      drag.dyMm=snap(cursor[1]-drag.start[1])
+    }
     if(drag?.point){
       const [a,b]=drag.point,[x,y]=cursor
       region={x1:Math.min(a,x),y1:Math.min(b,y),x2:Math.max(a,x),y2:Math.max(b,y)}
@@ -192,10 +300,15 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
     if(drag)invalidate()
     else onHud({cursor})
   }
-  canvas.onpointerup=()=>{
-    if(drag?.point&&region){onScope(selectBox(board,region));tool('V')}
-    drag=null
+  canvas.onpointerup=async e=>{
+    if(!e.isPrimary||!drag)return
+    const {comp,dxMm,dyMm,point}=drag
+    drag=null;invalidate()
+    if(point&&region){onScope(selectBox(board,region));tool('V')}
+    if(comp&&Math.hypot(dxMm,dyMm)>=.05&&onMoveComponent)
+      await onMoveComponent({ref:comp.ref,dxMm,dyMm,rotateDeg:0})
   }
+  canvas.onpointercancel=canvas.onlostpointercapture=e=>{if(e.isPrimary&&drag)cancelDrag()}
   function jump(e){
     if(!miniMap)return
     const {x,y,z}=miniMap
@@ -203,18 +316,38 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode}){
   }
   mini.onpointerdown=e=>{mini.setPointerCapture(e.pointerId);jump(e)}
   mini.onpointermove=e=>{if(e.buttons)jump(e)}
+  function shortcuts(e){
+    return board&&canvas.clientWidth&&canvas.clientHeight&&!document.querySelector('dialog[open],#schematic:not([hidden]),#planPreview:not([hidden])')&&
+      !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)&&!e.target.isContentEditable&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.isComposing
+  }
   window.addEventListener('keydown',e=>{
-    if(!canvas.clientWidth||!board||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.altKey)return
+    if(!shortcuts(e))return
     const k=e.key.toUpperCase()
-    if(k===' '){space=true;e.preventDefault()}
-    if(['V','M','B'].includes(k))tool(k)
-    if(k==='K')fit()
+    if(k===' '){
+      e.preventDefault()
+      if(!e.repeat)space={start:performance.now(),moved:!!drag}
+    }
+    if(e.repeat)return
+    if(['V','M','B','D'].includes(k))tool(k)
+    if((k==='K'||k==='F')&&!drag)fit()
+    if(k==='R')rotateSelected()
     if(k==='S'&&e.shiftKey)api.toggle()
-    if(k==='ESCAPE'){spotlight('');tool('V')}
+    if(k==='ESCAPE'){space=null;setDiff(null);onClearDiff?.();spotlight('');tool('V')}
   })
-  window.addEventListener('keyup',e=>{if(e.key===' ')space=false})
-  const api={fit,tool,spotlight,invalidate,getLodLevel:lod,
-    load(b){board=b;hidden.clear();single=false;active=b.layers[0];resize();tool('V');spotlight('');fit()},
+  window.addEventListener('keyup',e=>{
+    if(e.key!==' '||!space)return
+    const tap=!space.moved&&performance.now()-space.start<220
+    space=null
+    if(tap&&shortcuts(e))rotateSelected()
+  })
+  window.addEventListener('blur',()=>{space=null;cancelDrag()})
+  const api={fit,tool,spotlight,invalidate,getLodLevel:lod,setDiff,rotateSelected,
+    load(b,{preserve=false,ref=''}={}){
+      board=b;components=new Map(b.components.map(c=>[c.ref,c]))
+      space=null;setDiff(null)
+      if(!preserve){hidden.clear();single=false;active=b.layers[0];resize();fit()}
+      tool(preserve?mode:'V');spotlight(ref)
+    },
     toggle(){single=!single;invalidate()},
     layer(l,show){if(show===undefined){active=l;hidden.delete(l)}else if(show)hidden.delete(l);else hidden.add(l);invalidate()}
   }

@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.3.1</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.4.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -31,7 +31,16 @@
 <div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="schTab">原理图</button></div>
 <label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
 <div id="tools"></div>
+<button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i>旋转 90°</button>
 <button id="layerBtn"><i data-icon="layers"></i>图层</button><button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
+<button id="deliveryBtn" aria-haspopup="dialog" aria-controls="deliveryModal"><i data-icon="delivery"></i>交付与 DFM</button>
+</div>
+<div class="hud" id="revBar" hidden>
+  <label for="revSelect">修订</label><select id="revSelect"></select>
+  <button id="diffBtn" aria-pressed="false" disabled><i data-icon="diff"></i>对比 Diff</button>
+  <button id="rollbackBtn" disabled><i data-icon="clock"></i>回滚到此版</button>
+  <button id="diffBadge" hidden></button>
+  <small id="revisionInfo"></small>
 </div>
 <div class="stage"><div class="viewport">
 <canvas id="pcbCanvas"></canvas>
@@ -82,6 +91,30 @@
 </div>
 </div></section>
 </main>
+<dialog id="deliveryModal" aria-labelledby="deliveryTitle">
+  <header>
+    <h3 id="deliveryTitle"><i data-icon="delivery"></i>交付与 DFM</h3>
+    <small id="deliveryBoard"></small>
+    <button class="subtle" data-theme-button></button>
+    <button class="subtle" id="closeDelivery" aria-label="关闭"><i data-icon="close"></i></button>
+  </header>
+  <div class="delivery-grid">
+    <div class="delivery-panel">
+      <h3><i data-icon="pulse"></i>DFM 与基础库体检<button id="runDfm">运行 DFM 体检</button></h3>
+      <div id="dfmReport" role="status"></div>
+    </div>
+    <div class="delivery-panel">
+      <h3><i data-icon="folder"></i>本地打样交付包</h3>
+      <p>仅保存至当前工程 exports/ 目录，绝不自动上传或下单</p>
+      <label class="write-option"><input type="checkbox" id="includeNativeGerber" checked>包含嘉立创原生 Gerber / 钻孔压缩包</label>
+      <button id="exportPack" class="primary"><i data-icon="delivery"></i>生成本地交付包</button>
+      <div id="packStatus" role="status"></div>
+      <div id="packDetail"></div>
+      <h4>近期交付包</h4>
+      <div id="packHistory"></div>
+    </div>
+  </div>
+</dialog>
 <dialog id="addProviderModal" aria-labelledby="providerTitle">
   <header><h3 id="providerTitle">添加供应商</h3><button class="subtle" id="closeProvider" aria-label="关闭"><i data-icon="close"></i></button></header>
   <div class="provider-editor">

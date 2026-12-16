@@ -4,6 +4,7 @@ import {icon,logo,artwork} from './art.js'
 import {createCanvas,colors} from './pcb-canvas.js'
 import {setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
+import {setupDelivery} from './delivery.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 let board,scope,active,toastTimer,providers=[],manager
@@ -49,11 +50,14 @@ function drawer(name,open){
 }
 $('#aiBtn').onclick=()=>drawer('aiBtn')
 $('#layerBtn').onclick=()=>drawer('layerBtn')
-$('#tools').innerHTML=Object.entries({V:'选择',B:'框选区域',M:'测距',S:'单层聚焦',K:'适应画幅'}).map(([key,label])=>{
-  const shortcut=key==='S'?'⇧S':key
-  return '<button data-tool="'+key+'" title="'+label+' ('+shortcut+')">'+icon(key==='S'?'layers':key)+'<span>'+label+'</span><kbd>'+shortcut+'</kbd></button>'
+$('#tools').innerHTML=Object.entries({V:'选择',D:'拖拽',B:'框选区域',M:'测距',S:'单层聚焦',K:'适应画幅'}).map(([key,label])=>{
+  const shortcut=key==='S'?'⇧S':key==='K'?'K/F':key
+  const title=key==='D'?'拖拽器件 (D) · 按住 Alt 精调至 0.05 mm':label+' ('+shortcut+')'
+  return '<button data-tool="'+key+'" title="'+title+'">'+icon(key==='S'?'layers':key)+'<span>'+label+'</span><kbd>'+shortcut+'</kbd></button>'
 }).join('')
 const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
+  onMoveComponent:safe(moveComponent),
+  onClearDiff:clearDiff,
   onScope(value){
     scope=value
     const word=scope?.refs?.[0]||scope?.nets?.[0]
@@ -75,9 +79,11 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     all('#single,[data-tool="S"]').forEach(el=>el.classList.toggle('active',single))
     all('[data-layer]').forEach(el=>el.classList.toggle('active',el.dataset.layer===active))
   },
-  onInspect(o){
+  onInspect(o,component){
+    selectedRef=component?.ref
+    updateRevisionControls()
     const labels={ref:'位号',value:'器件',num:'焊盘',layer:'所在层',net:'网络',trackCount:'走线段数',x:'X',y:'Y',x1:'起点 X',y1:'起点 Y',x2:'终点 X',y2:'终点 Y',width:'线宽',w:'宽度',h:'高度',gap:'最小间距',drill:'孔径'}
-    $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join(''):'选择器件、走线或网络查看属性'
+    $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join('')+(component?'<div>角度　'+Number(component.angle||0)+'°</div>':''):'选择器件、走线或网络查看属性'
   }
 })
 const loadSheet=setupSheet({safe,probe:ref=>{$('#spotlightInput').value=ref;renderer.spotlight(ref)}})
@@ -95,14 +101,105 @@ async function recent(){
   const list=await api('boards/recent')
   $('#recent').innerHTML=list.length?list.map(b=>'<div class="board-project"><button class="recent" data-recent="'+b.id+'"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></button>'+folderRow(b.workspaceDir)+'</div>').join(''):'<div class="empty">'+icon('folder')+'打开过的本地工程会显示在这里</div>'
 }
-async function openBoard(args){
-  const b=cache.get(args.cached)||await api('boards/open',args)
-  cache.set(b.id,b);board=b
+const revSelect=$('#revSelect'),diffBadge=$('#diffBadge')
+let revisions=[],selectedRef,saving=false,diffRequest=0,opening=0
+const getProjectId=()=>board?.id!=='large-150'&&board?.projectId
+const projectRoute=()=> 'projects/'+getProjectId()+'/'
+function updateRevisionControls(){
+  const selected=revisions[revSelect.selectedIndex],latest=revisions.at(-1)
+  $('#rotateBtn').disabled=saving||!getProjectId()||!selectedRef
+  $('#deliveryBtn').disabled=saving
+  revSelect.disabled=saving||!latest
+  $('#diffBtn').disabled=saving||revSelect.selectedIndex<1
+  $('#rollbackBtn').disabled=saving||!selected||selected===latest
+  $('#revisionInfo').textContent=selected?'当前 '+latest.id+' · '+(selected===latest?'':'所选 '+selected.id+' · ')+selected.summary:''
+}
+function clearDiff(){
+  diffRequest++
+  renderer.setDiff(null)
+  diffBadge.hidden=true
+  $('#diffBtn').setAttribute('aria-pressed','false')
+}
+function showRevisions(list){
+  revisions=list
+  revSelect.replaceChildren(...list.map(r=>new Option(r.id+(r.revision===0?' 原图':''),r.id)))
+  revSelect.selectedIndex=list.length-1
+  $('#revBar').hidden=!getProjectId()
+  clearDiff()
+  updateRevisionControls()
+}
+revSelect.onchange=()=>{clearDiff();updateRevisionControls()}
+$('#rotateBtn').onclick=renderer.rotateSelected
+diffBadge.onclick=clearDiff
+$('#diffBtn').onclick=safe(async()=>{
+  if(!diffBadge.hidden)return clearDiff()
+  const request=++diffRequest
+  const from=revisions[0].id,to=revSelect.value
+  const data=await api(projectRoute()+'diff?'+new URLSearchParams({from,to}))
+  if(request!==diffRequest)return
+  const d=data.summary
+  renderer.setDiff(data)
+  $('#diffBtn').setAttribute('aria-pressed','true')
+  diffBadge.hidden=false
+  diffBadge.title=from+' → '+to
+  diffBadge.innerHTML='<span class="added">新增 '+(d.addedComponents+d.addedTracks+d.addedVias)+'</span> · '+
+    '<span class="removed">删除 '+(d.removedComponents+d.removedTracks+d.removedVias)+'</span> · '+
+    '<span class="moved">移动 '+d.movedCount+'</span> · <span class="changed">改线 '+d.changedTracks+'</span> · 撤回对比 ×'
+})
+async function saveRevision(action){
+  if(!getProjectId()||saving)return
+  saving=true;updateRevisionControls()
+  const original=board
+  try{await action(original)}
+  finally{saving=false;updateRevisionControls()}
+}
+async function moveComponent(change){
+  await saveRevision(async original=>{
+    const result=await api('boards/edit-component',{projectId:board.projectId,boardId:board.id,...change})
+    if(board!==original)return
+    await openBoard({projectId:original.projectId},{loaded:result.board,ref:change.ref})
+    if(board===result.board)toast('已保存为 '+result.revisionId+'，AI 副驾将基于新布局继续工作')
+  })
+}
+$('#rollbackBtn').onclick=safe(()=>saveRevision(async original=>{
+  const targetRevision=revSelect.value
+  const result=await api(projectRoute()+'rollback',{targetRevision})
+  if(board!==original)return
+  await openBoard({projectId:original.projectId})
+  if(board?.projectId===original.projectId)toast('已恢复至 '+targetRevision+'（生成最新修订 '+result.revisionId+'）')
+}))
+async function openFolder(path){
+  const result=window.circuilab?await window.circuilab.openPath(path):await api('workspace/open-folder',{path})
+  if(!result.opened)toast(result.path)
+  return result
+}
+setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder})
+async function openBoard(args,{loaded,ref,title}={}){
+  const request=++opening
+  let b=loaded||cache.get(args.cached)||await api('boards/open',args)
+  const list=b.projectId?await api('projects/'+b.projectId+'/revisions'):[]
+  // Re-importing a known file returns its source, while edits always apply to the latest board.
+  if(list.at(-1)?.revision>(b.revision??0)){
+    title??=b.name
+    b=await api('boards/open',{projectId:b.projectId})
+  }
+  if(request!==opening)return
+  const sameProject=b.projectId&&b.projectId===board?.projectId
+  if(sameProject)title??=$('#boardTitle').textContent
+  if(b.projectId)cache.set(b.projectId,b)
+  else cache.set(b.id,b)
+  board=b
+  showRevisions(list)
+  if(ref&&loaded===b&&sameProject){
+    if(active&&jobs.get(active)?.projectId!==b.projectId){active=null;renderTasks()}
+    renderer.load(b,{preserve:true,ref})
+    return
+  }
   loadSheet(b.schematicUrl)
   active=null;renderTasks()
   navigate('workbench');drawer('layerBtn',false);drawer('aiBtn',false)
   $('#blank').hidden=true;$('.minimap').hidden=false
-  $('#boardTitle').textContent=b.name
+  $('#boardTitle').textContent=title||b.name
   $('#metrics').textContent=metrics(b)
   $('#targets').innerHTML=[...b.nets,...b.components.map(c=>c.ref)].map(n=>'<option value="'+esc(n)+'"></option>').join('')
   $('#layers').innerHTML=b.layers.map(l=>'<label><input type="checkbox" checked data-visible="'+esc(l)+'"><button data-layer="'+esc(l)+'"><span class="dot" style="background:'+(colors[l]||colors.INNER_1)+'"></span>'+esc(l)+'</button></label>').join('')
@@ -175,7 +272,9 @@ function composer(launch){
     host.inert=true
     try{
       const current=!launch&&jobs.get(active)
-      job=await api('tasks',{boardId:board?.id,continueInWorkspace:!!current,projectId:current?.projectId,target:get('.target').value,prompt,scope,mode,...manager.settings(profileId),reasoningEffort:get('.effort').value,
+      const projectId=!launch?(current?.projectId||board?.projectId):undefined
+      if(!launch&&saving)throw Error('正在保存修订，请稍后再提交')
+      job=await api('tasks',{boardId:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,prompt,scope,mode,...manager.settings(profileId),reasoningEffort:get('.effort').value,
         requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
       attachments.clear()
       get('textarea').value=''
@@ -335,8 +434,8 @@ function watch(id){
         safe(async()=>{
           const b=await api('boards/open',{projectId:msg.task.projectId})
           if(id!==active)return
-          cache.set(b.id,b)
-          await openBoard({cached:b.id})
+          await openBoard({projectId:b.projectId},{loaded:b})
+          if(board!==b)return
           active=id;drawer('aiBtn',true);renderTasks()
           $('#copilotComposer .mode').value='read'
           $('#copilotComposer .target').hidden=true
@@ -356,10 +455,7 @@ document.addEventListener('click',safe(async e=>{
   if(!el)return
   const d=el.dataset
   if(d.nav){$('#toast').hidden=true;navigate(d.nav)}
-  if(d.folder){
-    const result=window.circuilab?await window.circuilab.openPath(d.folder):await api('workspace/open-folder',{path:d.folder})
-    if(!result.opened)toast(result.path)
-  }
+  if(d.folder)await openFolder(d.folder)
   if(d.approve){
     el.disabled=true
     try{await api('tasks/'+d.approve+'/approve',{note:notes.get(d.approve)})}
@@ -367,7 +463,7 @@ document.addEventListener('click',safe(async e=>{
   }
   if(d.open!==undefined)await choose()
   if(d.themeButton!==undefined)theme(localStorage.theme!=='light')
-  if(d.recent)await openBoard({id:d.recent})
+  if(d.recent)await openBoard({projectId:d.recent},{title:el.querySelector('b').textContent})
   if(d.close)drawer(d.close,false)
   if(d.tool)d.tool==='K'?renderer.fit():d.tool==='S'?renderer.toggle():renderer.tool(d.tool)
   if(d.layer){renderer.layer(d.layer);el.closest('label').querySelector('input').checked=true}

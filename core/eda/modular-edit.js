@@ -151,11 +151,12 @@ export function applyComponentMove(input,{ref,dxMm=0,dyMm=0,rotateDeg=0},opts={}
       const pads=post.pads.filter(p=>p.ref===ref)
       for(const p of [moved,...pads]){
         const r=box(p)
-        if(!post.estimatedBounds&&!inside(r,{x1:.42,y1:.42,x2:b.width-.42,y2:b.height-.42})||scope.bboxMm&&!inside(r,scope.bboxMm))return false
+        if(!post.estimatedBounds&&!inside(r,{x1:.42,y1:.42,x2:b.width-.42,y2:b.height-.42})||scope.bboxMm&&!inside(r,scope.bboxMm))
+          throw Error('器件超出范围或距板边不足 0.42 mm，已回滚')
         const margin={x1:r.x1-gap,x2:r.x2+gap,y1:r.y1-gap,y2:r.y2+gap}
         if([...post.components,...post.pads,...post.holes,...post.vias].some(a=>a.ref!==ref&&
-          (a.layer==='ALL'||a.layer===p.layer||p.layer==='ALL')&&overlaps(margin,box(a))))return false
-        if(p!==moved&&post.tracks.some(t=>(t.layer===p.layer||p.layer==='ALL')&&(!p.net||t.net!==p.net)&&clearance(t,p)<gap))return false
+          (a.layer==='ALL'||a.layer===p.layer||p.layer==='ALL')&&overlaps(margin,box(a))))throw Error('器件与其他器件、焊盘或孔发生碰撞或间距不足，已回滚')
+        if(p!==moved&&post.tracks.some(t=>(t.layer===p.layer||p.layer==='ALL')&&(!p.net||t.net!==p.net)&&clearance(t,p)<gap))throw Error('焊盘与走线发生碰撞或间距不足，已回滚')
       }
       return true
     }}

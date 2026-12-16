@@ -72,6 +72,8 @@ export function parseKicad(text,name='板图.kicad_pcb'){
       const prop=k=>children(o,'property').find(p=>p[1]===k)?.[2]??children(o,'fp_text').find(p=>p[1]===k.toLowerCase())?.[2]
       const ref=prop('Reference')||'X'+(b.components.length+1)
       const c={x,y,angle,ref,footprint:o[1],locked:o.includes('locked')||val(o,'locked')==='yes',value:prop('Value')||o[1],layer,w:1,h:1}
+      const part=prop('LCSC Part #')||prop('LCSC')||prop('Supplier Part')
+      if(part)c.part=part
       for(const p of children(o,'pad')){
         const [dx,dy]=xy(p,'at'),[w,h]=xy(p,'size'),drill=+child(p,'drill').find((v,i)=>i>0&&Number.isFinite(+v))||0
         const pad={...place(c,dx,dy),w,h,ref,num:p[1],angle:-(+child(p,'at')[3]||0),net:net(p),drill,
@@ -150,6 +152,8 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     if(type==='COMPONENT'){
       const a=attrs.get(id)||d.attrs||{}
       const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
+      c.footprint=a['Supplier Footprint']||a['Footprint Name']||a.Footprint
+      c.part=a['Supplier Part']||a.LCSC
       b.components.push(c)
       for(const r of library.get(a.Footprint)||[])if(r.type==='PAD'){
         pad(r.data,c)

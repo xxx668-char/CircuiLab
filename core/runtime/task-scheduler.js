@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import {createStateGraph} from './state-graph.js'
 import {buildPlan,planMarkdown} from './task-plan.js'
 import path from 'node:path'
-import {createProjectStore,createWorkspace,confinedWorkspace,conversation,nextRevision,atomicWrite,redact,errorMessage} from './project-store.js'
+import {createProjectStore,createWorkspace,confinedWorkspace,conversation,appendConversation,nextRevision,atomicWrite,redact,errorMessage} from './project-store.js'
 
 function semaphore(limit) {
   if (!Number.isInteger(limit) || limit < 1) throw Error('并发数无效')
@@ -35,6 +35,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
   const acquire = semaphore(maxConcurrent), withEdaLock = semaphore(edaConcurrency)
   const jobs = new Map(), store = createProjectStore(dataDir)
   const snapshot = j => structuredClone(j.state)
+  const isBusy=workspace=>[...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir))
   for (const state of store.tasks()) jobs.set(state.id,{state,events:[{type:'end',task:state}],listeners:new Set()})
   function start(meta, worker, sensitive = []) {
     const id = meta.id ?? randomUUID()
@@ -53,16 +54,13 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     if(continuing&&meta.projectId&&!previous)throw Error('未找到当前工程')
     const workspace=state.workspaceDir=continuing?confinedWorkspace(root,meta.workspaceDir||previous?.workspaceDir):createWorkspace(root,state.title,id)
     if(previous&&path.relative(workspace,previous.workspaceDir))throw Error('工程目录不匹配')
-    if([...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir)))throw Error('工程仍在执行，请新建并行任务')
+    if(isBusy(workspace))throw Error('工程仍在执行，请新建并行任务')
     state.projectId=previous?.projectId||previous?.id||id
     const history=conversation(workspace)
     const {revision,revisionDir}=nextRevision(workspace)
     state.revision=revision
     const recent=history.slice(-8).map(t=>t.role+' '+t.content.slice(0,1000)).join('\n')
-    const append=(role,content)=>{
-      history.push(clean({role,content:String(content||''),revision,taskId:id,time:Date.now()}))
-      atomicWrite(path.join(workspace,'agent','conversation.json'),JSON.stringify(history,null,2))
-    }
+    const append=(role,content)=>appendConversation(workspace,{role,content,revision,taskId:id},clean)
     append('user',request||state.title)
     const uploadDir=revision===1?path.join(workspace,'uploads'):path.join(revisionDir,'uploads')
     for(const {info,bytes} of files){
@@ -180,7 +178,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       })
     return {id,done:job.done,workspaceDir:workspace}
   }
-  return {start,withEdaLock,list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
+  return {start,withEdaLock,isBusy,list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
     workspaceDirs:()=>Array.from(jobs.values(),j=>j.state.workspaceDir),
     get:id=>jobs.has(id)?snapshot(jobs.get(id)):null,
     approve(id,{note=''}={}){

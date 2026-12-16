@@ -7,13 +7,16 @@ import {randomUUID} from 'node:crypto'
 import {attachments,metrics} from './attachments.js'
 import {workspaceConfig,openFolder} from '../core/runtime/workspace.js'
 import {createTaskScheduler} from '../core/runtime/task-scheduler.js'
-import {createProjectStore,createWorkspace,workspaceFile,conversation,confinedWorkspace,safeName,atomicWrite,redact,errorMessage} from '../core/runtime/project-store.js'
-import {loadSource,createSyntheticLargeBoard} from '../core/eda/board-loader.js'
+import {createProjectStore,createWorkspace,workspaceFile,conversation,appendConversation,confinedWorkspace,
+  nextRevision,safeCleanup,safeName,atomicWrite,redact,errorMessage} from '../core/runtime/project-store.js'
+import {loadSource,parseBoardText,createSyntheticLargeBoard} from '../core/eda/board-loader.js'
 import {kicadStatus} from '../core/eda/kicad-bridge.js'
 import {edaStatus,lookupCatalog} from '../core/eda/jlc-bridge.js'
 import {providers,listModels,testConnection} from '../core/llm/client.js'
 import {prepareEngineering,inspect,runEngineeringTask} from './engineering.js'
-import {sha256} from '../core/eda/modular-edit.js'
+import {applyComponentMove,sha256} from '../core/eda/modular-edit.js'
+import {diffBoards,listProjectRevisions,resolveRevisionFile} from '../core/eda/revision-diff.js'
+import {runDfmCheck,exportManufacturingPack,listExportPacks} from '../core/eda/manufacture.js'
 import {createSkillRegistry} from '../core/ecosystem/skills.js'
 import {createMcpRegistry} from '../core/ecosystem/mcp-registry.js'
 const root=fileURLToPath(new URL('../',import.meta.url))
@@ -32,24 +35,76 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     if(dir&&path.relative(dir,workspace))throw Error('工程目录不匹配')
     return {workspace,id:row.projectId||row.id,row}
   }
-  async function latest({workspace,id,row}){
-    const entries=tasks.list().filter(t=>t.workspaceDir===workspace&&t.status==='completed')
-    const artifact=entries.find(t=>t.result?.artifact)?.result.artifact
-    const file=Array.isArray(artifact)?artifact[0]:artifact?.file
-    const candidate=file||['source.kicad_pcb','source.epcb2'].map(n=>workspaceFile(workspace,'board',n)).find(f=>fs.existsSync(f))
-    if(!candidate)return boards.get(row.boardId)
-    const src=await loadSource(workspaceFile(workspace,candidate))
-    if(artifact?.sha256&&artifact.sha256!==sha256(src.text))throw Error('修订文件校验失败')
-    const key=id+'-rev-'+(entries[0]?.revision||0)
+  function readRevision(workspace,entry){
+    const file=workspaceFile(workspace,entry.file),name=path.basename(file)
+    if(!/\.(epcb2|kicad_pcb)$/i.test(name)||fs.statSync(file).size>64*1024*1024)throw Error('修订文件格式或大小无效')
+    const bytes=fs.readFileSync(file)
+    const hash=sha256(bytes),text=bytes.toString('utf8')
+    if(entry.sha256&&hash!==entry.sha256||sha256(text)!==hash)throw Error('修订文件 SHA-256 校验失败')
+    return {file,name,text,sha256:hash,board:parseBoardText(text,name)}
+  }
+  function register(src,{workspace,id},revision){
+    const key=id+'-rev-'+revision
     const svg=workspaceFile(workspace,'agent','schematic-preview.svg')
-    Object.assign(src.board,{id:key,projectId:id,revision:entries[0]?.revision||0,workspaceDir:workspace,
+    Object.assign(src.board,{id:key,projectId:id,revision,workspaceDir:workspace,
       schematicUrl:fs.existsSync(svg)?'/api/projects/'+id+'/schematic':undefined})
     boards.set(key,src)
     return src
   }
+  function latest(prior){
+    const {workspace,row}=prior
+    let current=listProjectRevisions(workspace).at(-1)
+    const task=tasks.list().filter(t=>t.workspaceDir===workspace&&t.status==='completed'&&t.result?.artifact)
+      .sort((a,b)=>b.revision-a.revision)[0]
+    if(task&&(!current||task.revision>=current.revision)){
+      const artifact=task.result.artifact,file=Array.isArray(artifact)?artifact[0]:artifact.file
+      if(task.revision===current?.revision&&path.relative(current.file,file))throw Error('任务与修订文件不匹配')
+      current={file,revision:task.revision,sha256:artifact.sha256??(current?.file===file?current.sha256:null)}
+    }
+    if(!current)return row.boardId==='large-150'?boards.get(row.boardId):undefined
+    return register(readRevision(workspace,current),prior,current.revision)
+  }
+  function editable(prior){
+    if(tasks.isBusy(prior.workspace))throw Error('工程任务尚未结束，请稍后重试')
+    const src=latest(prior)
+    if(!src?.text||!src.file)throw Error('工程没有可编辑的 KiCad 或嘉立创板图，压力测试板仅用于检查')
+    return src
+  }
+  function readBom(workspace){
+    const file=workspaceFile(workspace,'agent','bom.json')
+    return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[]
+  }
+  async function revise(prior,body,rollback=false){
+    const {workspace}=prior,src=editable(prior)
+    const {ref,dxMm=0,dyMm=0,rotateDeg=0}=body
+    const target=rollback?resolveRevisionFile(workspace,body.targetRevision):null
+    const name='revision'+path.extname(target?.name??src.name)
+    const {revision,revisionDir}=nextRevision(workspace),revisionId=path.basename(revisionDir)
+    try{
+      const file=workspaceFile(workspace,revisionDir,name)
+      let meta
+      if(target){
+        const copy=readRevision(workspace,target)
+        atomicWrite(file,copy.text)
+        meta={source:'rollback',summary:'回滚至 '+target.id,rolledBackTo:target.id,sha256:copy.sha256}
+      }else{
+        const action={ref,dxMm,dyMm,rotateDeg}
+        const patch=await applyComponentMove(src.file,action,{workspaceDir:revisionDir,name,expectedHash:src.sha256})
+        meta={source:'manual',summary:'手动调整 '+ref+'，位移 ('+dxMm+', '+dyMm+') mm，旋转 '+rotateDeg+'°',...action,sha256:patch.after}
+      }
+      const updated=readRevision(workspace,{file,sha256:meta.sha256})
+      const change=target?{rolledBackTo:target.id}:{diff:diffBoards(src.board,updated.board)}
+      const artifact={file,sha256:meta.sha256,before:src.sha256}
+      const fromRevision=src.board.revision
+      atomicWrite(workspaceFile(workspace,revisionDir,'revision.json'),JSON.stringify(redact({...meta,fromRevision,timestamp:new Date().toISOString()}),null,2))
+      appendConversation(workspace,{role:'assistant',content:meta.summary,revision,taskId:revisionId})
+      const {board}=register(updated,prior,revision)
+      return {board,revision,revisionId,artifact,...change}
+    }catch(e){safeCleanup(revisionDir);throw e}
+  }
   async function open(body){
     if(body.projectId){
-      const source=await latest(project(body.projectId))
+      const source=latest(project(body.projectId))
       if(!source)throw Error('工程尚无板图')
       return source.board
     }
@@ -120,6 +175,37 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           return send(await mcpRegistry.test(mcp[1],{signal:controller.signal}))
         }
       }
+      const delivery=url.match(/^\/api\/projects\/([\w-]+)\/(revisions|diff|rollback|dfm|export|exports)$/)
+      if(delivery){
+        const prior=project(delivery[1]),{workspace}=prior
+        switch(req.method+' '+delivery[2]){
+          case 'GET revisions':return send(listProjectRevisions(workspace))
+          case 'GET diff':{
+            const list=listProjectRevisions(workspace)
+            const read=(param,index)=>{
+              const id=searchParams.get(param)
+              const entry=id===null?list.at(index):list.find(r=>r.id===id)
+              if(!entry)throw Error('请指定两个有效的修订')
+              return readRevision(workspace,entry).board
+            }
+            return send(diffBoards(read('from',-2),read('to',-1)))
+          }
+          case 'POST rollback':return send(await revise(prior,body,true))
+          case 'POST dfm':return send(runDfmCheck(editable(prior).board,{bom:readBom(workspace)}))
+          case 'GET exports':return send(listExportPacks(workspace))
+          case 'POST export':{
+            const {includeNativeGerber=true}=body
+            if(typeof includeNativeGerber!=='boolean')throw Error('原生导出参数无效')
+            const controller=new AbortController(),{signal}=controller
+            res.once('close',()=>controller.abort())
+            return send(await tasks.withEdaLock(()=>{
+              const {board,text,name,file}=editable(prior)
+              const projectDir=path.basename(path.dirname(file))==='pcb'?path.dirname(path.dirname(file)):undefined
+              return exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,signal,dataDir})
+            },signal))
+          }
+        }
+      }
       const resource=url.match(/^\/api\/projects\/([\w-]+)\/(conversation|schematic)$/)
       if(req.method==='GET'&&resource){
         const {workspace}=project(resource[1])
@@ -131,7 +217,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.3.1'})
+        case 'GET /api/health':return send({ok:true,version:'0.4.0'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -159,6 +245,13 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
         case 'GET /api/boards/recent':return send(store.recent())
         case 'POST /api/boards/open':return send(await open(body))
+        case 'POST /api/boards/edit-component':{
+          if([body.projectId,body.boardId].includes('large-150'))throw Error('压力测试板仅用于检查，不能编辑器件')
+          const known=boards.get(body.boardId)?.board
+          const prior=project(body.projectId||known?.projectId||body.boardId)
+          if(body.boardId&&body.boardId!==prior.id&&known?.projectId!==prior.id)throw Error('板图与工程不匹配')
+          return send(await revise(prior,body))
+        }
         case 'POST /api/boards/inspect':{
           const src=boards.get(body.boardId)
           if(!src)throw Error('请先打开工程')
@@ -168,16 +261,16 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         case 'POST /api/tasks':{
           const continuing=body.continueInWorkspace===true
           const prior=continuing?project(body.projectId,body.workspaceDir):null
-          const src=prior?await latest(prior):boards.get(body.boardId)
-          if(prior)body.boardId=src?.board.id
           body.mode??='read'
           if(!['edit','read','design'].includes(body.mode))throw Error('任务模式无效')
           if(body.requireApproval!==undefined&&typeof body.requireApproval!=='boolean')throw Error('执行策略无效')
+          if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
+          const files=await attachments(body.attachments,[body.apiKey])
+          const src=prior?latest(prior):boards.get(body.boardId)
+          if(prior)body.boardId=src?.board.id
           if(!src&&(body.boardId||!prior&&body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
           if((body.mode==='edit'||body.mode==='design'&&!body.componentPlan)&&!body.provider)throw Error('请先选择模型服务')
           if(body.mode==='edit'&&!src?.text)throw Error('压力测试板仅用于检查')
-          if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
-          const files=await attachments(body.attachments,[body.apiKey])
           delete body.attachments
           const match=skills.match({prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
           const {id}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,

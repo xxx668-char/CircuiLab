@@ -1,0 +1,21 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import electron from 'electron'
+const pkg=JSON.parse(fs.readFileSync('package.json'))
+const dir='CircuiLab-win32-x64-v'+pkg.version
+const dest=path.resolve('dist',dir),app=path.join(dest,'resources','app')
+if(process.platform!=='win32'||process.arch!=='x64')throw Error('请使用 Windows x64 进行打包')
+fs.mkdirSync(app,{recursive:true})
+for(const f of fs.readdirSync(path.dirname(electron))){
+  const source=path.join(path.dirname(electron),f)
+  if(f==='resources')continue
+  fs.cpSync(source,path.join(dest,f==='electron.exe'?'CircuiLab.exe':f),{recursive:true})
+}
+for(const dir of ['package.json','desktop','web','server','core'])fs.cpSync(dir,path.join(app,dir),{recursive:true})
+const lock=JSON.parse(fs.readFileSync('package-lock.json'))
+for(const [p,meta] of Object.entries(lock.packages)){
+  if(!p.startsWith('node_modules/')||meta.dev)continue
+  fs.cpSync(p,path.join(app,p),{recursive:true,filter:f=>!['test','tests','examples','.github'].includes(path.basename(f))})
+}
+fs.writeFileSync('dist/active.txt',dir+'\n')
+console.log(path.join(dest,'CircuiLab.exe'))

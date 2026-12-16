@@ -1,0 +1,223 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import JSZip from 'jszip'
+import {convertAltium} from './jlc-bridge.js'
+export {createSyntheticLargeBoard} from './fixture.js'
+const empty = name=>({name,layers:[],nets:[],outline:[],components:[],pads:[],vias:[],tracks:[],holes:[]})
+const layerName = name => name==='B.Cu'?'BOTTOM':name==='F.Cu'?'TOP':name==='*.Cu'?'ALL':name?.replace(/^In(\d+)\.Cu$/,'INNER_$1')
+const unique=a=>[...new Set(a.filter(Boolean))]
+function finish(b) {
+  const points = b.outline.flat()
+  if(!points.length){
+    for(const o of [...b.pads,...b.components,...b.vias])points.push([o.x-o.w/2,o.y-o.h/2],[o.x+o.w/2,o.y+o.h/2])
+    for(const t of b.tracks)points.push([t.x1,t.y1],[t.x2,t.y2])
+    b.estimatedBounds=true
+  }
+  if(!points.length)throw Error('文件中没有可识别的板图')
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
+  for(const [x,y] of points){
+    left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y)
+  }
+  b.width=+(right-left||1).toFixed(6);b.height=+(bottom-top||1).toFixed(6)
+  if(!Number.isFinite(left+top+b.width+b.height))throw Error('板图坐标异常')
+  b.origin={x:left,y:top}
+  for(const p of b.outline.flat()){p[0]-=left;p[1]-=top}
+  if(!b.outline.length)b.outline=[[[0,0],[b.width,0],[b.width,b.height],[0,b.height],[0,0]]]
+  for(const o of [...b.components,...b.pads,...b.vias,...b.holes]){o.x-=left;o.y-=top}
+  for(const t of b.tracks){t.x1-=left;t.y1-=top;t.x2-=left;t.y2-=top}
+  b.layers=unique([...b.layers,...b.tracks.map(t=>t.layer),...b.pads.map(p=>p.layer)]).filter(l=>l!=='ALL')
+  if(!b.layers.length)b.layers=['TOP','BOTTOM']
+  b.nets=unique([...b.nets,...b.tracks,...b.pads,...b.vias].map(o=>typeof o==='string'?o:o.net))
+  return b
+}
+function sexpr(text,kind='kicad_pcb'){
+  const stack=[[]]
+  for(const [token] of text.matchAll(/"(?:\\.|[^"\\])*"|;[^\n]*|[()]|[^\s()";]+/g)){
+    if(token==='('){const n=[];stack.at(-1).push(n);stack.push(n)}
+    else if(token===')'){if(stack.length===1)throw Error('括号不匹配');stack.pop()}
+    else if(token[0]!==';')stack.at(-1).push(token[0]==='"'?token.slice(1,-1).replace(/\\(["\\])/g,'$1'):token)
+  }
+  if(stack.length!==1||stack[0].length!==1||stack[0][0]?.[0]!==kind)throw Error('KiCad 文档不完整')
+  return stack[0][0]
+}
+export function validateSchematic(text){
+  const root=sexpr(text,'kicad_sch')
+  if(!root.some(o=>o[0]==='symbol')||!root.some(o=>o[0]==='lib_symbols'))throw Error('原理图缺少器件实例或符号库')
+}
+const children=(o,k)=>o.filter(i=>Array.isArray(i)&&i[0]===k)
+const child=(o,k)=>children(o,k)[0]||[]
+const val=(o,k)=>child(o,k)[1]
+const xy=(o,k)=>child(o,k).slice(1,3).map(Number)
+const rect=([x,y],[u,v])=>[[x,y],[u,y],[u,v],[x,v],[x,y]]
+function place(c,x,y){
+  const a=-(c.angle||0)*Math.PI/180
+  return {x:c.x+x*Math.cos(a)-y*Math.sin(a),y:c.y+x*Math.sin(a)+y*Math.cos(a)}
+}
+export function parseKicad(text,name='板图.kicad_pcb'){
+  const root=sexpr(text),b=empty(name),map=new Map(children(root,'net').map(n=>[n[1],n[2]??n[1]]))
+  const net=o=>map.get(val(o,'net'))??child(o,'net')[2]??val(o,'net')??''
+  b.paper=val(root,'paper');b.nets=[...map.values()]
+  b.layers=child(root,'layers').slice(1).filter(l=>l[1]?.endsWith('.Cu')).map(l=>layerName(l[1]))
+  for(const o of root.slice(1)){
+    if(!Array.isArray(o))continue
+    const layer=layerName(val(o,'layer'))
+    if(layer==='Edge.Cuts'){
+      const a=xy(o,'start'),z=xy(o,'end')
+      if(o[0]==='gr_line')b.outline.push([a,z])
+      if(o[0]==='gr_rect')b.outline.push(rect(a,z))
+      if(o[0]==='gr_poly'){const pts=children(child(o,'pts'),'xy').map(p=>p.slice(1,3).map(Number));if(pts.length)b.outline.push([...pts,[...pts[0]]])}
+    }
+    if(['module','footprint'].includes(o[0])){
+      const [x,y]=xy(o,'at'),angle=+child(o,'at')[3]||0
+      const prop=k=>children(o,'property').find(p=>p[1]===k)?.[2]??children(o,'fp_text').find(p=>p[1]===k.toLowerCase())?.[2]
+      const ref=prop('Reference')||'X'+(b.components.length+1)
+      const c={x,y,angle,ref,value:prop('Value')||o[1],layer,w:1,h:1}
+      for(const p of children(o,'pad')){
+        const [dx,dy]=xy(p,'at'),[w,h]=xy(p,'size'),drill=+child(p,'drill').find((v,i)=>i>0&&Number.isFinite(+v))||0
+        const pad={...place(c,dx,dy),w,h,ref,num:p[1],angle:-(+child(p,'at')[3]||0),net:net(p),drill,
+          layer:drill?'ALL':layerName(val(p,'layers'))||layer,round:p[3]==='circle'}
+        ;(p[2]==='np_thru_hole'?b.holes:b.pads).push(pad)
+        c.w=Math.max(c.w,2*Math.abs(dx)+w);c.h=Math.max(c.h,2*Math.abs(dy)+h)
+      }
+      c.angle=-angle
+      b.components.push(c)
+    }
+    if(o[0]==='segment'){
+      const [x1,y1]=xy(o,'start'),[x2,y2]=xy(o,'end')
+      b.tracks.push({x1,y1,x2,y2,layer,width:+val(o,'width'),net:net(o),index:b.tracks.length,locked:o.includes('locked')||val(o,'locked')==='yes'})
+    }
+    if(o[0]==='via'){
+      const [x,y]=xy(o,'at'),w=+val(o,'size')
+      b.vias.push({x,y,w,h:w,drill:+val(o,'drill'),layer:'ALL',round:true,net:net(o)})
+    }
+  }
+  return finish(b)
+}
+const copper = i=>+i===1?'TOP':+i===2?'BOTTOM':+i===12?'ALL':i>=15&&i<=46?'INNER_'+(i-14):null
+export function records(text){
+  return text.replace(/^\uFEFF/,'').split(/\|\s*(?=\{\s*"type"\s*:)|\r?\n/).flatMap((raw,index)=>{
+    const line=raw.trim().replace(/\|$/,'')
+    if(!line)return []
+    const sep=line.indexOf('||')
+    if(sep<0)throw Error('无法识别第 '+(index+1)+' 条 EDA 记录')
+    const {type,id}=JSON.parse(line.slice(0,sep))
+    return [{type,id,data:JSON.parse(line.slice(sep+2)),index}]
+  })
+}
+export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
+  const b=empty(name),rows=records(text),mm=v=>+v*.0254
+  const attrs=new Map(),pinNets=new Map()
+  for(const {type,id,data:d} of rows){
+    if(type==='ATTR'){
+      if(!attrs.has(d.parentId))attrs.set(d.parentId,Object.create(null))
+      attrs.get(d.parentId)[d.key]=d.value
+    }
+    if(type==='PAD_NET'){
+      const [,comp,num]=JSON.parse(id)
+      pinNets.set(comp+':'+num,d.padNet)
+      b.nets.push(d.padNet)
+    }
+  }
+  function pad(d,c){
+    const p=d.defaultPad||{},w=mm(p.width||d.width||30),h=mm(p.height||d.height||30)
+    const x=mm(d.centerX),y=-mm(d.centerY),drill=mm(d.hole?.diameter||d.hole?.width||0)
+    b.pads.push({...c?place(c,x,y):{x,y},w,h,drill,round:p.padType==='ELLIPSE',num:d.num,ref:c?.ref,
+      angle:-(d.padAngle||0)-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
+      net:pinNets.get(c?.id+':'+d.num)||d.netName})
+  }
+  for(const {type,id,data:d,index} of rows){
+    const layer=copper(d.layerId),net=d.netName
+    if(type==='NET')b.nets.push(net||d.name||id)
+    if(type==='LAYER'&&d.enabled!==false&&d.used!==false)b.layers.push(copper(d.layerId??id))
+    if(type==='COMPONENT'){
+      const a=attrs.get(id)||d.attrs||{}
+      const c={id,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
+      b.components.push(c)
+      for(const r of library.get(a.Footprint)||[])if(r.type==='PAD'){
+        pad(r.data,c)
+        c.w=Math.max(c.w,2*Math.abs(mm(r.data.centerX)));c.h=Math.max(c.h,2*Math.abs(mm(r.data.centerY)))
+      }
+    }
+    if(type==='PAD')pad(d)
+    if(type==='VIA'){
+      const w=mm(d.viaDiameter)
+      b.vias.push({x:mm(d.centerX),y:-mm(d.centerY),w,h:w,net,layer:'ALL',round:true,drill:mm(d.holeDiameter)})
+    }
+    if(type==='LINE'){
+      const x1=mm(d.startX),y1=-mm(d.startY),x2=mm(d.endX),y2=-mm(d.endY)
+      if(+d.layerId===11)b.outline.push([[x1,y1],[x2,y2]])
+      else if(layer)b.tracks.push({x1,y1,x2,y2,width:mm(d.width),net,layer,index,locked:d.locked})
+    }
+    if(type==='POLY'&&(d.polyType==='BOARD_OUTLINE'||+d.layerId===11)){
+      const p=d.path
+      if(p[0]==='R')b.outline.push(rect([mm(p[1]),-mm(p[2])],[mm(p[1]+p[3]),-mm(p[2])+mm(p[4])]))
+      else{
+        const line=[]
+        for(let i=0;i<p.length;){
+          if(p[i]==='ARC'){i+=2;continue}
+          if(typeof p[i]!=='number'){i++;continue}
+          line.push([mm(p[i++]),-mm(p[i++])])
+        }
+        if(line.length)b.outline.push(line)
+      }
+    }
+  }
+  for(const c of b.components)c.angle=-c.angle
+  if(!b.layers.filter(Boolean).length)b.layers=['TOP','BOTTOM']
+  return finish(b)
+}
+export const parseBoardText=(text,name)=>/\.kicad_pcb$/i.test(name)?parseKicad(text,name):parseEpcb2(text,name)
+const limit=64*1024*1024
+async function project(entries){
+  const files=entries.filter(e=>/\.(epcb2|kicad_pcb)$/i.test(e.name))
+  if(!files.length)throw Error('工程内未找到 PCB 文档')
+  const manifest=entries.find(e=>/(^|[/\\])(project|manifest)\.json$/i.test(e.name))
+  const info=manifest?JSON.parse(await manifest.read()):{}
+  const key=info.pcb||info.pcbPath||Object.keys(info.pcbs||{})[0]
+  const chosen=files.find(e=>key&&e.name.includes(key))||files[0]
+  const library=new Map()
+  for(const f of entries.filter(e=>/\.efoo(tprint)?2$/i.test(e.name))){
+    const rows=records(await f.read())
+    library.set(rows.find(r=>r.type==='DOCHEAD')?.data.uuid||path.parse(f.name).name,rows)
+  }
+  const text=await chosen.read(),name=path.basename(chosen.name)
+  return {board:/\.epcb2$/i.test(name)?parseEpcb2(text,name,library):parseKicad(text,name),text,name}
+}
+export async function loadSource(file,opts={}){
+  const name=path.basename(file)
+  const st=opts.buffer?null:await fs.stat(file)
+  if(st?.isDirectory()){
+    if(!/\.eprj3$/i.test(name))throw Error('请选择 .eprj3 工程目录')
+    const entries=[]
+    let total=0
+    async function visit(dir){
+      for(const e of await fs.readdir(dir,{withFileTypes:true})){
+        const p=path.join(dir,e.name)
+        if(e.isDirectory())await visit(p)
+        else if(e.isFile())entries.push({name:p,read:async()=>{
+          total+=(await fs.stat(p)).size
+          if(total>limit)throw Error('工程超过 64 MiB')
+          return fs.readFile(p,'utf8')
+        }})
+      }
+    }
+    await visit(file)
+    return project(entries)
+  }
+  if(!/\.(epro2|zip|epcb2|kicad_pcb|pcbdoc)$/i.test(name))throw Error('不支持此文件格式')
+  if((st?.size??opts.buffer.length)>limit)throw Error('文件超过 64 MiB')
+  const bytes=opts.buffer||await fs.readFile(file)
+  if(/\.pcbdoc$/i.test(name))return loadSource(await convertAltium(bytes,opts))
+  if(/\.(zip|epro2)$/i.test(name)){
+    const zip=await JSZip.loadAsync(bytes)
+    let total=0
+    return project(Object.values(zip.files).map(e=>({name:e.name,read:async()=>{
+      total+=e._data.uncompressedSize
+      if(total>limit)throw Error('解压后超过 64 MiB')
+      return e.async('string')
+    }})))
+  }
+  const text=bytes.toString('utf8')
+  return {board:parseBoardText(text,name),text,name}
+}
+export async function loadBoard(file,opts){return (await loadSource(file,opts)).board}

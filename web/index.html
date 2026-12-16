@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.2.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.3.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -69,7 +69,16 @@
 <p id="activeRoot"></p><p>每个工程独立保存板图、附件、执行记录与修订。更改目录后，已有工程保留在原位置。</p></div>
 <div role="tabpanel" id="edaSettings" hidden>
   <div class="panel"><h3><i data-icon="pulse"></i>本机工具检测<button id="refreshEda">重新检测</button></h3><div id="edaTools"></div></div>
-  <div class="panel"><h3><i data-icon="layers"></i>扩展</h3><p>MCP 服务与 Hardware Skills 插件将在此管理，暂未开放。</p></div>
+  <div class="panel" id="skillsPanel" role="region" aria-labelledby="skillsTitle">
+    <h3><i data-icon="layers"></i><span id="skillsTitle">Hardware Skills 工程知识库</span><small class="group-tag"></small>
+      <button id="addSkill" aria-haspopup="dialog" aria-controls="skillModal"><i data-icon="plus"></i>新建 Skill</button></h3>
+    <div class="extension-list"></div>
+  </div>
+  <div class="panel" id="mcpPanel" role="region" aria-labelledby="mcpTitle">
+    <h3><i data-icon="terminal"></i><span id="mcpTitle">MCP 工具扩展服务</span><small class="group-tag"></small>
+      <button id="addMcp" aria-haspopup="dialog" aria-controls="mcpModal"><i data-icon="plus"></i>添加 MCP 服务</button></h3>
+    <div class="extension-list"></div>
+  </div>
 </div>
 </div></section>
 </main>
@@ -92,6 +101,36 @@
       <div class="form-buttons"><button type="button" id="cancelProvider">取消</button><button class="primary" id="saveProvider">保存</button></div>
     </form>
   </div>
+</dialog>
+<dialog id="skillModal" class="extension-modal" aria-labelledby="skillTitle">
+  <header><h3 id="skillTitle">新建 Skill</h3><button class="subtle" data-dismiss aria-label="关闭"><i data-icon="close"></i></button></header>
+  <form autocomplete="off">
+    <div class="field-pair">
+      <label>Skill ID<input name="id" required maxlength="64" spellcheck="false" placeholder="rtc-review" autofocus></label>
+      <label>标题<input name="title" required placeholder="RTC 时钟检查"></label>
+    </div>
+    <label>描述<input name="description" placeholder="简述适用场景"></label>
+    <label>触发词（逗号分隔）<input name="triggers" placeholder="RTC, LSE, 低速晶振"></label>
+    <label>正文（Markdown）<textarea name="content" required rows="7" placeholder="写下检查步骤、设计约束和验收标准"></textarea></label>
+    <p role="alert"></p>
+    <div class="form-buttons"><button type="button" data-dismiss>取消</button><button class="primary" type="submit">保存 Skill</button></div>
+  </form>
+</dialog>
+<dialog id="mcpModal" class="extension-modal" aria-labelledby="mcpTitleForm">
+  <header><h3 id="mcpTitleForm">添加 MCP 服务</h3><button class="subtle" data-dismiss aria-label="关闭"><i data-icon="close"></i></button></header>
+  <form autocomplete="off">
+    <div class="field-pair">
+      <label>服务 ID<input name="id" required maxlength="64" pattern="[A-Za-z0-9_\-]+" title="英文字母、数字、下划线或短横线" placeholder="trace-tools" autofocus></label>
+      <label>名称<input name="name" required maxlength="120" placeholder="走线计算"></label>
+    </div>
+    <label>启动命令（stdio）<input name="command" required spellcheck="false" placeholder="node"></label>
+    <label>参数（空格分隔，含空格的路径请用 JSON 数组）<input name="args" spellcheck="false" placeholder='["tools/server.mjs", "--stdio"]'></label>
+    <label>环境变量（可选，JSON 对象或每行一个 KEY=VALUE）<textarea name="env" rows="3" spellcheck="false" placeholder="LOG_LEVEL=info"></textarea></label>
+    <label class="write-option"><input type="checkbox" name="allowWrite">允许写入</label>
+    <p>测试和调用会在本机执行命令。只添加可信服务，环境变量将以明文保存在本机。</p>
+    <p role="alert"></p>
+    <div class="form-buttons"><button type="button" data-dismiss>取消</button><button class="primary" type="submit">保存服务</button></div>
+  </form>
 </dialog>
 <input id="import" type="file" accept=".epcb2,.kicad_pcb,.zip,.epro2,.PcbDoc" hidden>
 <input id="dirImport" type="file" webkitdirectory hidden>

@@ -95,10 +95,12 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const {output,...record}=state
       save('project.circuilab.json',record)
     }
-    const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,withEdaLock:fn=>withEdaLock(fn,signal)}
+    const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
+      images:files.flatMap(a=>a.visionInputs??[]),withEdaLock:fn=>withEdaLock(fn,signal)}
     const graph=createStateGraph({initialState:'plan',onTransition:event=>trace.push(event),nodes:{
       async plan(){
         context.plan=state.plan=clean(buildPlan(state,metrics,request))
+        if(meta.matchedSkills)state.plan.matchedSkills=clean(meta.matchedSkills)
         if(meta.prepare){
           context.prepared=await meta.prepare(context)
           Object.assign(state.plan,clean(context.prepared.plan))

@@ -17,7 +17,7 @@ export function errorMessage(error) {
 
 export function redact(value, keys = []) {
   return JSON.parse(JSON.stringify(value, (k,v) => {
-    if (/api[_-]?key|token|secret|authorization|bearer|sk-/i.test(k)) return undefined
+    if (/api[_-]?key|token|secret|authorization|bearer|sk-|^(base64|visionInputs)$/i.test(k)) return undefined
     if (typeof v !== 'string') return v
     for (const key of keys) if (typeof key==='string'&&key) v = v.replaceAll(key,'[已隐藏]')
     return v.replace(/(?:["']?(?:api[_-]?key|token|secret|authorization)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:Bearer\s+)?[^\s,}]+)|sk-[\w.-]+|Bearer\s+\S+|api[_-]?key|token|secret|authorization)/ig,'[已隐藏]')

@@ -40,8 +40,8 @@ export function runSchematicErc(design, catalog) {
     };
     if (pins.length >= 8 || /^U\d/.test(ref)) {
       for (const p of pins) {
-        if (/^(VSS|VSSA|GND|AVSS)\d*$/.test(p.name) && p.net && !ground(p.net)) report(p.name + ' 未接公共地');
-        if (/^(VDD|VCC|VDDA|AVDD|VIN)\d*$/.test(p.name) && ground(p.net)) report(p.name + ' 电源短接地');
+        if (/^(VSS|VSSA|GND|AVSS)(?:_?\d+)?$/.test(p.name) && p.net && !ground(p.net)) report(p.name + ' 未接公共地');
+        if (/^(VDD|VCC|VDDA|AVDD|VIN|VBAT|PVDD)(?:_?\d+)?$/.test(p.name) && ground(p.net)) report(p.name + ' 电源短接地');
         if (supply.test(p.name) && !p.net) report(p.name + ' (pin ' + p.num + ') 电源/地未连接');
       }
     }

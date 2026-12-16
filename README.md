@@ -1,8 +1,14 @@
-# CircuiLab 0.2.0
+# CircuiLab v0.3.0
+
+## 工程知识与工具扩展
+
+- 在“设置 → EDA 与扩展”查看和启停 Hardware Skills。内置 STM32 最小系统、USB-C 电源树、嘉立创生产与贴片、电赛审板四项。可用 Markdown 新建 Skill，保存在当前工程总目录的 `.circuilab/skills/<id>/SKILL.md`。每个任务最多匹配三项，任务卡显示命中的 ID。
+- 在同一页面添加本地 stdio MCP 服务，填写启动命令、参数和可选环境变量，点击“测试连接”发现工具并测量耗时。默认按只读服务处理。测试和调用会启动本机进程，只添加可信命令。配置与环境变量以明文存入数据目录的 `mcp-servers.json`。
+- 模块设计任务会按报告显示差分对、缝合过孔和 DRC 自修复次数。嘉立创布局布线初次检查失败后最多重试三次，过程记录在 `agent/drc-repair-log.json`。
 
 ## 运行
 
-- 桌面入口为 start-circuilab.bat。便携版位于 dist/CircuiLab-win32-x64-v0.2.0。启动时读取 dist/active.txt。请保留整个版本目录，单独复制 EXE 无法加载 Chromium 和应用资源。
+- 桌面入口为 start-circuilab.bat。打包后便携版位于 dist/CircuiLab-win32-x64-v0.3.0。启动时读取 dist/active.txt。请保留整个版本目录，单独复制 EXE 无法加载 Chromium 和应用资源。
 - 备用入口为 start-web.bat。需要 Node.js 22.18 或更新版本。在浏览器内打开 http://127.0.0.1:4317 即可使用。关闭命令行窗口或按 Ctrl+C 停止服务。
 - 源码运行使用 npm.cmd start。桌面开发使用 npm.cmd run desktop:start。打包使用 npm.cmd run desktop:pack。
 - 本机服务只监听 127.0.0.1。桌面版首次启动自动选择空闲端口，以后复用此端口读取本地配置。端口已被占用时，临时窗口使用独立存储。浏览器模式和源码桌面模式的项目记录位于 data，便携版记录位于 dist/data。请勿将这些数据随应用分发。
@@ -24,7 +30,8 @@
 - 启动台和 AI 副驾均可选择“上传文件”或拖入输入框。最多 8 个文件，每个最多 20 MiB。用附件上的“载入画布”切换当前电路板。未载入的附件仅提供参考资料，不会替换当前板。
 - 默认“规划后自动执行”。选择“先规划后确认”可在任务舱、启动台队列或副驾检查步骤和作用域，补充说明后确认或取消。等待确认时可新建并行任务。模块设计在审批前可能调用模型和器件库以准备 BOM 与封装预览，确认后才写入板图。等待中的任务可刷新网页继续查看，关闭服务后无法恢复执行。
 - 从启动台提交或选择“并行新任务”时创建独立目录。副驾默认继续选中的工程，点击修订号可查看会话。首轮附件放在 `uploads`，首轮板图放在 `board`。后续附件和改板副本按顺序写入 `revisions/rev-NNN`，脱敏会话记录保存在 `agent/conversation.json`。任务的规划、报告、执行记录和清单位于 `agent`。请妥善保管原始附件和板文件，它们保留原始内容。
-- 模型可收到补充说明、附件名、文本摘录和电路板统计。PDF、图片和三维模型等只记录文件信息。未选择模型且没有活动板时，仅在本地整理附件摘要。
+- PDF、BOM 与图片解析结果显示在执行规划中。PDF 提取可读文本中的料号、封装和电压，扫描件或加密文件可能无法提取。CSV、TSV 和 JSON 物料表显示行数与摘要，PNG 和 JPEG 显示尺寸。三维模型仅记录文件信息。
+- 选用模型时，补充说明、匹配的 Skill 正文、附件摘录和电路板统计可能发送给模型。有效且不超过 4 MiB 的图片可随请求发送给支持视觉输入的接口。未选择模型且没有活动板时，仅在本地整理附件摘要。
 
 ## 校验边界
 
@@ -36,8 +43,8 @@
 
 ## 测试
 
-运行 npm.cmd test 和 npm.cmd run test:ui。后者用已安装的 Chrome 执行 Playwright 测试，测试用 SSE 服务仅在回环地址监听，并由测试控制响应时机。设置 CIRCUILAB_PACKED_WEB=1 可复测打包资源。截图位于 tmp/ui-screenshots。
+先运行 `npm test`，再运行 `npm run test:ui` 或 `node test/ui-e2e.mjs`。后者用已安装的 Chrome 执行 Playwright 测试，覆盖双主题布局、Skill 管理、模拟 MCP 服务发现和任务流程。测试用 SSE 服务只监听回环地址。设置 CIRCUILAB_PACKED_WEB=1 可复测打包资源。截图位于 tmp/ui-screenshots。
 
-在能调用嘉立创云端库的环境下，单独执行 `node test/live-jlc-v02.mjs`。该命令在 `tmp/verify-v02` 下运行真实查库和制板验收。普通单元测试、浏览器测试无需云端。嘉立创无界面服务启动失败时，构建不会回退到可见窗口。
+真实嘉立创验收需要专业版 CLI 和云端器件库。运行 `node test/live-jlc-v02.mjs` 验证基础查库和制板流程，运行 `node test/live-jlc-stm32-v03.mjs` 验证 STM32F103 USB-C 模块的差分对、原生 DRC、飞线和板图读回。输出分别位于 `tmp/verify-v02` 和 `tmp/verify-v03`。普通单元测试、浏览器测试无需云端。嘉立创无界面服务启动失败时，构建不会回退到可见窗口。
 
 运行 npm.cmd run test:desktop 和 npm.cmd run test:desktop -- --packed 分别验证源码和打包版桌面窗口。只有 CIRCUILAB_SMOKE_JSON 中 ok 为 true 且 pageErrors 为空数组才表示通过。

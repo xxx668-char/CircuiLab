@@ -72,20 +72,25 @@ export async function synthesizeKicad(design,catalog,signal){
     raw.pads[c.ref]=item.previewPads.map(p=>({num:String(p.num),centerX:m(p.x),centerY:m(-p.y),layerId:p.drill?12:1,
       hole:p.drill?{width:m(p.drill)}:null,padAngle:-(p.angle||0),defaultPad:{padType:'RECT',width:m(p.w),height:m(p.h)}}))
   }
-  let layout
+  let layout,geometry
+  const four=design.layers===4
   for(let attempt=0;attempt<3;attempt++){
     try{
       layout=placeBoard(raw,design,attempt)
+      layout.diffPairs=design.diffPairs
+      layout.plane=four && layout.plane
+      layout.stitchGnd=design.stitchGnd
       await routeBoard(layout,{attempt,signal})
-      const check=checkLayout(layout)
-      if(check.errors.length)throw new LayoutConflict('KiCad 几何预检未通过 '+JSON.stringify(check.errors.slice(0,2)))
+      geometry=checkLayout(layout)
+      if(geometry.errors.length)throw new LayoutConflict('KiCad 几何预检未通过 '+JSON.stringify(geometry.errors.slice(0,2)))
       break
     }catch(e){if(attempt===2||!(e instanceof LayoutConflict))throw e}
   }
   const layer=i=>i===2?'"B.Cu"':'"F.Cu"'
   const at=(x,y)=>n(x+layout.width/2+50)+' '+n(layout.height/2-y+50)
   const rows=['(kicad_pcb (version 20221018)(generator circuilab)(general (thickness 1.6))(paper "A4")',
-    '(layers (0 "F.Cu" signal)(31 "B.Cu" signal)(35 "F.Paste" user "F.Paste")(37 "F.SilkS" user "F.Silkscreen")(38 "B.Mask" user)(39 "F.Mask" user)(44 "Edge.Cuts" user))',
+    '(layers (0 "F.Cu" signal)'+(four?'(1 "In1.Cu" power "GND")(2 "In2.Cu" power "PWR")':'')+
+      '(31 "B.Cu" signal)(35 "F.Paste" user "F.Paste")(37 "F.SilkS" user "F.Silkscreen")(38 "B.Mask" user)(39 "F.Mask" user)(44 "Edge.Cuts" user))',
     '(setup (pad_to_mask_clearance 0))',...nets.map((s,i)=>'(net '+i+' '+q(s)+')'),
     '(gr_rect (start 50 50)(end '+(50+layout.width)+' '+(50+layout.height)+')(stroke (width 0.05)(type default))(fill none)(layer "Edge.Cuts"))']
   for(const p of design.parts){
@@ -104,5 +109,13 @@ export async function synthesizeKicad(design,catalog,signal){
   for(const [x,y] of layout.holes)rows.push('(gr_circle (center '+at(x,y)+')(end '+at(x+1.6,y)+')(stroke (width 0.05)(type default))(fill none)(layer "Edge.Cuts"))')
   for(const t of layout.paths)rows.push('(segment (start '+at(...t.a)+')(end '+at(...t.b)+')(width '+t.width+')(layer '+layer(t.layer)+')(net '+nets.indexOf(t.net)+'))')
   for(const v of layout.vias)rows.push('(via (at '+at(v.x,v.y)+')(size '+v.diam+')(drill '+v.hole+')(layers "F.Cu" "B.Cu")(net '+nets.indexOf(v.net)+'))')
-  return {schematic:schematic(design.parts),pcb:rows.join('\n')+'\n)'}
+  if(four){
+    const power=design.powerNet??['PWR','3V3','VDD','VCC','5V','VBUS'].find(net=>nets.includes(net))
+    const x=layout.width/2-0.65,y=layout.height/2-0.65
+    const points=[[-x,-y],[x,-y],[x,y],[-x,y]].map(p=>'(xy '+at(...p)+')').join('')
+    for(const [idx,net] of [[1,'GND'],[2,power]])if(nets.indexOf(net)>0)
+      rows.push('(zone (net '+nets.indexOf(net)+')(net_name '+q(net)+')(layer "In'+idx+'.Cu")(hatch edge 0.5)'+
+        '(connect_pads (clearance 0.25))(min_thickness 0.2)(fill yes (thermal_gap 0.3)(thermal_bridge_width 0.3))(polygon (pts '+points+')))')
+  }
+  return {schematic:schematic(design.parts),pcb:rows.join('\n')+'\n)',geometry}
 }

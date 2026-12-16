@@ -186,7 +186,7 @@ export function extents(raw, c) {
   return { pins, slots, w: body.w, h: body.h, body, copper, minPitchMm, center: [body.x, body.y], isEdgeConnector };
 }
 
-const oscillator = /HSE|OSC|XTAL/;
+const oscillator = /HSE|OSC|XTAL/i;
 function priority({ c, pins, isEdgeConnector }) {
   if (isEdgeConnector) return 0;
   if (pins.length >= 8 || /^U\d/.test(c.ref)) return 1;
@@ -196,7 +196,11 @@ function priority({ c, pins, isEdgeConnector }) {
 }
 function targetFor(c, pads, usage) {
   const nets = Object.values(c.pins).filter((net) => net && net !== 'GND');
-  const host = Object.values(pads).filter((p) => (c.near ? p.ref === c.near : /^U\d/.test(p.ref)));
+  const placed = Object.values(pads);
+  const crystal = /^C\d/.test(c.ref) && placed.find(p =>
+    /^[YX]\d/.test(p.ref) && oscillator.test(p.net) && nets.includes(p.net));
+  const near = crystal?.ref ?? c.near;
+  const host = placed.filter((p) => (near ? p.ref === near : /^U\d/.test(p.ref)));
   if (!host.length || (!c.near && !/^[CYX]\d/.test(c.ref))) return;
   let matching = host.filter((p) => nets.includes(p.net));
   const preferred = matching.filter(
@@ -215,8 +219,9 @@ function targetFor(c, pads, usage) {
   return ['x', 'y'].map((k) => snap(matching.reduce((sum, p) => sum + p[k], 0) / matching.length));
 }
 
-export function placeBoard(raw, design, attempt = 0) {
-  const grow = design.fixedSize ? 0 : attempt * 4;
+export function placeBoard(raw, design, attempt = 0, repair = {}) {
+  const grow = design.fixedSize || repair.widenBoard === false ? 0 : attempt * 4;
+  const extra = new Set(repair.extraGapRefs);
   const width = design.width + grow,
     height = design.height + grow;
   const holes = design.mountingHoles
@@ -286,7 +291,7 @@ export function placeBoard(raw, design, attempt = 0) {
       const box = rect(x + body.x, y + body.y, w, h);
       for (const other of boxes) {
         const gap = (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
-        if (hits(box, other, gap)) return;
+        if (hits(box, other, gap + (extra.has(c.ref) || extra.has(other.ref) ? 0.6 : 0))) return;
       }
       const value = (x - sx) ** 2 + (y - sy) ** 2 + (x !== sx && y !== sy ? 0.35 : 0);
       if (value < score) {

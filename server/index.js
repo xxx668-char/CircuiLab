@@ -14,12 +14,16 @@ import {edaStatus,lookupCatalog} from '../core/eda/jlc-bridge.js'
 import {providers,listModels,testConnection} from '../core/llm/client.js'
 import {prepareEngineering,inspect,runEngineeringTask} from './engineering.js'
 import {sha256} from '../core/eda/modular-edit.js'
+import {createSkillRegistry} from '../core/ecosystem/skills.js'
+import {createMcpRegistry} from '../core/ecosystem/mcp-registry.js'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const web=path.join(root,'web')
 export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
+  const skills=createSkillRegistry({dataDir,projectsRoot:config.root,builtinDir:path.join(root,'skills')})
+  const mcpRegistry=createMcpRegistry({dataDir})
   function project(id,dir){
     const rows=[...tasks.list(),...store.recent()]
     const row=rows.find(r=>id?r.projectId===id||r.id===id:dir&&r.workspaceDir&&!path.relative(dir,r.workspaceDir))
@@ -104,6 +108,18 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         for await(const part of req){if((size+=part.length)>(url==='/api/tasks'?215:90)*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
       }
+      const skill=url.match(/^\/api\/skills\/([^/]+)$/)
+      if(req.method==='GET'&&skill)return send(skills.get(decodeURIComponent(skill[1])))
+      if(req.method==='DELETE'&&skill)return send(skills.remove(decodeURIComponent(skill[1])))
+      const mcp=url.match(/^\/api\/mcp\/servers\/([\w-]+)(\/test)?$/)
+      if(mcp){
+        if(req.method==='DELETE'&&!mcp[2])return send(mcpRegistry.remove(mcp[1]))
+        if(req.method==='POST'&&mcp[2]){
+          const controller=new AbortController()
+          res.once('close',()=>controller.abort())
+          return send(await mcpRegistry.test(mcp[1],{signal:controller.signal}))
+        }
+      }
       const resource=url.match(/^\/api\/projects\/([\w-]+)\/(conversation|schematic)$/)
       if(req.method==='GET'&&resource){
         const {workspace}=project(resource[1])
@@ -115,7 +131,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.2.0'})
+        case 'GET /api/health':return send({ok:true,version:'0.3.0'})
+        case 'GET /api/skills':return send(skills.list())
+        case 'POST /api/skills':return send(skills.create(body))
+        case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
+        case 'GET /api/mcp/servers':return send(mcpRegistry.list())
+        case 'POST /api/mcp/servers':return send(mcpRegistry.upsert(body))
         case 'GET /api/workspace/config':return send(temporaryOrigin?{...config.get(),temporaryOrigin}:config.get())
         case 'POST /api/workspace/config':return send(config.update(body.projectsRoot))
         case 'POST /api/workspace/open-folder':return send(await openFolder(config.resolveFolder(body.path),headless))
@@ -158,11 +179,13 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
           const files=await attachments(body.attachments,[body.apiKey])
           delete body.attachments
+          const match=skills.match({prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
           const {id}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
-            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup):undefined,title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
+            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,match):undefined,matchedSkills:match.matchedSkills,
+            title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body)
+              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },[body.apiKey])

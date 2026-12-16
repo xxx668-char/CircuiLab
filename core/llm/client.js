@@ -67,12 +67,22 @@ export async function listModels(opts){
 }
 
 const system='仅分析所给数据，不调用外部命令。用中文回复。'
-async function complete(c,{prompt,signal,workspace,onDelta},tier){
+async function complete(c,{prompt,signal,workspace,onDelta,images=[]},tier){
   if(!c.model)throw Error('请先设置模型名称')
   const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(schema):'')
   const text=instruction+'\n'+prompt
   if(c.id)return cliInvoke({...c,prompt:text,signal,workspace,onDelta})
   const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?prompt:text}]}
+  if(images.length){
+    const user=body.messages[0]
+    user.content=[{type:'text',text:user.content},...images.map(({mime,base64})=>{
+      if(!['image/png','image/jpeg'].includes(mime)||typeof base64!=='string'||!base64||
+        base64.length>5592408||Buffer.byteLength(base64,'base64')>4194304||/[^a-z0-9+/=]/i.test(base64))
+        throw Error('图片格式或大小无效')
+      return c.native?{type:'image',source:{type:'base64',media_type:mime,data:base64}}:
+        {type:'image_url',image_url:{url:'data:'+mime+';base64,'+base64}}
+    })]
+  }
   if(c.native){
     body.system=instruction
     body.max_tokens=tier?8192:64

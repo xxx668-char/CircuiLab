@@ -11,7 +11,7 @@ for(const f of fs.readdirSync(path.dirname(electron))){
   if(f==='resources')continue
   fs.cpSync(source,path.join(dest,f==='electron.exe'?'CircuiLab.exe':f),{recursive:true})
 }
-for(const dir of ['package.json','desktop','web','server','core'])fs.cpSync(dir,path.join(app,dir),{recursive:true})
+for(const dir of ['package.json','desktop','web','server','core','skills'])fs.cpSync(dir,path.join(app,dir),{recursive:true})
 const lock=JSON.parse(fs.readFileSync('package-lock.json'))
 for(const [p,meta] of Object.entries(lock.packages)){
   if(!p.startsWith('node_modules/')||meta.dev)continue

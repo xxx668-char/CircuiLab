@@ -1,6 +1,6 @@
 // Conservative rectangular pad envelopes. Native DRC also checks the actual filled planes.
 export function checkLayout(model) {
-  const { pads, paths, vias, holes, width, height } = model;
+  const { pads, paths, vias, holes = [], width, height } = model;
   const dist = ([x, y], [u, v]) => Math.hypot(x - u, y - v);
   const D = ([x, y], [u, v], [a, b]) => {
     const dx = a - u,
@@ -39,7 +39,16 @@ export function checkLayout(model) {
     const { id, x, y, w, h, net, through, layer } = p;
     add(id, 'pad', net, through ? 3 : (layer ?? 1), 0, [x - w / 2, y - h / 2], [x + w / 2, y + h / 2], p);
   }
-  for (const [i, { net, x, y, diam }] of vias.entries()) add('V' + i, 'via', net, 3, diam / 2, [x, y]);
+  let stitchVias = 0;
+  for (const [i, { net, x, y, diam, stitch }] of vias.entries()) {
+    add('V' + i, 'via', net, 3, diam / 2, [x, y]);
+    // Only explicit plane stitches depend on the later copper fill. All vias
+    // participate in clearance checks; routed GND still needs a complete tree.
+    if (model.plane && net === 'GND' && stitch === true) {
+      obs.at(-1).planeStitch = true;
+      stitchVias++;
+    }
+  }
   for (const [i, { net, a, b, width, layer }] of paths.entries())
     add('L' + i, 'line', net, layer, width / 2, a, b);
   for (const [i, h] of holes.entries()) add('H' + i, 'hole', '', 3, 3.5, h);
@@ -99,7 +108,7 @@ export function checkLayout(model) {
   }
   const groups = Object.values(
     Object.groupBy(
-      obs.filter((o) => o.net),
+      obs.filter((o) => o.net && !o.planeStitch),
       (o) => o.net,
     ),
   );
@@ -108,7 +117,13 @@ export function checkLayout(model) {
     if (chunks.length !== 1)
       errors.push(['open', group[0].net, chunks.map((chunk) => chunk.map((o) => o.id))]);
   }
+  const length = net => paths.reduce((sum,p)=>sum+(p.net===net ? dist(p.a,p.b) : 0),0);
   const summary = {
+    stitchVias,
+    diffPairs: (model.diffPairs ?? []).map(({pos,neg})=>{
+      const lenPosMm = length(pos), lenNegMm = length(neg);
+      return {pos,neg,lenPosMm,lenNegMm,deltaMm:Math.abs(lenPosMm-lenNegMm)};
+    }),
     total: paths.length,
     perLayer: [1, 2].map((layer) =>
       paths.filter((p) => p.layer === layer).reduce((s, p) => s + dist(p.a, p.b), 0),

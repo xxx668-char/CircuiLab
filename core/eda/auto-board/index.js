@@ -14,6 +14,7 @@ import {routeBoard,LayoutConflict} from './router.js'
 import {checkLayout} from './measure.js'
 import {localCatalog,synthesizeKicad} from './kicad.js'
 import {signoff} from './accept.js'
+import {parseDrcFeedback,buildRepairAttempt} from './drc-repair.js'
 
 const save=(workspace,name,value)=>atomicWrite(path.join(workspace,'agent',name),
   typeof value==='string'?value:JSON.stringify(redact(value),null,2))
@@ -46,6 +47,7 @@ function normalize(input,catalog){
       footprint:item.footprint,pins,pinNames:Object.fromEntries(item.pins.map(p=>[p.pinNumber,p.pinName]))}
   })
   const {width=40,height=30}=input
+  if(![2,4].includes(input.layers??2))throw Error('板层数仅支持 2 或 4')
   if(![width,height].every(n=>Number.isFinite(n)&&n>=6&&n<=200))throw Error('板框尺寸无效')
   return {...input,name:String(input.name||'Circuit'),width,height,parts,pinCount,netCount:nets.size}
 }
@@ -137,12 +139,18 @@ export async function designBoardOnJlc(options){
   const dir=path.join(options.revision>1?options.revisionDir:workspace,'board'),steps=[]
   fs.mkdirSync(dir,{recursive:true})
   const progress=(stage,label,summary)=>{
-    steps.push({node:'board_'+stage,label,summary,status:'done'})
+    steps.push({node:'board_'+stage,label,summary,status:'done',matchedSkills:plan?.matchedSkills})
     emit('step',{steps,progress:Math.min(96,stage*8)})
   }
   let report,board,artifact,svg
+  const repairHistory=[]
   if(backend==='KiCad'){
-    if(!prepared.source)Object.assign(prepared,kicadPlan(await synthesizeKicad(design,catalog,signal)))
+    let geometry
+    if(!prepared.source){
+      const synthesized=await synthesizeKicad(design,catalog,signal)
+      geometry=synthesized.geometry
+      Object.assign(prepared,kicadPlan(synthesized))
+    }
     board=prepared.board
     artifact=['pcb','schematic'].map((k,i)=>{
       const file=path.join(dir,i?'module.kicad_sch':'module.kicad_pcb')
@@ -151,6 +159,7 @@ export async function designBoardOnJlc(options){
     })
     svg=kicadSvg(board)
     report=await withEdaLock(()=>runKicadDrc(artifact[0],{signal}),signal)
+    if(geometry)report.geometry=geometry
   }else{
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error(erc.errors.join('，'))
@@ -163,14 +172,19 @@ export async function designBoardOnJlc(options){
     svg=finalSheet.svg
     const pcb=path.join(dir,member),input=fs.readFileSync(pcb,'utf8'),original=importedBoard(input,design)
     const attempts=[]
-    for(let attempt=0;attempt<3;attempt++){
+    let prevFeedback
+    for(let attempt=0;attempt<4;attempt++){
       signal.throwIfAborted()
+      const repair=buildRepairAttempt(prevFeedback,attempt)
+      let layout,geometry
       const trial=path.join(fs.mkdtempSync(path.join(workspace,'agent','layout-')),'board')
       try{
-        const layout=placeBoard(original,design,attempt)
+        layout=placeBoard(original,design,attempt,repair)
+        Object.assign(layout,{diffPairs:design.diffPairs,repairAvoid:repair.repairAvoid,
+          priorityNets:repair.priorityNets,clearanceBoostMm:repair.clearanceBoostMm,stitchGnd:design.stitchGnd})
         await routeBoard(layout,{attempt,signal,onNet:({net,lines})=>progress(7,'布线 '+net,lines+' 段')})
-        const geometry=checkLayout(layout)
-        if(!layout.paths.length||geometry.errors.length)throw new LayoutConflict('几何预检失败 '+JSON.stringify(geometry.errors.slice(0,3)))
+        geometry=checkLayout(layout)
+        if(!layout.paths.length||geometry.errors.length)throw new LayoutConflict('几何预检失败 '+JSON.stringify(geometry.errors.slice(0,3)),{errors:geometry.errors.slice(0,12)})
         fs.cpSync(dir,trial,{recursive:true})
         atomicWrite(path.join(trial,member),encodeBoard(original,layout))
         const proof=await withEdaLock(()=>signoff({...ctx,dir:trial},layout,design,original,schHash),signal)
@@ -182,16 +196,23 @@ export async function designBoardOnJlc(options){
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
         fs.cpSync(trial,dir,{recursive:true})
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
+        repairHistory.push({attempt,repair,passed:true})
+        save(workspace,'drc-repair-log.json',repairHistory)
         report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha}
         break
       }catch(e){
         attempts.push({error:e.message,...e.diagnostics})
-        save(workspace,'drc-report.json',{passed:false,attempts})
-        if(!(e instanceof LayoutConflict)||attempt===2)throw e
-        progress(5,'调整布局并重试',e.message)
+        prevFeedback=parseDrcFeedback(e,layout)
+        repairHistory.push({attempt,repair,passed:false,feedback:prevFeedback})
+        save(workspace,'drc-repair-log.json',repairHistory)
+        save(workspace,'drc-report.json',{backend,passed:false,attempts,repairHistory,layers:design.layers||2,
+          geometry,diffPairs:geometry?.diffPairs||[]})
+        if(!(e instanceof LayoutConflict)||attempt===3)throw e
+        progress(5,'调整布局并重试',prevFeedback.summary)
       }finally{fs.rmSync(path.dirname(trial),{recursive:true,force:true})}
     }
   }
+  Object.assign(report,{repairHistory,diffPairs:report.geometry?.diffPairs||[],layers:design?.layers||Math.max(2,board.layers?.length||0)})
   save(workspace,'schematic-preview.svg',svg)
   save(workspace,'drc-report.json',{backend,...report})
   const summary=backend+' · '+board.components.length+' 个器件 · '+(report.available===false?'仅通过结构检查，未运行原生 DRC':

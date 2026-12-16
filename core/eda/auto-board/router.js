@@ -1,5 +1,6 @@
 // Two-layer, millimetre grid. The geometric gate rechecks the continuous
 // segments against the exact library pads after the grid search.
+import { checkLayout } from './measure.js';
 const dirs = [
   [1, 0],
   [1, 1],
@@ -54,7 +55,11 @@ export class LayoutConflict extends Error {
   }
 }
 const clean = (x) => +x.toFixed(5);
-const isClock = (n) => /HSE|OSC|XTAL/.test(n);
+const isClock = (n) => /HSE|OSC|XTAL/i.test(n);
+const knownPairs = [
+  ['USB_DP','USB_DM'], ['USB_D+','USB_D-'], ['D+','D-'], ['DP','DM'],
+  ['DP1','DN1'], ['DP2','DN2'], ['CANH','CANL'],
+];
 const fine = (p) => p.fine || p.minPitchMm <= 0.65 || Math.min(p.w, p.h) <= 0.36;
 const mask = (p) => (p.through ? 3 : (p.layer ?? 1));
 const xy = (p) => [p.x, p.y];
@@ -68,16 +73,22 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
       if (!nets.has(p.net)) nets.set(p.net, []);
       nets.get(p.net).push(p);
     }
-  const rank = (n) =>
-    isClock(n)
-      ? -1000
-      : n === 'GND'
-        ? model.plane
-          ? 1000
-          : 500
-        : attempt === 1
-          ? -nets.get(n).length
-          : nets.get(n).length;
+  const candidates = model.diffPairs ?? knownPairs.map(([pos,neg])=>({pos,neg}));
+  if (!Array.isArray(candidates)) throw Error('差分对格式无效');
+  model.diffPairs = candidates.map(pair=>Array.isArray(pair) ? {pos:pair[0],neg:pair[1]} : pair)
+    .filter(p=>p && p.pos !== p.neg && nets.has(p.pos) && nets.has(p.neg))
+    .map(({pos,neg})=>({pos,neg}));
+  const paired = new Set(model.diffPairs.flatMap(({pos,neg})=>[pos,neg]));
+  const priority = new Set(model.priorityNets);
+  const boost = Number(model.clearanceBoostMm || 0);
+  if (!Number.isFinite(boost) || boost < 0) throw Error('布线间距增量无效');
+  const rank = (n) => {
+    if (isClock(n)) return -1000;
+    if (n === 'GND') return model.plane ? 1000 : 500;
+    if (priority.has(n)) return -750;
+    if (paired.has(n)) return -500;
+    return (attempt === 1 ? -1 : 1) * Math.min(499,nets.get(n).length);
+  };
   const order = [...nets.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   const pitch = all.some(fine) ? 0.1 : all.some((p) => Math.min(p.w, p.h) < 0.6) ? 0.125 : 0.2;
   const X = Math.ceil(model.width / pitch / 2),
@@ -107,8 +118,8 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
   let width, narrow, net, seen, pass, failedPair;
   const wireWidth = (i) => (neck[i] ? narrow : width);
   function obstacle(x0, y0, x1, y1, kind, r, layers, other = true, small = false) {
-    const viaGap = viaRadius + 0.2 + r;
-    const margin = Math.max(width / 2 + 0.6 + r, viaGap);
+    const viaGap = viaRadius + 0.2 + r + boost;
+    const margin = Math.max(width / 2 + 0.6 + r + boost, viaGap);
     const minX = Math.max(0, Math.floor((Math.min(x0, x1) - margin) / pitch) + X),
       maxX = Math.min(W - 1, Math.ceil((Math.max(x0, x1) + margin) / pitch) + X);
     const minY = Math.max(0, Math.floor((Math.min(y0, y1) - margin) / pitch) + Y),
@@ -131,7 +142,7 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
         for (let k = 0; k < 2; k++)
           if (layers & (1 << k)) {
             const ix = i + k * N;
-            const req = wireWidth(ix) / 2 + (small || neck[ix] ? 0.16 : 0.185) + r;
+            const req = wireWidth(ix) / 2 + (small || neck[ix] ? 0.16 : 0.185) + r + boost;
             // Cover the half-diagonal between adjacent samples, including corners.
             if (d < req * req + (pitch * pitch) / 2 - 1e-9) blocked[ix] = 1;
             else if (d < (req + 0.32) ** 2) cost[ix] = Math.max(cost[ix], d < (req + 0.12) ** 2 ? 4 : 1);
@@ -143,7 +154,8 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
     blocked.fill(0);
     noHole.fill(0);
     cost.fill(0);
-    if (model.preferredLayer) cost.fill(4, model.preferredLayer === 1 ? N : 0, model.preferredLayer === 1 ? 2*N : N);
+    const preferred = model.preferredLayer ?? (paired.has(net) ? 1 : 0);
+    if (preferred) cost.fill(4, preferred === 1 ? N : 0, preferred === 1 ? 2*N : N);
     neck.fill(0);
     const radius = 2 - Math.SQRT2 * pitch;
     if (!isClock(net))
@@ -183,7 +195,7 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
         p.net !== net,
         fine(p),
       );
-    for (const [x, y] of model.holes) obstacle(x, y, x, y, 'disc', 3.55, 3);
+    for (const [x, y] of model.holes ?? []) obstacle(x, y, x, y, 'disc', 3.55, 3);
     for (const h of model.footprintHoles ?? []) {
       if (h.kind === 'disc') obstacle(h.x, h.y, h.x, h.y, 'disc', h.r + 0.18, 3);
       else obstacle(h.x0, h.y0, h.x1, h.y1, 'box', 0.18, 3);
@@ -191,7 +203,7 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
     for (const p of paths)
       obstacle(...p.a, ...p.b, 'line', p.width / 2, p.layer, p.net !== net, p.width <= 0.16);
     for (const p of vias) obstacle(p.x, p.y, p.x, p.y, 'disc', p.diam / 2, 3, p.net !== net);
-    for (const [name, [x, y, , size]] of Object.entries(model.labels))
+    for (const [name, [x, y, , size]] of Object.entries(model.labels ?? {}))
       obstacle(
         x - name.length * size * 0.4,
         y - size / 2,
@@ -215,6 +227,25 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
               cost[ix] = Math.max(cost[ix], val);
             }
     };
+    if (!isClock(net)) {
+      for (const p of all) if (isClock(p.net)) {
+        const dx = p.w/2 + 0.55, dy = p.h/2 + 0.55;
+        addCost(p.x-dx,p.y-dy,p.x+dx,p.y+dy,18,3);
+      }
+      for (const {a,b,net:other} of paths) if (isClock(other)) {
+        const count = Math.ceil(Math.hypot(a[0]-b[0],a[1]-b[1])/0.5) || 1;
+        for (let j=0;j<=count;j++) {
+          const x=a[0]+(b[0]-a[0])*j/count, y=a[1]+(b[1]-a[1])*j/count;
+          addCost(x-0.55,y-0.55,x+0.55,y+0.55,18,3);
+        }
+      }
+    }
+    for (const {x,y,r=0.35,layer=3} of model.repairAvoid ?? []) {
+      if (!Number.isFinite(x+y+r) || r<=0) continue;
+      if (attempt <= 1 || pads.some(p=>Math.hypot(p.x-x,p.y-y)<r+width/2+0.2+boost))
+        addCost(x-r,y-r,x+r,y+r,28,layer);
+      else obstacle(x,y,x,y,'disc',r,layer);
+    }
     for (const p of all) {
       if (!p.net || p.net === net || !fine(p) || p.through) continue;
       if (p.w > p.h) {
@@ -242,7 +273,7 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
   function clearStub(center, elbow, grid, l, w) {
     for (const { x0, y0, u, v, den, kind, r, layers, small } of shapes) {
       if (!(layers & l)) continue;
-      const req = r + w / 2 + (small || w <= 0.16 ? 0.16 : 0.185);
+      const req = r + w / 2 + (small || w <= 0.16 ? 0.16 : 0.185) + boost;
       if (
         Math.max(center[0], grid[0]) < Math.min(x0, x0 + u) - req ||
         Math.min(center[0], grid[0]) > Math.max(x0, x0 + u) + req ||
@@ -371,8 +402,8 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
   function routeNet(n) {
     net = n;
     const power = /^(?:GND|VCC|VDD|VBUS|VIN|3V3|5V|\+\d)/.test(n);
-    width = isClock(n) ? 0.18 : power ? (attempt === 0 ? 0.36 : attempt === 1 ? 0.28 : 0.24) : 0.2;
-    narrow = power ? 0.16 : 0.15;
+    width = isClock(n) || paired.has(n) ? 0.18 : power ? (attempt === 0 ? 0.36 : attempt === 1 ? 0.28 : 0.24) : 0.2;
+    narrow = power && !paired.has(n) ? 0.16 : 0.15;
     if (model.traceWidth) narrow = width = model.traceWidth;
     const pads = nets.get(n);
     obstacles(pads);
@@ -479,5 +510,72 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
     model.vias.push(...route.vias);
     await onNet({ net: route.net, lines: route.paths.length, vias: route.vias.length });
   }
+  if (model.plane && !model.onlyNet && (model.stitchGnd === true || largePackages(all).length ||
+    model.components?.some(c=>(c.pins?.length ?? c.pinCount ?? Object.keys(c.pins??{}).length)>=16)))
+    addGndStitchingVias(model);
   return model;
+}
+
+function largePackages(pads) {
+  return Object.values(Object.groupBy(pads.filter(p=>p.ref),p=>p.ref))
+    .filter(group=>new Set(group.map(p=>p.num ?? p.id ?? p)).size >= 16);
+}
+
+export function addGndStitchingVias(model) {
+  const {width,height,paths,vias,holes=[],footprintHoles=[]} = model;
+  if (!model.plane || vias.some(v=>v.stitch)) return 0;
+  const pads = Object.values(model.pads);
+  const packages = largePackages(pads);
+  const candidates = [];
+  for (const dx of [-1,1]) for (const dy of [-1,1])
+    candidates.push([width*dx/4,height*dy/4]);
+  for (const group of packages) for (const p of group) {
+    if (p.net !== 'GND') continue;
+    const [cx,cy] = p.center ?? [0,0];
+    const angle = Math.atan2(p.y-cy,p.x-cx);
+    candidates.push([p.x+2*Math.cos(angle),p.y+2*Math.sin(angle)]);
+  }
+  for (const f of [0.35,0.2,0.1]) for (const i of [-1,0,1]) for (const j of [-1,0,1])
+    if (i || j) candidates.push([i*f*width,j*f*height]);
+
+  // Keep the whole annulus clear, including on the opposite face. Avoid the
+  // unpoured mounting cutouts and fine-pitch pour exclusions on either layer.
+  const keepouts = Object.values(Object.groupBy(pads.filter(p=>p.fine && !p.through),p=>p.ref))
+    .map(group=>({
+      x0:Math.min(...group.map(p=>p.x-p.w/2))-0.45, x1:Math.max(...group.map(p=>p.x+p.w/2))+0.45,
+      y0:Math.min(...group.map(p=>p.y-p.h/2))-0.45, y1:Math.max(...group.map(p=>p.y+p.h/2))+0.45,
+    }));
+  const gap = 0.325 + 0.38 + Number(model.clearanceBoostMm || 0);
+  const start = vias.length;
+  const limit = Math.min(12,Math.max(4,Math.ceil(width*height/300)));
+  for (const [u,v] of candidates) {
+    const x=clean(u), y=clean(v);
+    const distance = (a,b)=>Math.hypot(x-a,y-b);
+    const box = ({x0,x1,y0,y1})=>Math.hypot(Math.max(x0-x,0,x-x1),Math.max(y0-y,0,y-y1));
+    if (Math.min(width/2-Math.abs(x),height/2-Math.abs(y)) < 1.1) continue;
+    if (holes.some(([a,b])=>distance(a,b)<4.21 || (Math.abs(x-a)<4.5 && Math.abs(y-b)<4.5))) continue;
+    if (footprintHoles.some(h=>h.kind==='disc' ? distance(h.x,h.y)<gap+h.r : box(h)<gap)) continue;
+    if (keepouts.some(b=>box(b)<gap)) continue;
+    if (pads.some(p=>Math.hypot(Math.max(0,Math.abs(p.x-x)-p.w/2),Math.max(0,Math.abs(p.y-y)-p.h/2))<gap)) continue;
+    if (vias.some(p=>distance(p.x,p.y)<gap+p.diam/2)) continue;
+    if (paths.some(({a,b,width})=>{
+      const dx=b[0]-a[0], dy=b[1]-a[1];
+      const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy || 1)));
+      return distance(a[0]+dx*t,a[1]+dy*t)<gap+width/2;
+    })) continue;
+    if (Object.entries(model.labels ?? {}).some(([name,[a,b,,size]])=>
+      Math.abs(x-a)<name.length*size*0.4+gap && Math.abs(y-b)<size/2+gap)) continue;
+    if (model.repairAvoid?.some(z=>distance(z.x,z.y)<(z.r ?? 0.35)+gap)) continue;
+    vias.push({net:'GND',x,y,hole:0.3,diam:0.65,stitch:true});
+    if (vias.length-start>=limit) break;
+  }
+  if (vias.length>start && checkLayout(model).errors.length) {
+    const proposed = vias.splice(start);
+    if (checkLayout(model).errors.length) return 0;
+    for (const v of proposed) {
+      vias.push(v);
+      if (checkLayout(model).errors.length) vias.pop();
+    }
+  }
+  return vias.length-start;
 }

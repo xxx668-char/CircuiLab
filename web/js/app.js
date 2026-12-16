@@ -3,6 +3,7 @@ import {attachFiles,encodeFile} from './attachments.js'
 import {icon,logo,artwork} from './art.js'
 import {createCanvas,colors} from './pcb-canvas.js'
 import {setupProviders} from './providers.js'
+import {setupEcosystem} from './ecosystem.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 let board,scope,active,toastTimer,providers=[],manager
@@ -136,9 +137,14 @@ async function updateRuntime(){
   $('#edaStatusDot').title='嘉立创 EDA 专业版 · '+(eda.available?'已检测到 CLI':'未检测到 CLI')
   const row=(i,n,v,ok)=>'<div class="row">'+icon(i)+n+'<span><b class="dot '+(ok?'ok':'')+'"></b>'+v+'</span></div>'
   const n=manager.apiCount()
+  const {enabledSkills,totalSkills,enabledMcp,connectedMcp}=ecosystem.summary()
   $('#edaTools').innerHTML=row('chip','JLCEDA Pro CLI',eda.available?'已检测到':'未检测到',eda.available)+
     row('workbench','KiCad CLI',eda.kicad.available?'已检测到':'未检测到',eda.kicad.available)
-  $('#runtime').innerHTML=providers.filter(p=>p.group==='cli-account').map(p=>row('terminal',p.id,account(p),p.available&&p.credentials)).join('')+row('link','API 与中转站',n?'已配置 '+n+' 项':'未配置',n)+row('workbench','嘉立创 EDA 专业版',eda.available?'已检测到 CLI':'未安装',eda.available)
+  $('#runtime').innerHTML=providers.filter(p=>p.group==='cli-account').map(p=>row('terminal',p.id,account(p),p.available&&p.credentials)).join('')+
+    row('link','API 与中转站',n?'已配置 '+n+' 项':'未配置',n)+
+    row('workbench','嘉立创 EDA 专业版',eda.available?'已检测到 CLI':'未安装',eda.available)+
+    row('layers','Hardware Skills','已启用 '+enabledSkills+' / '+totalSkills+' 项',enabledSkills)+
+    row('terminal','MCP 工具扩展','已连接或配置 '+enabledMcp+' 项',enabledMcp||connectedMcp)
 }
 function composer(launch){
   const host=$(launch?'#launchComposer':'#copilotComposer')
@@ -193,14 +199,42 @@ function showRoot({projectsRoot,temporaryOrigin}){
 }
 $('#saveRoot').onclick=safe(async()=>{
   showRoot(await api('workspace/config',{projectsRoot:$('#projectsRoot').value.trim()}))
+  await ecosystem.refresh()
   toast('已保存，新工程和任务将使用此目录')
 })
+function fileSummary(a){
+  const image=a.imageMeta??a,bom=a.bomSummary
+  const rows=a.bomCount??bom?.count??bom?.rowCount
+  return [a.detectedParts?.slice(0,2).join('、'),a.packages?.slice(0,2).join('、'),a.voltages?.slice(0,2).join('、'),
+    rows!=null?'BOM '+rows+' 行':typeof bom==='string'?bom.split('\n')[0]:bom?.summaryText?.split('\n')[0],
+    image.width&&image.height?image.width+' × '+image.height+' px':''].filter(Boolean).join(' · ')
+}
+function planFiles(t,preview=false){
+  return (t.plan?.attachments??t.attachments??[]).map(file=>{
+    const a=file.info??file,meta=fileSummary(a)
+    return '<div class="plan-file">'+icon('clip')+esc(a.name)+(a.board?' · '+esc(metrics(a.board)):'')+
+      (meta?'<small title="'+esc(meta)+'">'+esc(meta)+'</small>':'')+
+      (preview&&a.excerpt?'<details data-step="'+t.id+'-'+esc(a.name)+'"><summary>查看摘要</summary><pre>'+esc(a.excerpt)+'</pre></details>':'')+'</div>'
+  }).join('')
+}
+function engineeringBadges(t){
+  const skills=t.matchedSkills??t.plan?.matchedSkills??[]
+  const report=t.result?.report,geometry=report?.geometry
+  const pairs=report?.diffPairs?.length||geometry?.diffPairs?.length
+  const history=report?.repairHistory
+  // Pass 1 records the initial layout as attempt 0, before any repairs.
+  const repairs=history?.filter(entry=>entry.attempt!==0).length
+  const stats=[pairs?'差分对 '+pairs+' 组':'',geometry?.stitchVias!=null?'缝合过孔 '+geometry.stitchVias+' 颗':'',
+    history?.length?'DRC 自修复 '+repairs+' 次':''].filter(Boolean)
+  return (skills.length?'<div class="task-skills">Skills '+skills.map(s=>
+    '<code title="'+esc(s.title||s.id||s)+'">'+esc(s.id||s)+'</code>').join('')+'</div>':'')+
+    (stats.length?'<div class="task-geometry">'+stats.join(' · ')+'</div>':'')
+}
 function approvalCard(t){
   const p=t.plan
   return '<div class="plan-approval-card"><strong>执行规划</strong><p>'+esc(p.summary)+'</p>'+
     bom(p.catalogPreview)+'<p>范围 · '+esc(p.targets.join('、'))+'</p><ol>'+p.steps.map(s=>'<li><b>'+esc(s.title)+'</b><p>'+esc(s.detail)+'</p></li>').join('')+'</ol>'+
-    p.attachments.map(a=>'<div class="plan-file">'+icon('clip')+esc(a.name)+(a.board?' · '+esc(metrics(a.board)):'')+
-      (a.excerpt?'<details data-step="'+t.id+'-'+esc(a.name)+'"><summary>查看摘要</summary><pre>'+esc(a.excerpt)+'</pre></details>':'')+'</div>').join('')+
+    planFiles(t,true)+
     '<p>'+esc(p.risks.join(' · '))+'</p>'+folderRow(t.workspaceDir)+
     '<input data-note="'+t.id+'" maxlength="4000" placeholder="补充说明（可选）" value="'+esc(notes.get(t.id))+'">'+
     '<div class="actions"><button class="primary" data-approve="'+t.id+'">确认并开始执行</button><button data-cancel="'+t.id+'">取消</button></div></div>'
@@ -227,8 +261,9 @@ function taskCard(t,kind){
   const fragment=t.output.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
   const result=t.error||t.result?.summary||fragment?.replace(/\\n/g,'\n')
   return '<article class="task '+t.status+'" data-id="'+t.id+'"><h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
+    engineeringBadges(t)+
     (waiting?approvalCard(t):folderRow(t.workspaceDir))+
-    (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol><p>'+esc(t.plan.attachments.map(a=>a.name).join('、'))+'</p></details>':'')+
+    (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol>'+planFiles(t)+'</details>':'')+
     (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running?steps:'<details data-step="'+t.id+'"><summary>步骤与工具输出</summary>'+steps+'</details>')+'</div>')+
     (kind!=='dock'&&result?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
     '<div class="actions">'+(kind!=='stream'?'<button data-jump="'+t.id+'">查看工作台</button>':'')+(running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div></article>'
@@ -358,13 +393,14 @@ theme((window.circuilab?.theme||localStorage.theme)==='light')
 showRoot(await api('workspace/config'))
 providers=await api('providers')
 composer(true);composer(false)
-manager=setupProviders({presets:providers,api,esc,safe,toast,refresh:safe(updateRuntime)})
+const ecosystem=setupEcosystem({api,esc,safe,toast,onUpdate:()=>updateRuntime()})
+manager=setupProviders({presets:providers,api,esc,safe,toast,refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
 navigate('launchpad')
 for(const t of await api('tasks')){jobs.set(t.id,t);if(busy(t))watch(t.id)}
 renderTasks()
-await updateRuntime()
+await safe(ecosystem.refresh)()
 setInterval(()=>all('[data-time]').forEach(el=>el.textContent=timer(jobs.get(el.dataset.time))),500)
-setInterval(safe(updateRuntime),30000)
+setInterval(safe(()=> $('[data-view=launchpad]').hidden?updateRuntime():ecosystem.refresh()),30000)
 // Resync approvals completed in a different window.
 setInterval(safe(async()=>{
   const waiting=[...jobs.values()].filter(t=>t.status==='awaiting_approval'&&!feeds.has(t.id))

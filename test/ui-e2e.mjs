@@ -7,6 +7,12 @@ import path from 'node:path'
 const {startServer}=await import(process.env.CIRCUILAB_PACKED_WEB==='1'?
   '../dist/'+fs.readFileSync('dist/active.txt','utf8').trim()+'/resources/app/server/index.js':'../server/index.js')
 
+test('浏览器模块不依赖 Node 内置模块',()=>{
+  const files=fs.readdirSync('web',{recursive:true}).filter(file=>file.endsWith('.js'))
+  assert.ok(files.length)
+  for(const file of files)assert.doesNotMatch(fs.readFileSync(path.join('web',file),'utf8'),/['"\x60]node:/,file)
+})
+
 test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout:90000},async t=>{
   const dir=path.resolve('tmp/ui-screenshots')
   fs.mkdirSync(dir,{recursive:true})
@@ -47,34 +53,41 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   const browser=await chromium.launch({channel:'chrome',headless:true,env:{...process.env,LOCALAPPDATA:temp,APPDATA:temp},args:['--disable-crash-reporter','--no-first-run']})
   t.after(()=>browser.close())
   const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1})
-  const errors=[]
-  page.on('pageerror',e=>{errors.push(e.message);console.error(e)})
+  const pageErrors=[]
+  page.on('pageerror',e=>{pageErrors.push(e.message);console.error(e)})
   page.setDefaultTimeout(7000)
   const $=s=>page.locator(s)
   const click=s=>$(s).click()
   const frame=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
   async function overflow(){
-    const n=await page.evaluate(()=>Math.max(...[document.documentElement,document.body,document.querySelector('section:not([hidden])')].map(e=>e.scrollWidth-e.clientWidth)))
-    assert.equal(n,0)
+    const overflowPx=await page.evaluate(()=>Math.max(...[document.documentElement,document.body,document.querySelector('section:not([hidden])'),
+      ...document.querySelectorAll('#edaSettings:not([hidden]),#edaSettings .panel,#edaSettings article,dialog[open]')].map(e=>e.scrollWidth-e.clientWidth)))
+    assert.equal(overflowPx,0)
   }
   async function shot(name){
     await frame();await overflow()
     await page.screenshot({path:path.join(dir,name+'-1440.png'),animations:'disabled'})
   }
-  await page.goto(url)
+  const home=await page.goto(url)
+  assert.equal(home.headers()['content-security-policy'],"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'")
   await $('#runtime .row').first().waitFor()
   for(const width of [1600,1024,1440]){
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.2.0')
+  assert.equal(await $('.brand small').innerText(),'v0.3.0')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.3.0')
+  const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
+  const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
+  assert.match(await skillStatus.innerText(),/已启用 4 \/ 4 项/)
+  assert.match(await mcpStatus.innerText(),/已连接或配置 0 项/)
   await shot('launchpad-dark')
   const presets=await (await fetch(url+'/api/providers')).json()
   const seeded=presets.filter(p=>p.group==='cli-account'&&p.available)
   // Exercise both first-run branches regardless of which CLIs are installed here.
   for(const available of [false,true]){
     const fresh=await browser.newPage()
-    fresh.on('pageerror',e=>errors.push(e.message))
+    fresh.on('pageerror',e=>pageErrors.push(e.message))
     fresh.setDefaultTimeout(7000)
     await fresh.route('**/api/providers',route=>route.fulfill({
       json:presets.map(p=>p.group==='cli-account'?{...p,available}:p)
@@ -222,6 +235,72 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('[aria-controls=edaSettings]')
   await $('#edaTools').filter({hasText:'KiCad CLI'}).waitFor()
   assert.ok(await $('#providerSettings').isHidden())
+  const builtin=['contest-review-checklist','jlc-smt-dfm','power-tree-usbc','stm32-minsys']
+  assert.deepEqual((await $('#skillsPanel article').evaluateAll(rows=>rows.map(row=>row.dataset.skill))).sort(),builtin)
+  assert.equal(await $('#skillsPanel article').filter({hasText:'内置'}).count(),4)
+  assert.equal(await $('#skillsPanel [data-action=delete]').count(),0)
+  const stm='[data-skill="stm32-minsys"]'
+  await click(stm+' summary')
+  await $(stm+' pre').filter({hasText:'VDDA'}).waitFor()
+  await click(stm+' summary')
+  async function toggle(row,enabled){
+    await click(row+' [role=switch]')
+    await $(row+' [role=switch][aria-checked="'+enabled+'"]').waitFor()
+  }
+  await toggle(stm,false)
+  await skillStatus.filter({hasText:'已启用 3 / 4 项'}).waitFor({state:'attached'})
+  await toggle(stm,true)
+  await skillStatus.filter({hasText:'已启用 4 / 4 项'}).waitFor({state:'attached'})
+  async function fillDialog(selector,values){
+    await $(selector+'[open]').waitFor()
+    for(const [key,value] of Object.entries(values))await $(selector+' [name="'+key+'"]').fill(value)
+    await overflow()
+    await click(selector+' [type=submit]')
+    await $(selector).waitFor({state:'hidden'})
+  }
+  async function deleteRow(row){
+    page.once('dialog',dialog=>dialog.accept())
+    await click(row+' [data-action=delete]')
+    await $(row).waitFor({state:'detached'})
+  }
+  await click('#addSkill')
+  const custom='[data-skill="rtc-review"]'
+  await fillDialog('#skillModal',{id:'rtc-review',title:'RTC 时钟检查',description:'核对负载电容',
+    triggers:'RTC, LSE',content:'## RTC\n检查 <LSE> 电容'})
+  await $(custom).filter({hasText:'RTC 时钟检查'}).waitFor()
+  assert.match(await $(custom).innerText(),/自定义/)
+  await click(custom+' summary')
+  await $(custom+' pre').filter({hasText:'检查 <LSE> 电容'}).waitFor()
+  await deleteRow(custom)
+  assert.equal(await $('#skillsPanel article').count(),4)
+
+  await click('#addMcp')
+  const mock='[data-server="trace-tools"]'
+  await fillDialog('#mcpModal',{id:'trace-tools',name:'走线计算',command:'node',
+    args:'test/fixtures/mock-mcp-server.mjs',env:'MOCK_KEY=local-test-value'})
+  await $(mock).filter({hasText:'只读'}).waitFor()
+  assert.doesNotMatch(await $(mock).innerText(),/local-test-value/)
+  await $(mock).getByRole('button',{name:'测试连接'}).click()
+  await $(mock+' .tool-preview').filter({hasText:'calc_trace_width'}).waitFor()
+  await $(mock+' .latency.measured').filter({hasText:/\d+ ms/}).waitFor()
+  await toggle(mock,false)
+  await mcpStatus.filter({hasText:'已连接或配置 0 项'}).waitFor({state:'attached'})
+  await toggle(mock,true)
+  await mcpStatus.filter({hasText:'已连接或配置 1 项'}).locator('.dot.ok').waitFor({state:'attached'})
+  assert.match(await $(mock).innerText(),/calc_trace_width/)
+  await $('#toast').waitFor({state:'hidden'})
+  for(const theme of ['dark','light']){
+    if(theme==='light')await click('#themeToggle')
+    assert.equal(await $('html').getAttribute('data-theme'),theme)
+    for(const width of [1600,1024,1440]){
+      await page.setViewportSize({width,height:900});await frame();await overflow()
+    }
+    await $('[data-view=settings]').evaluate(el=>el.scrollTop=el.scrollHeight)
+    await shot('ecosystem-'+theme)
+  }
+  await click('#themeToggle')
+  await deleteRow(mock)
+  await mcpStatus.filter({hasText:'已连接或配置 0 项'}).waitFor({state:'attached'})
   await click('[aria-controls=workspaceSettings]')
   assert.ok(await $('#projectsRoot').isVisible())
   await click('#rail [data-nav=workbench]')
@@ -416,6 +495,32 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#continuity')
   await $('#history p').filter({hasText:'继续检查指示灯'}).waitFor()
   await overflow()
-  assert.deepEqual(errors,[])
-  console.log(JSON.stringify({overflowPx:0,widths:[1600,1440,1024],canvas:stats.slice(0,2),parallel:2,pageErrors:errors}))
+  const files=[
+    ['datasheet.pdf',Buffer.from('%PDF-1.4\n<<>>\nstream\n(STM32F103C8T6 LQFP-48 3.3V) Tj\nendstream\n%%EOF')],
+    ['parts.csv',Buffer.from('Designator,Part,Qty\nU1,C8734,1')],
+    ['board.png',Buffer.from('89504e470d0a1a0a0000000d4948445200000140000000f0','hex')]
+  ]
+  await submit({mode:'read',prompt:'STM32 最小系统附件核对',attachments:files.map(([name,b])=>({name,base64:b.toString('base64')}))})
+  await $('#stream .task-skills').filter({hasText:'stm32-minsys'}).waitFor()
+  for(const text of ['STM32F103C8T6 · LQFP-48','BOM 1 行','320 × 240 px']){
+    await plan.locator('.plan-file small').filter({hasText:text}).waitFor()
+  }
+  await plan.locator('[data-approve]').click()
+  await click('#stream .completed .plan-history summary')
+  await $('#stream .plan-history .plan-file small').filter({hasText:'BOM 1 行'}).waitFor()
+  await overflow()
+  // Replay a completed layout locally. Native JLC signoff has its own live test.
+  const report={diffPairs:[{pos:'USB_DP',neg:'USB_DM'}],geometry:{stitchVias:12},
+    repairHistory:[{attempt:0,passed:false},{attempt:1,passed:true}]}
+  await page.route('**/api/tasks',route=>route.fulfill({json:[{
+    id:'layout-review',title:'USB-C 布局复核',status:'completed',progress:100,output:'',steps:[],
+    created:1,ended:2,matchedSkills:[{id:'power-tree-usbc'}],result:{report}
+  }]}),{times:1})
+  await page.reload()
+  await $('#dock .task-geometry').filter({hasText:'差分对 1 组 · 缝合过孔 12 颗 · DRC 自修复 1 次'}).waitFor()
+  assert.match(await $('#dock .task-skills').innerText(),/power-tree-usbc/)
+  await overflow()
+  assert.deepEqual(pageErrors,[])
+  assert.equal(pageErrors.length,0)
+  console.log(JSON.stringify({overflowPx:0,widths:[1600,1440,1024],canvas:stats.slice(0,2),parallel:2,pageErrors}))
 })

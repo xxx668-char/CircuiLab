@@ -83,7 +83,8 @@ export function sheetLayout(plan, catalog) {
     if (!b || ![b.minX, b.maxX, b.minY, b.maxY].every((n) => Number.isFinite(n) && Math.abs(n) < 3000))
       throw Error(c.ref + ' 真实符号边界不可用');
     const arm = snap(Math.max(50, Math.max(...Object.values(c.pins).map((t) => t.length)) * 6 + 16));
-    const vertical = item.pins.some((p) => ['top', 'bottom', 'up', 'down'].includes(p.side));
+    const pins = item.pins.map(p=>({...p,side:String(p.side ?? '').toLowerCase(),net:c.pins[p.pinNumber]}));
+    const vertical = pins.some((p) => ['top', 'bottom', 'up', 'down'].includes(p.side));
     const margin = vertical ? arm : 0;
     const half = snap(Math.max(-b.minX + arm + 30, b.maxX + arm + 30, 100, c.role.length * 4.2));
     const dy = snap(b.maxY + margin + 40);
@@ -104,7 +105,7 @@ export function sheetLayout(plan, catalog) {
         dy,
         upper: snap(b.maxY + margin + 20),
         lower: snap(b.minY - margin - 20),
-        pins: item.pins.map((p) => ({ ...p, net: c.pins[p.pinNumber] })),
+        pins,
       });
   }
   const cells = [],
@@ -250,10 +251,12 @@ const insert = `
  ok(await A.updateAttribute({...q,key:'Designator',x:c.x-8,y:c.top,valueVisible:true}));
  ok(await T.add({...schOptions,x:c.x-Math.round(c.role.length*.55)*5,y:c.bottom,text:c.role}));
  for(const pin of v.pins){
-   const spec=c.pins.find(p=>p.pinNumber===pin.pinNumber);
+   const spec=c.pins.find(p=>String(p.pinNumber)===String(pin.pinNumber));
    if(!spec)throw Error('引脚号不匹配');
    if(!spec.net){ok(await eda.sch_SourcePin.setNoConnect({...q,pinId:pin.pinId,noConnect:true}));continue}
-   const vert=['top','bottom','up','down'].includes(spec.side),dx=vert?0:(pin.x>c.x?1:-1),dy=vert?(pin.y>c.y?1:-1):0;
+   const vert=['top','bottom','up','down'].includes(spec.side);
+   const dx=vert?0:spec.side==='left'?-1:spec.side==='right'?1:pin.x>c.x?1:-1;
+   const dy=vert?(['top','up'].includes(spec.side)?1:-1):0;
    const tx=vert?pin.x:Math.round((pin.x+dx*c.arm)/10)*10,ty=vert?Math.round((pin.y+dy*c.arm)/10)*10:pin.y;
    ok(await eda.sch_SourcePrimitiveWire.add({...schOptions,line:[pin.x,pin.y,tx,ty],net:spec.net}));
  }
@@ -273,7 +276,7 @@ export function compareNetlist(raw, plan) {
     if (row?.props['Supplier Part'] !== c.part || pins.length !== Object.keys(c.pins).length)
       throw Error(c.ref + ' 料号或引脚数量不匹配');
     for (const [k, n] of Object.entries(c.pins)) {
-      const pin = pins.find((p) => p.number === k);
+      const pin = pins.find((p) => String(p.number) === k);
       if (!pin || (pin.net || '') !== n) throw Error(c.ref + '.' + k + ' 原生网络回读不一致');
     }
   }

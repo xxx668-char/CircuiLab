@@ -17,6 +17,7 @@ export function buildPlan(task,board,request) {
 
 export function planMarkdown(plan) {
   return ['# '+plan.title,plan.summary,'范围 · '+plan.targets.join('、'),'## 执行规划',
+    ...(plan.matchedSkills?.length?['工程技能 · '+plan.matchedSkills.map(s=>s.title||s.id).join('、')]:[]),
     ...plan.steps.map((s,i)=>(i+1)+'. '+s.title+' — '+s.detail),
     ...(plan.catalogPreview?.length?['## BOM 与封装核对',...plan.catalogPreview.map(c=>[c.ref,c.role,c.part,c.footprint,c.pins.length+' 引脚'].join(' · '))]:[]),
     '## 附件',...plan.attachments.map(a=>'- '+a.name+' · '+a.size+' B\n'+(a.excerpt||a.warning||(a.board?JSON.stringify(a.board):''))),

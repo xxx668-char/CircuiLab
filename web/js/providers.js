@@ -76,14 +76,20 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
   })
 
   function options(p,selected,includeCurrent=false){
-    const ids=new Set([...preset(p.provider).models,...p.fetchedModels])
+    const vendor=preset(p.provider),labels=vendor.modelLabels||{}
+    const ids=new Set([...vendor.models,...p.fetchedModels])
     if(includeCurrent&&selected)ids.add(selected)
-    return [...ids].map(id=>'<option value="'+esc(id)+'" '+(id===selected?'selected':'')+'>'+esc(id)+'</option>').join('')+
+    return [...ids].map(id=>{
+      const text=labels[id]?labels[id]+' ('+id+')':id
+      return '<option value="'+esc(id)+'" '+(id===selected?'selected':'')+'>'+esc(text)+'</option>'
+    }).join('')+
       '<option value="" '+(!ids.has(selected)?'selected':'')+'>自定义模型 ID…</option>'
   }
   function card(p){
     const vendor=preset(p.provider),cli=p.group==='cli-account'
     const tested=Number.isFinite(p.lastLatencyMs)
+    const speed=!tested?'':p.lastLatencyMs<=6000?' measured':p.lastLatencyMs<=15000?' warm':' slow'
+    const speedTitle=cli&&tested?'CLI 测试含本地进程拉起与思考推理；已自动跳过全局重型 MCP':''
     const masked=cli?'CLI 账号免 Key':p.apiKey?'sk-••••':'无需密钥'
     const action=(name,text,disabled=false)=>'<button data-action="'+name+'" '+(disabled?'disabled':'')+'>'+text+'</button>'
     return '<article class="provider-card'+(p.active?' is-active':'')+'" data-profile="'+esc(p.id)+'" data-provider="'+vendor.id+'">'+
@@ -92,13 +98,28 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
       '<span class="profile-status"><b class="dot"></b>'+(p.active?'使用中':'备用')+'</span>'+
       '<span class="masked">'+masked+'</span></div>'+
       '<div class="profile-controls"><select class="model" aria-label="'+esc(p.label)+' 模型">'+options(p,p.model,true)+'</select>'+
-      '<span class="latency'+(tested?' measured':'')+'">'+icon('pulse')+(tested?p.lastLatencyMs+' ms':'未测')+'</span>'+
+      '<span class="latency'+speed+'"'+(speedTitle?' title="'+esc(speedTitle)+'"':'')+'>'+icon('pulse')+(tested?p.lastLatencyMs+' ms':'未测')+'</span>'+
       '<div class="profile-actions">'+action('activate','启用',p.active)+action('test','测试')+
       action('fetch','拉取模型',!vendor.supportsFetchModels)+action('edit','编辑')+action('copy','复制')+action('delete','删除')+
       '</div></div></article>'
   }
+  const detected=$('#detectedCli')
+  if(detected)detected.onclick=safe(e=>{
+    const id=e.target.closest('button[data-quick-add]')?.dataset.quickAdd
+    const p=id&&preset(id)
+    if(!p||profiles.some(row=>row.provider===p.id))return
+    const row={...defaults(p),label:p.name.split('（')[0],active:!profiles.length}
+    commit([row,...profiles])
+    toast('已添加 '+row.label)
+  })
   function render(){
     $('#profileCount').textContent=profiles.length
+    if(detected){
+      const missing=presets.filter(p=>p.group==='cli-account'&&p.available&&!profiles.some(row=>row.provider===p.id))
+      detected.hidden=!missing.length
+      detected.innerHTML=missing.map(p=>'<div class="cli-detected panel"><span>检测到本机可用 <strong>'+esc(p.name)+'</strong></span>'+
+        '<button class="primary" data-quick-add="'+esc(p.id)+'">'+icon('plus')+'一键添加到供应商</button></div>').join('')
+    }
     list.innerHTML=profiles.length?profiles.map(card).join(''):
       '<div class="empty panel">'+icon('layers')+'<strong>尚未配置供应商</strong>点击「+ 添加供应商」连接账号或 API，也可以继续使用本地几何检查。</div>'
     for(const select of services){
@@ -211,7 +232,7 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
   function connection(){
     const p=preset(draft.provider)
     const baseUrl=url.value.trim(),apiKey=secret.value.trim()
-    if(p.supportsFetchModels){
+    if(p.group!=='cli-account'){
       if(!URL.canParse(baseUrl))throw Error('请填写有效的接口地址')
       const u=new URL(baseUrl)
       if(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))

@@ -36,19 +36,23 @@ test('本机和 HTTP 注册表使用相同的 2026 预设',async t=>{
   assert.deepEqual(await (await fetch(url+'/api/providers')).json(),registry)
   assert.doesNotMatch(JSON.stringify(registry),/gemini-2\.5-pro|gpt-5|glm-4\.6/)
   assert.deepEqual(Object.fromEntries(registry.map(p=>[p.id,p.model])),{
-    'codex-cli':'gpt-6.3-astra','gemini-cli':'gemini-4-neon',openai:'gpt-6.3-astra',gemini:'gemini-4-neon',
-    anthropic:'claude-5.5-sonnet',deepseek:'deepseek-v4-pro',qwen:'qwen-4-max',glm:'glm-5.4',
-    openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
+    'agy-cli':'gemini-4-neon-high','codex-cli':'gpt-6.3-astra','gemini-cli':'gemini-4-neon',
+    openai:'gpt-6.3-astra',gemini:'gemini-4-neon',anthropic:'claude-5.5-sonnet',deepseek:'deepseek-v4-pro',
+    qwen:'qwen-4-max',glm:'glm-5.4',openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
   })
   for(const p of registry){
     assert.ok(p.name&&['cli-account','api','relay'].includes(p.group))
     assert.equal(typeof p.baseUrl,'string')
     assert.equal(p.requiresKey,p.group!=='cli-account'&&p.id!=='custom')
-    assert.equal(p.supportsFetchModels,p.group!=='cli-account')
+    assert.equal(p.supportsFetchModels,p.group!=='cli-account'||p.id==='agy-cli')
     assert.ok(Array.isArray(p.models)&&(p.id==='custom'||p.models.length>0))
     if(p.model)assert.ok(p.models.includes(p.model))
     if(!p.supportsFetchModels)assert.deepEqual(await listModels({provider:p.id}),p.models)
   }
+  const agyPreset=registry.find(p=>p.id==='agy-cli')
+  assert.match(agyPreset.name,/反重力/)
+  assert.ok(agyPreset.modelLabels['gemini-4-neon-high'])
+  assert.match(registry.find(p=>p.id==='gemini-cli').name,/非反重力/)
 })
 
 test('Anthropic 原生消息、工具流、列表回退、兼容中转与连接耗时',async t=>{

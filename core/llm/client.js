@@ -1,21 +1,51 @@
-import {accountStatus,cliInvoke} from './cli-client.js'
+import {accountStatus,cliInvoke,listCliModels} from './cli-client.js'
 import {invokeStructuredStep,readCompletion,schema} from './protocol.js'
 
+const agy=['gemini-4-neon-high','gemini-4-carbon-medium','gemini-4-hydrogen-high','claude-sonnet-5-5-medium','claude-opus-5-5-high','gemini-pro-orchestrator-neon']
 const gpt=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']
 const gemini=['gemini-4-neon','gemini-4-carbon','gemini-4-hydrogen','gemini-3.5-flash-lite']
 const claude=['claude-5.5-opus','claude-5.5-sonnet','claude-5.5-haiku']
 const deepseek=['deepseek-v4-pro','deepseek-v4.1-flash','deepseek-reasoner','deepseek-chat']
-function preset(id,name,group,baseUrl,models,model=models[0]){
-  const supportsFetchModels=group!=='cli-account'
-  return {id,name,group,baseUrl,model,models,supportsFetchModels,requiresKey:supportsFetchModels&&id!=='custom'}
+const agyLabels={
+  'gemini-4-neon-high':'Gemini 4 Neon (High) · 推荐主力',
+  'gemini-4-neon-xhigh':'Gemini 4 Neon (XHigh) · 复杂攻坚',
+  'gemini-4-neon-medium':'Gemini 4 Neon (Medium)',
+  'gemini-4-neon-low':'Gemini 4 Neon (Low) · 快速',
+  'gemini-4-carbon-medium':'Gemini 4 Carbon (Medium) · 均衡快速',
+  'gemini-4-carbon-high':'Gemini 4 Carbon (High)',
+  'gemini-4-carbon-low':'Gemini 4 Carbon (Low) · 极速',
+  'gemini-4-hydrogen-high':'Gemini 4 Hydrogen (High) · 轻量极速',
+  'gemini-4-hydrogen-medium':'Gemini 4 Hydrogen (Medium)',
+  'claude-sonnet-5-5-medium':'Claude Sonnet 5.5 (Medium)',
+  'claude-opus-5-5-high':'Claude Opus 5.5 (High) · 深度推理',
+  'gemini-pro-orchestrator-neon':'Orchestrator (Neon)'
+}
+const gptLabels={
+  'gpt-6.3-astra':'GPT-6.3 Astra · 旗舰推理',
+  'gpt-6.2-sol':'GPT-6.2 Sol · 均衡',
+  'gpt-6.1-terra':'GPT-6.1 Terra · 快速',
+  'gpt-6-luna':'GPT-6 Luna · 轻量'
+}
+const deepseekLabels={
+  'deepseek-v4-pro':'DeepSeek V4 Pro · 性价比主力',
+  'deepseek-v4.1-flash':'DeepSeek V4.1 Flash · 极速',
+  'deepseek-reasoner':'DeepSeek Reasoner',
+  'deepseek-chat':'DeepSeek Chat'
+}
+function preset(id,name,group,baseUrl,models,model=models[0],extra={}){
+  const cli=group==='cli-account'
+  const supportsFetchModels=extra.supportsFetchModels??!cli
+  return {id,name,group,baseUrl,model,models,supportsFetchModels,requiresKey:!cli&&id!=='custom',
+    ...(extra.modelLabels?{modelLabels:extra.modelLabels}:{})}
 }
 const registry=[
-  preset('codex-cli','Codex CLI（OpenAI 账号）','cli-account','',gpt),
-  preset('gemini-cli','Gemini CLI（Google 账号）','cli-account','',gemini),
-  preset('openai','OpenAI 官方','api','https://api.openai.com/v1',gpt),
+  preset('agy-cli','Antigravity CLI（反重力账号）','cli-account','',agy,agy[0],{supportsFetchModels:true,modelLabels:agyLabels}),
+  preset('codex-cli','Codex CLI（OpenAI 账号）','cli-account','',gpt,gpt[0],{modelLabels:gptLabels}),
+  preset('gemini-cli','Gemini CLI（独立 Google CLI · 非反重力）','cli-account','',gemini),
+  preset('openai','OpenAI 官方','api','https://api.openai.com/v1',gpt,gpt[0],{modelLabels:gptLabels}),
   preset('gemini','Google Gemini 官方','api','https://generativelanguage.googleapis.com/v1beta/openai',gemini),
   preset('anthropic','Anthropic Claude','api','https://api.anthropic.com/v1',claude,claude[1]),
-  preset('deepseek','DeepSeek 官方','api','https://api.deepseek.com/v1',deepseek),
+  preset('deepseek','DeepSeek 官方','api','https://api.deepseek.com/v1',deepseek,deepseek[0],{modelLabels:deepseekLabels}),
   preset('qwen','通义千问 Qwen','api','https://dashscope.aliyuncs.com/compatible-mode/v1',['qwen-4-max','qwen4-35b-a3b','qwen3.8-flash']),
   preset('glm','智谱 GLM','api','https://open.bigmodel.cn/api/paas/v4',['glm-5.4','glm-5.3','glm-5.3-flash']),
   preset('openrouter','OpenRouter 聚合','relay','https://openrouter.ai/api/v1',
@@ -23,7 +53,7 @@ const registry=[
   preset('relay','兼容中转站（New API / One API）','relay','',[gpt[0],claude[1],gemini[0],deepseek[0]],''),
   preset('custom','自定义 OpenAI 兼容接口','relay','',[],'')
 ]
-export const providers=()=>registry.map(p=>({...p,models:[...p.models],...(!p.supportsFetchModels&&accountStatus(p.id))}))
+export const providers=()=>registry.map(p=>({...p,models:[...p.models],...(p.group==='cli-account'&&accountStatus(p.id))}))
 
 function config(opts){
   const p=registry.find(p=>p.id===opts.provider)
@@ -34,7 +64,7 @@ function config(opts){
   const model=opts.model?.trim()||p.model
   const reasoningEffort=opts.reasoningEffort||'medium'
   if(!['low','medium','high'].includes(reasoningEffort))throw Error('思考强度无效')
-  if(!p.supportsFetchModels)return {p,id:p.id,model,reasoningEffort}
+  if(p.group==='cli-account')return {p,id:p.id,model,reasoningEffort}
   const url=new URL(opts.baseUrl||p.baseUrl)
   if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('中转站必须使用 HTTPS')
   if(url.search||url.hash||url.username||url.password)throw Error('服务地址不能包含凭据或查询参数')
@@ -53,6 +83,10 @@ export async function listModels(opts){
   const c=config(opts)
   const safeId=id=>typeof id==='string'&&id.trim()&&!(opts.apiKey&&id.includes(opts.apiKey))
   const fallback=()=>c.p.models.filter(safeId)
+  if(c.id==='agy-cli'){
+    const live=await listCliModels('agy-cli',{signal:opts.signal})
+    return live.length?[...new Set(live.filter(safeId))]:fallback()
+  }
   if(c.id)return fallback()
   const r=await fetch(c.base+'/models',{headers:c.headers,signal:AbortSignal.timeout(15000),redirect:'error'})
   if(c.native&&[404,405,501].includes(r.status))return fallback()
@@ -107,7 +141,8 @@ export async function testConnection(opts,context){
   const c=config(opts)
   if(opts.apiKey&&c.model.includes(opts.apiKey))throw Error('请检查模型名称')
   const start=performance.now()
-  const reply=await complete(c,{...context,prompt:'仅回复连接成功'})
+  const probe=c.id?{...c,reasoningEffort:'low'}:c
+  const reply=await complete(probe,{...context,prompt:'仅回复连接成功'})
   const message=reply?.choices?.[0]?.message??reply
   if(!(typeof message==='string'?message.trim():message?.content||message?.tool_calls?.length||message?.summary))
     throw Error('模型未返回内容')

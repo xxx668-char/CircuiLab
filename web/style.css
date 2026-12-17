@@ -183,9 +183,15 @@ pre,.answer{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--shell);
 .profile-status,.latency{border-radius:24px}
 .profile-status .dot{width:6px;height:6px}
 .is-active .profile-status,.latency.measured{color:light-dark(#047857,#42d7a0);background:color-mix(in srgb,var(--pass) 12%,transparent)}
+.latency.warm{color:light-dark(#b45309,#f5b942);background:color-mix(in srgb,var(--warn,#d97706) 14%,transparent)}
+.latency.slow{color:light-dark(#b91c1c,#f87171);background:color-mix(in srgb,var(--bad) 12%,transparent)}
+#detectedCli{display:grid;gap:10px;margin-bottom:14px}
+.cli-detected{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 18px;border-color:color-mix(in srgb,var(--blue) 45%,var(--border))}
+.cli-detected span{font-size:13px;color:var(--muted)}
+.cli-detected strong{color:var(--text)}
 .is-active .dot{background:var(--pass)}
 .profile-controls{margin-top:16px}
-.profile-controls .model{flex:1;min-width:min(190px,100%);max-width:320px;background:var(--shell);font:13px var(--mono);padding:9px 10px;text-overflow:ellipsis}
+.profile-controls .model{flex:1;min-width:min(210px,100%);max-width:400px;background:var(--shell);font:13px var(--mono);padding:9px 10px;text-overflow:ellipsis}
 .latency{font:12px var(--mono);padding:5px 10px}
 .latency svg{width:15px}
 .profile-actions{margin-left:auto;gap:6px}

@@ -14,8 +14,8 @@ function toast(message){
   $('#toast').textContent=message;$('#toast').hidden=false
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').hidden=true,4200)
 }
-async function api(url,body){
-  const r=await fetch('/api/'+url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+async function api(url,body,method='POST'){
+  const r=await fetch('/api/'+url,body?{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
   const data=await r.json()
   if(!r.ok)throw Error(data.error)
   return data
@@ -89,7 +89,7 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
 })
 const stage=$('#stage3d'),host3d=$('#viewer3dHost'),report=$('#enclosureReport'),sceneStatus=$('#sceneStatus')
 const offsets=all('#shellOffsets input'),maskSelect=$('#solderMaskSelect')
-let viewer3d,sceneRequest=0,savedShell,view='pcb'
+let viewer3d,sceneRequest=0,savedShell,view='pcb',stackup='',cloudHeights=0
 const loadSheet=setupSheet({safe,probe:ref=>{switchView('pcb');renderer.spotlight(ref)}})
 function cameraPreset(mode){
   for(const button of all('[data-camera]')){
@@ -120,7 +120,7 @@ function showFit({shell,fit}){
     (s.misalignedHoleCount?'<p>安装孔错位 '+s.misalignedHoleCount+' 处</p>':'')+
     '<div class="fit-list">'+collisions.map(c=>'<button data-hit="'+esc(c.ref)+'"><b>'+esc(c.ref)+'</b>'+
       (c.layer==='TOP'?'顶盖':'底盖')+'<code>+'+c.excessMm+' mm</code></button>').join('')+'</div>'+
-    '<p>器件高度为估算值，请复核实际封装与公差。</p>'+
+    '<p>'+(cloudHeights?'已匹配云端高度 '+cloudHeights+' 个，其余按封装估算。':'器件高度为估算值，请复核实际封装与公差。')+'</p>'+
     '<button id="fitToCopilot">'+icon('ai')+(passed?'将装配结果发给 AI 副驾':'将装壳冲突发给 AI 副驾')+'</button>'
   report.hidden=false
   for(const button of report.querySelectorAll('[data-hit]'))button.onclick=()=>renderer.spotlight(button.dataset.hit)
@@ -157,7 +157,7 @@ async function checkShell(file){
     viewer3d.setEnclosure({...result,...params})
     showFit(result)
   }finally{
-    if(request===sceneRequest){shellBusy(false);sceneStatus.textContent=''}
+    if(request===sceneRequest){shellBusy(false);sceneStatus.textContent=stackup}
   }
 }
 $('#importShell').onclick=()=>$('#enclosureImport').click()
@@ -184,7 +184,9 @@ async function load3D(request){
     cameraPreset('iso')
     viewer3d.resize()
     host3d.style.visibility=''
-    sceneStatus.textContent=''
+    stackup=scene.layerCount>=4?'4 层内电栈':''
+    sceneStatus.textContent=stackup
+    cloudHeights=scene.components.filter(c=>c.heightSource==='cloud').length
     shellBusy(false)
     if(savedShell)await checkShell()
   }catch(error){
@@ -380,10 +382,11 @@ function composer(launch){
     '<select aria-label="思考强度" class="effort"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
     '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版</option><option value="kicad">KiCad</option></select>'+
+    '<select class="board-layers" id="'+(launch?'launchBoardLayers':'copilotBoardLayers')+'" aria-label="板层结构" hidden><option value="2">2 层板 (默认)</option><option value="4">4 层板 (内电层 GND+PWR)</option></select>'+
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
-  get('.mode').onchange=()=>get('.target').hidden=get('.mode').value!=='design'
+  get('.mode').onchange=()=>get('.target').hidden=get('.board-layers').hidden=get('.mode').value!=='design'
   if(launch){
     const starters=[
       ['STM32F103 最小系统','design','设计 STM32F103C8T6 最小系统，包含 3.3 V 去耦、复位、启动配置、8 MHz 晶振和 SWD 接口。请列出引脚分配和布局约束。'],
@@ -426,7 +429,11 @@ function composer(launch){
       const current=!launch&&jobs.get(active)
       const projectId=!launch?(current?.projectId||board?.projectId):undefined
       if(!launch&&saving)throw Error('正在保存修订，请稍后再提交')
-      job=await api('tasks',{boardId:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,prompt,scope,mode,...manager.settings(profileId),reasoningEffort:get('.effort').value,
+      const model=profileId?{...manager.settings(profileId),roleRouting:manager.roleRouting()}:{}
+      if(profileId&&!await manager.flush()&&Object.values(model.roleRouting).some(Boolean))
+        throw Error('模型分工未同步，请重新保存后再运行')
+      job=await api('tasks',{boardId:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,
+        layers:Number(get('.board-layers').value),prompt,scope,mode,...model,reasoningEffort:get('.effort').value,
         requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
       attachments.clear()
       get('textarea').value=''
@@ -439,11 +446,7 @@ const notes=new Map()
 function folderRow(dir){
   return dir?'<div class="workspace"><small>工作目录：'+esc(dir)+'</small><button data-folder="'+esc(dir)+'">'+icon('folder')+'打开目录</button></div>':''
 }
-function showRoot({projectsRoot,temporaryOrigin}){
-  if(temporaryOrigin){
-    $('.storage-note').textContent='原端口被占用，此窗口使用独立存储。请关闭其他实例后重启，以恢复原有配置。密钥在本机以明文保存。'
-    toast('原端口被占用，此窗口无法读取原有供应商配置')
-  }
+function showRoot({projectsRoot}){
   $('#projectsRoot').value=projectsRoot
   $('#activeRoot').textContent='当前目录：'+projectsRoot
   $('#openRoot').dataset.folder=projectsRoot
@@ -471,15 +474,20 @@ function planFiles(t,preview=false){
 function engineeringBadges(t){
   const skills=t.matchedSkills??t.plan?.matchedSkills??[]
   const report=t.result?.report,geometry=report?.geometry
+  const route=t.result?.modelRoutingSummary??t.modelRoutingSummary
+  const switched=route?.failovers?.length||t.steps.some(s=>s.node==='failover'||s.label?.includes('自动容灾切换'))
+  const routing=[route?.role==='fast'?'快速审图':route?.role==='planner'?'规划设计':'',
+    route?.label||route?.provider,route?.model,switched?'自动容灾切换':''].filter(Boolean)
   const pairs=report?.diffPairs?.length||geometry?.diffPairs?.length
   const history=report?.repairHistory
   // Pass 1 records the initial layout as attempt 0, before any repairs.
   const repairs=history?.filter(entry=>entry.attempt!==0).length
-  const stats=[pairs?'差分对 '+pairs+' 组':'',geometry?.stitchVias!=null?'缝合过孔 '+geometry.stitchVias+' 颗':'',
+  const stats=[(report?.layers??t.plan?.layers)===4?'4 层内电栈':'',pairs?'差分对 '+pairs+' 组':'',geometry?.stitchVias!=null?'缝合过孔 '+geometry.stitchVias+' 颗':'',
     history?.length?'DRC 自修复 '+repairs+' 次':''].filter(Boolean)
   return (skills.length?'<div class="task-skills">Skills '+skills.map(s=>
     '<code title="'+esc(s.title||s.id||s)+'">'+esc(s.id||s)+'</code>').join('')+'</div>':'')+
-    (stats.length?'<div class="task-geometry">'+stats.join(' · ')+'</div>':'')
+    (stats.length?'<div class="task-geometry">'+stats.join(' · ')+'</div>':'')+
+    (routing.length?'<div class="task-routing">'+esc(routing.join(' · '))+'</div>':'')
 }
 function approvalCard(t){
   const p=t.plan
@@ -507,8 +515,8 @@ function taskCard(t,kind){
   const n=t.steps.filter(s=>s.status==='done').length
   const steps=t.steps.map((s,i)=>'<details class="step '+s.status+'" data-step="'+t.id+'-'+i+'"><summary>'+
     ({pending:'○',active:'◉',done:'✓',retry:'↻',stopped:'✕',failed:'✕',cancelled:'✕'})[s.status]+'　'+(i+1)+'. '+esc(s.label)+
-    (s.ms!=null?'<time>'+s.ms+' ms</time>':'')+'</summary><pre>'+esc(s.summary||'等待工具输出')+(s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>').join('')
-  const work='<div class="barline"><span>'+(current?'正在执行：'+current.label:status[t.status])+'</span><b>'+n+' / '+t.steps.length+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
+    (s.ms!=null?'<time>'+s.ms+' ms</time>':'')+'</summary><pre>'+esc(s.summary||(s.node==='failover'?s.label:'等待工具输出'))+(s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>').join('')
+  const work='<div class="barline"><span>'+(current?'正在执行：'+esc(current.label):status[t.status])+'</span><b>'+n+' / '+t.steps.length+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
   const fragment=t.output.match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
   const result=t.error||t.result?.summary||fragment?.replace(/\\n/g,'\n')
   return '<article class="task '+t.status+'" data-id="'+t.id+'"><h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
@@ -590,7 +598,7 @@ function watch(id){
           if(board!==b)return
           active=id;drawer('aiBtn',true);renderTasks()
           $('#copilotComposer .mode').value='read'
-          $('#copilotComposer .target').hidden=true
+          $('#copilotComposer .mode').onchange()
         })()
     }
     // Park approval cards without consuming a browser HTTP connection.
@@ -640,9 +648,10 @@ document.addEventListener('click',safe(async e=>{
 theme((window.circuilab?.theme||localStorage.theme)==='light')
 showRoot(await api('workspace/config'))
 providers=await api('providers')
+const initialStore=await api('providers/store').catch(error=>{toast('无法读取本机供应商配置：'+error.message)})
 composer(true);composer(false)
 const ecosystem=setupEcosystem({api,esc,safe,toast,onUpdate:()=>updateRuntime()})
-manager=setupProviders({presets:providers,api,esc,safe,toast,refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
+manager=setupProviders({presets:providers,initialStore,api,esc,safe,toast,refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
 navigate('launchpad')
 for(const t of await api('tasks')){jobs.set(t.id,t);if(busy(t))watch(t.id)}
 renderTasks()

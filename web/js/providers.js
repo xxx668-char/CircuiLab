@@ -3,19 +3,24 @@ import {icon} from './art.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const groups={'cli-account':'账号直连',api:'官方 API',relay:'中转站 / 聚合',custom:'自定义'}
 const category=p=>p.id==='custom'?'custom':p.group
-const key='providerProfiles'
+const key='providerProfiles',routingKey='providerRoleRouting'
 const glyph=p=>'<span class="vendor-icon '+p.group+'">'+icon(p.group==='cli-account'?'terminal':p.group==='api'?'ai':'link')+'</span>'
 const defaults=p=>({id:crypto.randomUUID(),provider:p.id,label:p.name,group:p.group,model:p.model,
   baseUrl:p.baseUrl,apiKey:'',fetchedModels:[],lastLatencyMs:null,active:false})
 const request=({id,provider,baseUrl,apiKey,model})=>({profileId:id,provider,baseUrl,apiKey,model})
 const sameConnection=(a,b)=>a.provider===b.provider&&a.baseUrl===b.baseUrl&&a.apiKey===b.apiKey
 
-export function setupProviders({presets,api,esc,safe,toast,refresh}){
+export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}){
   const preset=id=>presets.find(p=>p.id===id)
   const modal=$('#addProviderModal'),form=$('#providerForm'),feedback=$('#providerFeedback')
   const label=$('#profileLabel'),url=$('#profileUrl'),secret=$('#profileKey')
   const model=$('#profileModel'),custom=$('#customModel'),fetchButton=$('#fetchModels')
   const list=$('#providers'),services=all('select.service')
+  const roles=[
+    ['plannerProfileId',$('#rolePlanner'),'跟随当前启用供应商'],
+    ['fastProfileId',$('#roleFast'),'跟随主力模型'],
+    ['fallbackProfileId',$('#roleFallback'),'不启用自动切换']
+  ]
   const tabs=all('.settings-tabs button')
   function show(tab){
     for(const button of tabs){
@@ -35,41 +40,76 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
   })
   $('#refreshEda').onclick=refresh
 
-  function load(){
-    const saved=localStorage.getItem(key)
-    if(saved!==null){
-      try{
-        const rows=JSON.parse(saved)
-        if(Array.isArray(rows))return rows.filter(row=>row?.id&&preset(row.provider)&&
-          typeof row.label==='string'&&typeof row.model==='string'&&Array.isArray(row.fetchedModels))
-      }catch{toast('供应商配置读取失败，请重新配置')}
-      return []
-    }
+  function readLocal(name){
+    try{return JSON.parse(localStorage.getItem(name))}
+    catch{toast('供应商配置读取失败，请重新配置')}
+  }
+  function localProfiles(saved){
+    if(Array.isArray(saved))return saved.filter(row=>row?.id&&preset(row.provider)&&
+      typeof row.label==='string'&&typeof row.model==='string'&&Array.isArray(row.fetchedModels??[]))
+      .map(row=>({...row,fetchedModels:row.fetchedModels??[]}))
+    if(saved!==null)return []
     const rows=presets.filter(p=>p.group==='cli-account'&&p.available)
       .map(p=>({...defaults(p),label:p.name.split('（')[0]}))
     if(rows.length)rows[0].active=true
-    localStorage.setItem(key,JSON.stringify(rows))
     return rows
   }
-  let profiles=load()
+  const stored=initialStore?.updatedAt!=null
+  const previous=stored?null:readLocal(key)
+  let profiles=stored?initialStore.profiles:localProfiles(previous)
   const find=id=>profiles.find(p=>p.id===id)
+  function prune(routing){
+    return Object.fromEntries(roles.map(([name])=>[name,find(routing?.[name])?.id||'']))
+  }
+  let roleRouting=prune(stored?initialStore.roleRouting:readLocal(routingKey))
+  let pending=Promise.resolve(!!initialStore)
+  function persist(sync=true){
+    try{
+      localStorage.setItem(key,JSON.stringify(profiles))
+      localStorage.setItem(routingKey,JSON.stringify(roleRouting))
+    }catch{toast('浏览器未能缓存供应商配置')}
+    if(!sync)return
+    if(!initialStore){
+      toast('本机配置读取失败，暂时仅保存在浏览器中')
+      return pending
+    }
+    // Serialize immutable snapshots so a slow earlier PUT cannot undo a later edit.
+    const payload={profiles,roleRouting}
+    pending=pending.then(async()=>{
+      await api('providers/store',payload,'PUT')
+      return true
+    }).catch(error=>{
+      toast('供应商配置未同步至本机数据目录：'+error.message)
+      return false
+    })
+    return pending
+  }
+  if(initialStore)persist(!stored&&(profiles.length>0||Array.isArray(previous)))
   function commit(next){
-    localStorage.setItem(key,JSON.stringify(next))
     const countChanged=next.length!==profiles.length||next.some((p,i)=>p.group!==profiles[i].group)
     profiles=next
+    roleRouting=prune(roleRouting)
+    const saved=persist()
     render()
     if(countChanged)refresh()
+    return saved
   }
   function update(id,changes){
-    commit(profiles.map(p=>p.id===id?{...p,...changes}:p))
+    return commit(profiles.map(p=>p.id===id?{...p,...changes}:p))
   }
   function activate(id){
-    commit(profiles.map(p=>({...p,active:p.id===id})))
+    return commit(profiles.map(p=>({...p,active:p.id===id})))
   }
   for(const select of services)select.onchange=safe(()=>activate(select.value))
+  for(const [name,select] of roles)select.onchange=safe(()=>{
+    roleRouting={...roleRouting,[name]:select.value}
+    select.title=select.selectedOptions[0].text
+    return persist()
+  })
   window.addEventListener('storage',e=>{
-    if(e.key===key){
-      profiles=load()
+    if(e.key===key||e.key===routingKey){
+      profiles=localProfiles(readLocal(key))
+      roleRouting=prune(readLocal(routingKey))
       render()
       refresh()
     }
@@ -122,11 +162,14 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
     }
     list.innerHTML=profiles.length?profiles.map(card).join(''):
       '<div class="empty panel">'+icon('layers')+'<strong>尚未配置供应商</strong>点击「+ 添加供应商」连接账号或 API，也可以继续使用本地几何检查。</div>'
-    for(const select of services){
-      select.replaceChildren(new Option('本地几何检查',''),...profiles.map(p=>new Option(p.label+' · '+p.model,p.id)))
-      select.value=profiles.find(p=>p.active)?.id||''
+    function fill(select,placeholder,value){
+      select.replaceChildren(new Option(placeholder,''),...profiles.map(p=>new Option(p.label+' · '+p.model,p.id)))
+      select.value=value
       select.title=select.selectedOptions[0].text
     }
+    const active=profiles.find(p=>p.active)?.id||''
+    for(const select of services)fill(select,'本地几何检查',active)
+    for(const [name,select,placeholder] of roles)fill(select,placeholder,roleRouting[name])
   }
   list.onchange=safe(e=>{
     const select=e.target.closest('.model')
@@ -294,6 +337,9 @@ export function setupProviders({presets,api,esc,safe,toast,refresh}){
   render()
   return {
     settings:id=>id?request(find(id)):{},
+    // An empty fast role follows the planner for this task, without pinning the saved choice.
+    roleRouting:()=>({...roleRouting,fastProfileId:roleRouting.fastProfileId||roleRouting.plannerProfileId}),
+    flush:()=>pending,
     showProviders:()=>show(tabs[0]),
     apiCount:()=>profiles.filter(p=>p.group!=='cli-account').length
   }

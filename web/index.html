@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.5.1</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.6.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -100,7 +100,16 @@
   <button class="primary" id="addProvider"><i data-icon="plus"></i>添加供应商</button></header>
   <div id="detectedCli" hidden></div>
   <div id="providers"></div>
-  <p class="storage-note"><i data-icon="file"></i>配置和密钥以明文保存在此设备的本地存储中，请仅在可信设备上使用。</p>
+  <div class="panel" id="roleRoutingCard">
+    <h4>多模型分工与自动容灾</h4>
+    <p class="muted">可将规划设计、常规审图与容灾备选分配给不同模型或供应商。</p>
+    <div class="role-routing-grid">
+      <label>规划 / 画板主力模型 <select id="rolePlanner"></select></label>
+      <label>快速审图 / 工具模型 <select id="roleFast"></select></label>
+      <label>失败自动切换备选 <select id="roleFallback"></select></label>
+    </div>
+  </div>
+  <p class="storage-note"><i data-icon="file"></i>配置与模型分工已自动持久化至本机数据目录（切换端口不丢失），密钥以明文保存，请仅在可信设备上使用。</p>
 </div>
 <div role="tabpanel" class="panel" id="workspaceSettings" hidden><h3><i data-icon="folder"></i>工程与工作目录</h3>
 <div class="row"><label for="projectsRoot">工程总目录</label><input id="projectsRoot" spellcheck="false">

@@ -87,7 +87,7 @@ export function cliInvoke({id,model,reasoningEffort='medium',signal,workspace,pr
     proc.stderr.resume()
     proc.on('error',e=>{safeCleanup(tmpFile);reject(e)}).on('close',code=>{
       safeCleanup(tmpFile)
-      code?reject(Error('命令行调用失败，请检查登录状态与模型权限')):resolve(out)
+      code?reject(Object.assign(Error('命令行调用失败，请检查登录状态与模型权限'),{code:'CLI_EXIT',exitCode:code})):resolve(out)
     })
     if(id==='agy-cli')proc.stdin.on('error',()=>{}).end()
     else proc.stdin.on('error',()=>{}).end(prompt)

@@ -1,8 +1,8 @@
 ---
 name: contest-review-checklist
-title: 电赛硬件审板 / Contest review
+title: 竞赛硬件审板 / Contest review
 description: 按严重度检查连通、信号、电源与可调试性。
-tags: ["电赛","DRC","审板"]
+tags: ["竞赛","DRC","审板","电赛"]
 triggers: ["竞赛","自修复","差分","USB_DP","等长","回流","contest","review"]
 ---
 ### Triage / 定位

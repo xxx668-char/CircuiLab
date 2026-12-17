@@ -1,5 +1,6 @@
 import {accountStatus,cliInvoke,listCliModels} from './cli-client.js'
 import {invokeStructuredStep,readCompletion,schema} from './protocol.js'
+import {redact} from '../runtime/project-store.js'
 
 const agy=['gemini-4-neon-high','gemini-4-carbon-medium','gemini-4-hydrogen-high','claude-sonnet-5-5-medium','claude-opus-5-5-high','gemini-pro-orchestrator-neon']
 const gpt=['gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-luna']
@@ -101,7 +102,7 @@ export async function listModels(opts){
 }
 
 const system='仅分析所给数据，不调用外部命令。用中文回复。'
-async function complete(c,{prompt,signal,workspace,onDelta,images=[]},tier){
+async function complete(c,{prompt,signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch},tier){
   if(!c.model)throw Error('请先设置模型名称')
   const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(schema):'')
   const text=instruction+'\n'+prompt
@@ -132,7 +133,7 @@ async function complete(c,{prompt,signal,workspace,onDelta,images=[]},tier){
     }
     if(tier==='json')body.response_format={type:'json_object'}
   }
-  const response=await fetch(c.base+(c.native?'/messages':'/chat/completions'),
+  const response=await fetchImpl(c.base+(c.native?'/messages':'/chat/completions'),
     {method:'POST',headers:c.headers,body:JSON.stringify(body),redirect:'error',signal})
   return readCompletion(response,onDelta)
 }
@@ -149,8 +150,81 @@ export async function testConnection(opts,context){
   return {ok:true,latencyMs:Math.round(performance.now()-start),model:c.model}
 }
 
+const snapshot=store=>store?.load?.()??store
+export function collectSensitiveKeys(opts,store){
+  const rows=[opts,...Object.values(opts?.roleConfigs??{}),...(snapshot(store)?.profiles??[])]
+  return [...new Set(rows.map(p=>p?.apiKey).filter(k=>typeof k==='string'&&k))].sort((a,b)=>b.length-a.length)
+}
+
+function sameTarget(a,b){
+  if(a.provider!==b.provider)return false
+  const preset=registry.find(p=>p.id===a.provider)
+  const model=o=>String(o.model??'').trim()||preset?.model
+  const endpoint=o=>String(o.baseUrl||preset?.baseUrl||'').replace(/\/+$/,'').replace(/\/chat\/completions$/,'')
+  return model(a)===model(b)&&(preset?.group==='cli-account'||endpoint(a)===endpoint(b)&&(a.apiKey||'')===(b.apiKey||''))
+}
+
+export function resolveRoleOptions(opts,role='planner',{store,primary}={}){
+  const saved=snapshot(store)
+  const key=role+'ProfileId'
+  const id=opts.roleRouting?.[key]??saved?.roleRouting?.[key]
+  const profile=id&&saved?.profiles?.find(p=>p.id===id)
+  const selected=opts.roleConfigs?.[role]??profile
+  if(!selected)return role==='fallback'?undefined:opts
+  const provider=selected.provider??opts.provider
+  const sameProvider=provider===opts.provider
+  const baseUrl=selected.baseUrl??(sameProvider?opts.baseUrl:'')
+  // A role can inherit a model endpoint, never its key across endpoints.
+  const inherit=sameProvider&&baseUrl===opts.baseUrl
+  const resolved={...opts,provider,baseUrl,model:selected.model??(sameProvider?opts.model:''),
+    apiKey:selected.apiKey??(inherit?opts.apiKey:''),label:selected.label??provider,
+    profileId:selected.id??selected.profileId,reasoningEffort:selected.reasoningEffort??opts.reasoningEffort}
+  if(role==='fallback'&&sameTarget(primary??resolveRoleOptions(opts,'planner',{store:saved}),resolved))return
+  return resolved
+}
+
+export function isFailoverEligible(error,signal){
+  if(signal?.aborted||error?.name==='AbortError')return false
+  const status=error?.status??error?.statusCode
+  if(status!=null)return status===408||status===429||status>=500
+  return error?.name==='TimeoutError'||error?.message==='fetch failed'||(error?.code==='CLI_EXIT'&&error.exitCode!==0)
+}
+
+// A provider may echo a credential across multiple streaming events. Only hold
+// the suffix that could still become a key before forwarding a delta.
+function safeDeltas(emit,keys){
+  if(!emit||!keys.length)return
+  let pending=''
+  return chunk=>{
+    let text=pending+(chunk??'')
+    for(const key of keys)text=text.replaceAll(key,'[已隐藏]')
+    let end=text.length
+    if(chunk!=null)for(const key of keys){
+      for(let i=Math.max(0,text.length-key.length+1);i<end;i++)
+        if(key.startsWith(text.slice(i))){end=i;break}
+    }
+    pending=text.slice(end)
+    if(end)emit(text.slice(0,end))
+  }
+}
+
 export async function ask(opts,context){
-  const c=config(opts)
-  return invokeStructuredStep(({tier})=>complete(c,context,tier),
-    {signal:context.signal,reasoningEffort:c.reasoningEffort,onRetry:context.onRetry})
+  const role=context.role||'planner',store=snapshot(context.providerStore)
+  const primary=resolveRoleOptions(opts,role,{store})
+  const fallback=resolveRoleOptions(opts,'fallback',{store,primary})
+  const signal=context.signal??opts.signal,keys=collectSensitiveKeys(opts,store)
+  const describe=(o,c)=>redact({provider:c.p.id,model:c.model,label:o.label||c.p.name},keys)
+  const stream=safeDeltas(context.onDelta,keys)
+  const onDelta=stream??context.onDelta
+  const invoke=c=>invokeStructuredStep(({tier})=>complete(c,{...context,signal,onDelta},tier),
+    {signal,reasoningEffort:c.reasoningEffort,onRetry:context.onRetry,shouldFailover:fallback?isFailoverEligible:undefined})
+  const c=config(primary),from=describe(primary,c)
+  context.onRoute?.({role,...from})
+  try{return await invoke(c)}
+  catch(error){
+    if(!fallback||!isFailoverEligible(error,signal))throw error
+    const backup=config(fallback),to=describe(fallback,backup)
+    context.onFailover?.({from,to,reason:redact(error.message||'模型请求失败',keys)})
+    return await invoke(backup)
+  }finally{stream?.()}
 }

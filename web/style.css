@@ -199,6 +199,12 @@ pre,.answer{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--shell);
 .profile-actions [data-action=activate]:enabled{color:var(--blue);background:color-mix(in srgb,var(--blue) 10%,transparent);border-color:color-mix(in srgb,var(--blue) 35%,transparent)}
 .profile-actions [data-action=delete]:hover{color:var(--bad);border-color:var(--bad)}
 button:disabled{opacity:.45;cursor:default}
+#roleRoutingCard{margin-top:18px;padding:19px 22px}
+#roleRoutingCard h4{margin:0;font-size:16px;font-weight:600}
+#roleRoutingCard .muted{font-size:13px}
+.role-routing-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+.role-routing-grid label{display:grid;gap:7px;font-size:13px}
+.role-routing-grid select{width:100%;background:var(--shell);text-overflow:ellipsis}
 .storage-note{margin-top:20px;font-size:12px;flex-wrap:nowrap;gap:7px}
 #edaSettings{display:grid;gap:16px}
 #edaSettings h3{flex-wrap:wrap;padding:12px 18px}
@@ -230,6 +236,7 @@ button:disabled{opacity:.45;cursor:default}
 .task-skills,.task-geometry{margin:6px 0 10px;gap:5px}
 .task-skills code{background:var(--up);border-radius:5px}
 .task-geometry{border-left:2px solid var(--copper);padding-left:8px}
+.task-routing{margin:6px 0 10px;padding-left:8px;border-left:2px solid var(--blue);font-size:12px;color:var(--muted)}
 .plan-file small{margin-top:3px}
 dialog{width:min(890px,94vw);max-height:92vh;padding:0;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:14px;box-shadow:0 20px 90px #0006}
 dialog::backdrop{background:#040917a1;backdrop-filter:blur(4px)}
@@ -261,6 +268,7 @@ dialog form input:not([type=checkbox]),dialog form select,dialog form textarea{d
 .form-buttons{justify-content:flex-end;margin-top:auto;padding-top:15px;border-top:1px solid var(--border)}
 .form-buttons button{padding:8px 22px}
 @media(max-width:900px){
+  .role-routing-grid{grid-template-columns:1fr}
   .profile-actions{width:100%}
   .profile-controls .model{max-width:none}
   .settings-tabs{gap:6px}
@@ -281,13 +289,15 @@ dialog form input:not([type=checkbox]),dialog form select,dialog form textarea{d
 .attachment-pill span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .attachment-pill button,.workspace button{color:var(--blue);font-size:12px;padding:3px;background:none;border:none;flex:none}
 .attachment-pill button:last-child{font-size:16px;padding:0 3px;color:var(--muted)}
-#copilotComposer .actions{display:grid;grid-template-columns:repeat(3,1fr)}
+#copilotComposer .actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 #copilotComposer .actions>*{width:100%}
 #copilotComposer .policy,#copilotComposer .service{grid-column:span 2;max-width:none}
 .actions .manage-providers{color:var(--muted);background:none;border-color:transparent;padding-inline:3px}
 .actions .manage-providers:hover{color:var(--blue)}
 #launchComposer .service{flex:1;min-width:120px;max-width:270px}
-#copilotComposer .run,#copilotComposer .stop{grid-column:span 3;max-width:none}
+.composer select{text-overflow:ellipsis}
+#launchComposer .board-layers{max-width:100%}
+#copilotComposer .board-layers,#copilotComposer .run,#copilotComposer .stop{grid-column:span 3;max-width:none}
 #copilotComposer textarea{min-height:68px}
 #copilotComposer{max-height:55%;overflow:auto}
 #stream{min-height:0}
@@ -473,7 +483,7 @@ svg.footprint{display:block;width:62px;height:54px}
 #viewer3dHost{position:absolute;inset:0}
 #viewer3dHost canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 #viewer3dHost canvas:active{cursor:grabbing}
-#sceneStatus:not(:empty){position:absolute;bottom:16px;left:16px;padding:7px 12px;background:var(--surface);border-radius:6px;font-size:12px}
+#sceneStatus:not(:empty){position:absolute;bottom:16px;left:16px;padding:7px 12px;background:var(--surface);border-radius:6px;font-size:12px;color:var(--muted);pointer-events:none}
 #enclosureReport{position:absolute;top:16px;right:16px;width:268px;max-height:calc(100% - 32px);overflow:auto;background:var(--surface);border:1px solid var(--border);box-shadow:0 10px 32px #0002;padding:15px;border-radius:11px;font-size:12px;overflow-wrap:anywhere}
 .scene-area:has(#enclosureReport:not([hidden])) #viewer3dHost{right:284px}
 #enclosureReport h3{font-size:14px;justify-content:space-between}
@@ -491,6 +501,7 @@ svg.footprint{display:block;width:62px;height:54px}
   .bar-3d input[type=range]{width:70px}
 }
 @container(max-width:720px){
+  #enclosureReport:not([hidden])~#sceneStatus{bottom:calc(42% + 12px)}
   .scene-area:has(#enclosureReport:not([hidden])) #viewer3dHost{right:0;bottom:42%}
   #enclosureReport{top:auto;bottom:10px;left:12px;right:12px;width:auto;max-height:40%}
 }

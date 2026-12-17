@@ -24,7 +24,7 @@ const model=async(client,prompt,signal)=>{
   const response=await client({prompt,signal})
   return redact(response.design||response)
 }
-function normalize(input,catalog){
+function normalize(input,catalog,layers){
   const refs=new Set(),nets=new Set()
   let pinCount=0
   if(!Array.isArray(input.parts)||!input.parts.length||input.parts.length>100)throw Error('请提供 1 至 100 个器件')
@@ -49,7 +49,7 @@ function normalize(input,catalog){
   const {width=40,height=30}=input
   if(![2,4].includes(input.layers??2))throw Error('板层数仅支持 2 或 4')
   if(![width,height].every(n=>Number.isFinite(n)&&n>=6&&n<=200))throw Error('板框尺寸无效')
-  return {...input,name:String(input.name||'Circuit'),width,height,parts,pinCount,netCount:nets.size}
+  return {...input,layers:layers===4||input.layers===4?4:2,name:String(input.name||'Circuit'),width,height,parts,pinCount,netCount:nets.size}
 }
 function kicadPlan(source){
   validateSchematic(source.schematic||'')
@@ -66,11 +66,11 @@ function kicadPlan(source){
   return {source,board,catalogPreview,backend:'KiCad'}
 }
 export async function prepareDesign({prompt,client,componentPlan,lookup=cli.lookupCatalog,withEdaLock=direct,
-  workspace,signal,target='auto',emit=()=>{}}){
+  workspace,signal,target='auto',layers,emit=()=>{}}){
   signal?.throwIfAborted()
   const request=typeof prompt==='string'?prompt:JSON.stringify(prompt)
   const structured=componentPlan||(typeof prompt==='object'?prompt:null)
-  const offline=target.toLowerCase()==='kicad'||!cli.edaStatus().available&&lookup===cli.lookupCatalog
+  const offline=target.toLowerCase()==='kicad'||lookup===cli.lookupCatalog&&!cli.edaStatus().available
   const initial=structured||await model(client,(offline?
     '优先返回 design 对象，含 width,height (mm) 和 parts 数组，每项有 ref,value,footprint,pins (引脚号到网络名映射),x,y（板中心为原点）。支持常规两端 R/C/L/D 的 0402 至 1206 封装。其他元件需提供可靠的 footprintSource 或 pads 数组 (num,x,y,w,h 毫米)，否则给出含嵌入符号库与完整封装的 KiCad schematic 和 pcb 源码。':
     '为嘉立创电路设计提供 queries 字符串数组，含所有所需器件的 C 编号或精确型号。')+request,signal)
@@ -78,7 +78,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
   if(offline&&initial.parts?.length){
     const parts=initial.parts.map(c=>({...c,part:c.part||c.ref}))
     const catalog=localCatalog(parts)
-    const design=normalize({...initial,parts},catalog)
+    const design=normalize({...initial,parts},catalog,layers)
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error('ERC 未通过 '+erc.errors.join('，'))
     prepared={design,catalog,backend:'KiCad',catalogPreview:design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))}
@@ -90,13 +90,13 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     emit('step',{steps:[{node:'library',label:'核验云端器件与焊盘',status:'active'}]})
     const catalog=await lookup([...new Set(queries)],{withEdaLock,dataDir:path.join(workspace,'agent','catalog'),signal})
     if(!catalog.length)throw Error('未检索到具备完整制造商和符号信息的器件')
-    const spec='返回 design 对象，含 name,width,height (mm),parts 数组。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
+    const spec='返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
       JSON.stringify(catalog.map(({part,name,footprint,pins})=>({part,name,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))
     let input=initial.parts?.every(p=>p.pins||p.nets)?initial:await model(client,spec,signal)
     let design
     for(let i=0;i<3;i++){
       try{
-        design=normalize(input,catalog)
+        design=normalize(input,catalog,layers)
         const erc=runSchematicErc(design,catalog)
         if(!erc.ok)throw Error('ERC 未通过 '+erc.errors.join('，'))
         break
@@ -109,7 +109,8 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     prepared={design,catalog,catalogPreview,backend:'JLCEDA'}
   }
   const {catalogPreview,backend}=prepared
-  const plan={title:request.split('\n')[0].slice(0,100),summary:backend+' · '+catalogPreview.length+' 个器件',catalogPreview,backend}
+  const plan={title:request.split('\n')[0].slice(0,100),summary:backend+' · '+catalogPreview.length+' 个器件',
+    catalogPreview,backend,layers:prepared.design?.layers??prepared.board?.layers.length}
   save(workspace,'bom.json',catalogPreview)
   save(workspace,'plan.md','# '+redact(plan.title)+'\n\n'+plan.summary+'\n\n'+catalogPreview.map(p=>[p.ref,p.role,p.part,p.footprint,p.pins.length+' 引脚'].join(' · ')).join('\n'))
   return {...prepared,plan}
@@ -191,6 +192,8 @@ export async function designBoardOnJlc(options){
         const drc=await cli.runNativeJlcDrc(trial,{withEdaLock,signal,dataDir:path.dirname(trial)})
         if(!drc.passed)throw new LayoutConflict('原生 DRC 复核失败',drc)
         board=parseBoardText(proof.text,member)
+        if(layout.layers===4&&!['TOP','BOTTOM','INNER_1','INNER_2'].every(layer=>board.layers.includes(layer)))
+          throw Error('四层铜箔读回不完整')
         if(board.components.length!==design.parts.length||board.tracks.length!==layout.paths.length||board.vias.length!==layout.vias.length)
           throw Error('PCB 图元读回不符')
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
@@ -198,7 +201,7 @@ export async function designBoardOnJlc(options){
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
         repairHistory.push({attempt,repair,passed:true})
         save(workspace,'drc-repair-log.json',repairHistory)
-        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha}
+        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,innerPowerNet:layout.innerPowerNet}
         break
       }catch(e){
         attempts.push({error:e.message,...e.diagnostics})

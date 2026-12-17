@@ -148,7 +148,15 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
   for(const {type,id,data:d,index} of rows){
     const layer=copper(d.layerId),net=d.netName
     if(type==='NET')b.nets.push(net||d.name||id)
-    if(type==='LAYER'&&d.enabled!==false&&d.used!==false)b.layers.push(copper(d.layerId??id))
+    if(type==='LAYER'&&d.enabled!==false&&d.used!==false&&d.use!==false){
+      const layerId=d.layerId??String(id).match(/^\["LAYER",\s*(\d+)\]$/)?.[1]??id
+      b.layers.push(copper(layerId))
+    }
+    if(type==='POUR'&&layer){
+      b.layers.push(layer)
+      b.pours??=[]
+      b.pours.push({layer,net})
+    }
     if(type==='COMPONENT'){
       const a=attrs.get(id)||d.attrs||{}
       const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}

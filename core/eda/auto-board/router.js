@@ -510,7 +510,9 @@ export async function routeBoard(model, { attempt = 0, signal, onNet = async () 
     model.vias.push(...route.vias);
     await onNet({ net: route.net, lines: route.paths.length, vias: route.vias.length });
   }
-  if (model.plane && !model.onlyNet && (model.stitchGnd === true || largePackages(all).length ||
+  if (model.layers === 4 && model.plane && !model.onlyNet && model.innerPowerNet && model.innerPowerNet !== 'GND')
+    addPowerAnchorVia(model);
+  if (model.plane && !model.onlyNet && (model.stitchGnd === true || model.layers === 4 || largePackages(all).length ||
     model.components?.some(c=>(c.pins?.length ?? c.pinCount ?? Object.keys(c.pins??{}).length)>=16)))
     addGndStitchingVias(model);
   return model;
@@ -522,8 +524,8 @@ function largePackages(pads) {
 }
 
 export function addGndStitchingVias(model) {
-  const {width,height,paths,vias,holes=[],footprintHoles=[]} = model;
-  if (!model.plane || vias.some(v=>v.stitch)) return 0;
+  const {width,height,vias} = model;
+  if (!model.plane || vias.some(v=>v.stitch && v.net==='GND')) return 0;
   const pads = Object.values(model.pads);
   const packages = largePackages(pads);
   const candidates = [];
@@ -538,35 +540,10 @@ export function addGndStitchingVias(model) {
   for (const f of [0.35,0.2,0.1]) for (const i of [-1,0,1]) for (const j of [-1,0,1])
     if (i || j) candidates.push([i*f*width,j*f*height]);
 
-  // Keep the whole annulus clear, including on the opposite face. Avoid the
-  // unpoured mounting cutouts and fine-pitch pour exclusions on either layer.
-  const keepouts = Object.values(Object.groupBy(pads.filter(p=>p.fine && !p.through),p=>p.ref))
-    .map(group=>({
-      x0:Math.min(...group.map(p=>p.x-p.w/2))-0.45, x1:Math.max(...group.map(p=>p.x+p.w/2))+0.45,
-      y0:Math.min(...group.map(p=>p.y-p.h/2))-0.45, y1:Math.max(...group.map(p=>p.y+p.h/2))+0.45,
-    }));
-  const gap = 0.325 + 0.38 + Number(model.clearanceBoostMm || 0);
   const start = vias.length;
   const limit = Math.min(12,Math.max(4,Math.ceil(width*height/300)));
-  for (const [u,v] of candidates) {
-    const x=clean(u), y=clean(v);
-    const distance = (a,b)=>Math.hypot(x-a,y-b);
-    const box = ({x0,x1,y0,y1})=>Math.hypot(Math.max(x0-x,0,x-x1),Math.max(y0-y,0,y-y1));
-    if (Math.min(width/2-Math.abs(x),height/2-Math.abs(y)) < 1.1) continue;
-    if (holes.some(([a,b])=>distance(a,b)<4.21 || (Math.abs(x-a)<4.5 && Math.abs(y-b)<4.5))) continue;
-    if (footprintHoles.some(h=>h.kind==='disc' ? distance(h.x,h.y)<gap+h.r : box(h)<gap)) continue;
-    if (keepouts.some(b=>box(b)<gap)) continue;
-    if (pads.some(p=>Math.hypot(Math.max(0,Math.abs(p.x-x)-p.w/2),Math.max(0,Math.abs(p.y-y)-p.h/2))<gap)) continue;
-    if (vias.some(p=>distance(p.x,p.y)<gap+p.diam/2)) continue;
-    if (paths.some(({a,b,width})=>{
-      const dx=b[0]-a[0], dy=b[1]-a[1];
-      const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy || 1)));
-      return distance(a[0]+dx*t,a[1]+dy*t)<gap+width/2;
-    })) continue;
-    if (Object.entries(model.labels ?? {}).some(([name,[a,b,,size]])=>
-      Math.abs(x-a)<name.length*size*0.4+gap && Math.abs(y-b)<size/2+gap)) continue;
-    if (model.repairAvoid?.some(z=>distance(z.x,z.y)<(z.r ?? 0.35)+gap)) continue;
-    vias.push({net:'GND',x,y,hole:0.3,diam:0.65,stitch:true});
+  for (const [via] of safeStitches(model,'GND',candidates)) {
+    vias.push(via);
     if (vias.length-start>=limit) break;
   }
   if (vias.length>start && checkLayout(model).errors.length) {
@@ -578,4 +555,58 @@ export function addGndStitchingVias(model) {
     }
   }
   return vias.length-start;
+}
+
+export function addPowerAnchorVia(model) {
+  const {innerPowerNet:net,vias,paths} = model;
+  const pins = Object.values(model.pads).filter(p=>p.net===net);
+  if (pins.some(p=>p.through) || vias.some(v=>v.net===net)) return;
+  function* candidates() {
+    for (const gap of [0.8,1.2,1.8,2.5]) for (const p of pins) for (const [dx,dy] of dirs) {
+      const distance = (dx && dy ? Math.max(p.w,p.h) : dx ? p.w : p.h)/2 + gap;
+      yield [p.x+dx*distance,p.y+dy*distance,p];
+    }
+  }
+  // An isolated via would leave a ratline even if the inner pour survived.
+  for (const [via,p] of safeStitches(model,net,candidates())) {
+    vias.push(via);
+    paths.push({net,layer:p.layer??1,width:fine(p)?0.16:0.24,a:xy(p),b:xy(via)});
+    if (!checkLayout(model).errors.length) return;
+    paths.pop();
+    vias.pop();
+  }
+  model.innerPowerNet = 'GND';
+}
+
+function* safeStitches(model,net,candidates) {
+  const {width,height,paths,vias,holes=[],footprintHoles=[]} = model;
+  const pads = Object.values(model.pads);
+  // Keep the whole annulus clear, including on the opposite face. Avoid the
+  // unpoured mounting cutouts and fine-pitch pour exclusions on either layer.
+  const keepouts = Object.values(Object.groupBy(pads.filter(p=>p.fine && !p.through),p=>p.ref))
+    .map(group=>({
+      x0:Math.min(...group.map(p=>p.x-p.w/2))-0.45, x1:Math.max(...group.map(p=>p.x+p.w/2))+0.45,
+      y0:Math.min(...group.map(p=>p.y-p.h/2))-0.45, y1:Math.max(...group.map(p=>p.y+p.h/2))+0.45,
+    }));
+  const gap = 0.325 + 0.38 + Number(model.clearanceBoostMm || 0);
+  for (const [u,v,pin] of candidates) {
+    const x=clean(u), y=clean(v);
+    const distance = (a,b)=>Math.hypot(x-a,y-b);
+    const box = ({x0,x1,y0,y1})=>Math.hypot(Math.max(x0-x,0,x-x1),Math.max(y0-y,0,y-y1));
+    if (Math.min(width/2-Math.abs(x),height/2-Math.abs(y)) < 1.1) continue;
+    if (holes.some(([a,b])=>distance(a,b)<4.21 || (Math.abs(x-a)<4.5 && Math.abs(y-b)<4.5))) continue;
+    if (footprintHoles.some(h=>h.kind==='disc' ? distance(h.x,h.y)<gap+h.r : box(h)<gap)) continue;
+    if (keepouts.some(b=>box(b)<gap) || model.keepouts?.some(b=>box(b)<gap)) continue;
+    if (pads.some(p=>Math.hypot(Math.max(0,Math.abs(p.x-x)-p.w/2),Math.max(0,Math.abs(p.y-y)-p.h/2))<gap)) continue;
+    if (vias.some(p=>distance(p.x,p.y)<gap+p.diam/2)) continue;
+    if (paths.some(({a,b,width})=>{
+      const dx=b[0]-a[0], dy=b[1]-a[1];
+      const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy || 1)));
+      return distance(a[0]+dx*t,a[1]+dy*t)<gap+width/2;
+    })) continue;
+    if (Object.entries(model.labels ?? {}).some(([name,[a,b,,size]])=>
+      Math.abs(x-a)<name.length*size*0.4+gap && Math.abs(y-b)<size/2+gap)) continue;
+    if (model.repairAvoid?.some(z=>distance(z.x,z.y)<(z.r ?? 0.35)+gap)) continue;
+    yield [{net,x,y,hole:0.3,diam:0.65,stitch:true},pin];
+  }
 }

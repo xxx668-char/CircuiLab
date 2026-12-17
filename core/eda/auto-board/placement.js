@@ -395,9 +395,23 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     }
     if (!labels[n]) throw new LayoutConflict('无法给 ' + n + ' 留出清晰的位号空间');
   }
+  const layers = design.layers === 4 ? 4 : 2;
+  const counts = new Map();
+  for (const { net } of Object.values(pads)) if (net) counts.set(net, (counts.get(net) ?? 0) + 1);
+  const plane = counts.has('GND');
+  let innerPowerNet;
+  if (layers === 4) {
+    const requested = design.innerPowerNet;
+    const rail = /^(3V3|3\.3V|VCC_3V3|5V|VBUS|VCC|VDD|VIN)$/i;
+    innerPowerNet = typeof requested === 'string' && requested.trim() && counts.has(requested)
+      ? requested
+      : [...counts].find(([net, n]) => n >= 2 && rail.test(net))?.[0] ?? (plane ? 'GND' : undefined);
+  }
   return {
     width,
     height,
+    layers,
+    innerPowerNet,
     holes,
     footprintHoles,
     pos,
@@ -407,6 +421,6 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     notes,
     paths: [],
     vias: [],
-    plane: Object.values(pads).some((p) => p.net === 'GND'),
+    plane,
   };
 }

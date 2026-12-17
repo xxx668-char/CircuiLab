@@ -61,12 +61,17 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   const frame=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
   async function overflow(){
     const overflowPx=await page.evaluate(()=>Math.max(...[document.documentElement,document.body,document.querySelector('section:not([hidden])'),
-      ...document.querySelectorAll('#edaSettings:not([hidden]),#edaSettings .panel,#edaSettings article,dialog[open],.hud,#tools,.delivery-grid,.delivery-panel,.dfm-bom,.pack-files')].map(e=>e.scrollWidth-e.clientWidth)))
+      ...document.querySelectorAll('#providerSettings,#providers,#roleRoutingCard,.role-routing-grid,.composer .actions,#edaSettings:not([hidden]),#edaSettings .panel,#edaSettings article,dialog[open],.hud,#tools,.delivery-grid,.delivery-panel,.dfm-bom,.pack-files')].map(e=>e.scrollWidth-e.clientWidth)))
     assert.equal(overflowPx,0)
   }
   async function shot(name){
     await frame();await overflow()
-    await page.screenshot({path:path.join(dir,name+'-1440.png'),animations:'disabled'})
+    const filename=name+'-1440.png'
+    await page.screenshot({path:path.join(dir,filename),animations:'disabled'})
+    if(name.startsWith('v06-routing-')){
+      fs.mkdirSync('artifacts',{recursive:true})
+      fs.copyFileSync(path.join(dir,filename),path.join('artifacts',filename))
+    }
   }
   const home=await page.goto(url)
   assert.equal(home.headers()['content-security-policy'],"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'")
@@ -75,14 +80,30 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.5.1')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.5.1')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.5.1'})
+  assert.equal(await $('.brand small').innerText(),'v0.6.0')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.6.0')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.6.0'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
-  assert.match(await skillStatus.innerText(),/已启用 4 \/ 4 项/)
+  assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
   assert.match(await mcpStatus.innerText(),/已连接或配置 0 项/)
   await shot('launchpad-dark')
+  async function checkLayers(name){
+    const mode=$('#'+name+'Composer .mode'),layers=$('#'+name+'BoardLayers'),target=$('#'+name+'Composer .target')
+    assert.ok(await layers.isHidden()&&await target.isHidden())
+    await mode.selectOption('design')
+    assert.ok(await layers.isVisible()&&await target.isVisible())
+    assert.deepEqual(await layers.locator('option').evaluateAll(rows=>rows.map(row=>row.value)),['2','4'])
+    assert.equal(await layers.inputValue(),'2')
+    await layers.selectOption('4')
+    for(const width of [1600,1024,1440]){
+      await page.setViewportSize({width,height:900});await frame();await overflow()
+    }
+    await layers.selectOption('2')
+    await mode.selectOption('read')
+    assert.ok(await layers.isHidden()&&await target.isHidden())
+  }
+  await checkLayers('launch')
   const presets=await (await fetch(url+'/api/providers')).json()
   const seeded=presets.filter(p=>p.group==='cli-account'&&p.available)
   // Exercise both first-run branches regardless of which CLIs are installed here.
@@ -93,6 +114,12 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await fresh.route('**/api/providers',route=>route.fulfill({
       json:presets.map(p=>p.group==='cli-account'?{...p,available}:p)
     }))
+    let mem={profiles:[],roleRouting:{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''},updatedAt:null}
+    await fresh.route('**/api/providers/store',route=>{
+      const req=route.request()
+      if(req.method()==='PUT')mem={...req.postDataJSON(),updatedAt:new Date().toISOString()}
+      return route.fulfill({json:mem})
+    })
     await fresh.goto(url)
     await fresh.locator('#launchComposer .manage-providers').click()
     const cards=fresh.locator('.provider-card')
@@ -109,13 +136,43 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       assert.ok(await fresh.locator('#fetchModels').isHidden())
       await fresh.locator('#cancelProvider').click()
       fresh.on('dialog',dialog=>dialog.accept())
+      const emptied=fresh.waitForResponse(r=>r.url().endsWith('/api/providers/store')&&
+        r.request().method()==='PUT'&&r.request().postDataJSON().profiles.length===0)
       for(let i=0;i<cliCount;i++)await cards.first().locator('[data-action=delete]').click()
+      assert.ok((await emptied).ok())
       await fresh.locator('#detectedCli [data-quick-add]').first().waitFor()
+      await fresh.evaluate(()=>localStorage.clear())
       await fresh.reload()
       await fresh.locator('#launchComposer .manage-providers').click()
-    }
+    }else assert.equal(mem.updatedAt,null)
     await fresh.locator('#providers .empty').waitFor()
     assert.equal(await fresh.locator('#launchComposer .service option').count(),1)
+    if(!available){
+      const legacy={id:'legacy',provider:'relay',label:'旧配置',group:'relay',model:'legacy-model',fetchedModels:[]}
+      await fresh.evaluate(p=>localStorage.setItem('providerProfiles',JSON.stringify([p])),legacy)
+      const migrated=fresh.waitForResponse(r=>r.url().endsWith('/api/providers/store')&&r.request().method()==='PUT')
+      await fresh.reload()
+      assert.ok((await migrated).ok())
+      assert.deepEqual(mem.profiles,[legacy])
+      await fresh.locator('#runtime .row').first().waitFor()
+      await fresh.locator('#launchComposer .manage-providers').click()
+      await fresh.locator('#rolePlanner').selectOption(legacy.id)
+      await fresh.locator('#rail [data-nav=launchpad]').click()
+      await fresh.locator('#launchComposer .service').selectOption(legacy.id)
+      await fresh.locator('#launchComposer .mode').selectOption('design')
+      await fresh.locator('#launchBoardLayers').selectOption('4')
+      await fresh.locator('#launchInput').fill('四层电源模块')
+      // Inspect the design payload without starting a model or EDA worker.
+      await fresh.route('**/api/tasks',route=>route.fulfill({status:400,json:{error:'仅核对设计请求'}}))
+      const designRequest=fresh.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST')
+      await fresh.locator('#launchComposer .run').click()
+      const payload=(await designRequest).postDataJSON()
+      assert.equal(payload.layers,4)
+      assert.equal(payload.profileId,legacy.id)
+      assert.equal(payload.roleRouting.plannerProfileId,legacy.id)
+      assert.equal(payload.roleRouting.fastProfileId,legacy.id)
+      assert.equal(mem.roleRouting.fastProfileId,'')
+    }
     await fresh.close()
   }
   const providerTab='[aria-controls=providerSettings]'
@@ -184,6 +241,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await page.mouse.move(530,290);await page.mouse.down();await page.mouse.move(870,590,{steps:8});await page.mouse.up()
   await $('#copilotComposer .scope').filter({hasText:/框选区 [1-9]/}).waitFor()
   await click('#copilotComposer .scope')
+  await checkLayers('copilot')
   await click('#copilotComposer .manage-providers')
   const relay='.provider-card[data-provider=relay]',deep='.provider-card[data-provider=deepseek]'
   const endpoint='http://127.0.0.1:'+peer.address().port+'/v1'
@@ -227,9 +285,11 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#customModel').fill('other-model')
   await click('#saveProvider')
   assert.equal(await copy.locator('.model').inputValue(),'other-model')
+  await $('#rolePlanner').selectOption(await copy.getAttribute('data-profile'))
   page.once('dialog',dialog=>dialog.accept())
   await copy.locator('[data-action=delete]').click()
   await copy.waitFor({state:'detached'})
+  assert.equal(await $('#rolePlanner').inputValue(),'')
   await click(relay+' [data-action=fetch]')
   await $('#toast').filter({hasText:'已载入 2 个模型'}).waitFor()
   assert.deepEqual(modelQueries,[true,true])
@@ -246,9 +306,10 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('[aria-controls=edaSettings]')
   await $('#edaTools').filter({hasText:'KiCad CLI'}).waitFor()
   assert.ok(await $('#providerSettings').isHidden())
-  const builtin=['contest-review-checklist','jlc-smt-dfm','power-tree-usbc','stm32-minsys']
+  const builtin=['analog-opamp-adc','bus-can-rs485','contest-review-checklist','jlc-smt-dfm','motor-driver-hbridge','power-tree-usbc','stm32-minsys']
   assert.deepEqual((await $('#skillsPanel article').evaluateAll(rows=>rows.map(row=>row.dataset.skill))).sort(),builtin)
-  assert.equal(await $('#skillsPanel article').filter({hasText:'内置'}).count(),4)
+  assert.equal(await $('#skillsPanel article').filter({hasText:'内置'}).count(),7)
+  assert.doesNotMatch(await $('#skillsPanel').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   assert.equal(await $('#skillsPanel [data-action=delete]').count(),0)
   const stm='[data-skill="stm32-minsys"]'
   await click(stm+' summary')
@@ -259,9 +320,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await $(row+' [role=switch][aria-checked="'+enabled+'"]').waitFor()
   }
   await toggle(stm,false)
-  await skillStatus.filter({hasText:'已启用 3 / 4 项'}).waitFor({state:'attached'})
+  await skillStatus.filter({hasText:'已启用 6 / 7 项'}).waitFor({state:'attached'})
   await toggle(stm,true)
-  await skillStatus.filter({hasText:'已启用 4 / 4 项'}).waitFor({state:'attached'})
+  await skillStatus.filter({hasText:'已启用 7 / 7 项'}).waitFor({state:'attached'})
   async function fillDialog(selector,values){
     await $(selector+'[open]').waitFor()
     for(const [key,value] of Object.entries(values))await $(selector+' [name="'+key+'"]').fill(value)
@@ -283,7 +344,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click(custom+' summary')
   await $(custom+' pre').filter({hasText:'检查 <LSE> 电容'}).waitFor()
   await deleteRow(custom)
-  assert.equal(await $('#skillsPanel article').count(),4)
+  assert.equal(await $('#skillsPanel article').count(),7)
 
   await click('#addMcp')
   const mock='[data-server="trace-tools"]'
@@ -323,11 +384,62 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $(relay+' .model').selectOption('integration')
   assert.equal(await $(relay+' .latency').innerText(),'未测')
   assert.equal(await $('#copilotComposer .service option:checked').textContent(),'主力中转站 · integration')
-  await click('#rail [data-nav=workbench]')
+  const deepId=await $(deep).getAttribute('data-profile')
+  async function setReviewRoles(id){
+    const saved=page.waitForResponse(r=>{
+      if(!r.url().endsWith('/api/providers/store')||r.request().method()!=='PUT')return false
+      const roles=r.request().postDataJSON().roleRouting
+      return roles.fastProfileId===id&&roles.fallbackProfileId===id
+    })
+    await $('#roleFast').selectOption({value:id})
+    await $('#roleFallback').selectOption({value:id})
+    const response=await saved
+    assert.ok(response.ok())
+    const store=await response.json()
+    assert.ok(store.updatedAt)
+    assert.deepEqual(store.roleRouting,{plannerProfileId:'',fastProfileId:id,fallbackProfileId:id})
+  }
+  await $('#roleRoutingCard').waitFor()
+  await setReviewRoles(deepId)
+  await page.evaluate(()=>localStorage.clear())
+  await page.reload()
+  await $('#runtime .row').first().waitFor()
+  await click('#launchComposer .manage-providers')
+  assert.equal(await $('.provider-card').count(),seeded.length+2)
+  assert.equal(await $(relay).getAttribute('data-profile'),relayId)
+  assert.equal(await $(deep).getAttribute('data-profile'),deepId)
+  assert.equal(await $(relay+' .model').inputValue(),'integration')
+  assert.equal(await $('#rolePlanner').inputValue(),'')
+  assert.equal(await $('#roleFast').inputValue(),deepId)
+  assert.equal(await $('#roleFallback').inputValue(),deepId)
+  assert.equal(await $('#roleFast option:checked').textContent(),'备用 DeepSeek · deepseek-v4-pro')
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('providerRoleRouting')).fastProfileId),deepId)
+  for(const width of [1600,1024,900,1440]){
+    await page.setViewportSize({width,height:900});await frame();await overflow()
+    assert.equal(await $('.role-routing-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),width<=900?1:3)
+  }
+  await $('[data-view=settings]').evaluate(el=>el.scrollTop=el.scrollHeight)
+  assert.equal(await $('html').getAttribute('data-theme'),'dark')
+  await shot('v06-routing-dark')
+  await click('#themeToggle')
+  assert.equal(await $('html').getAttribute('data-theme'),'light')
+  await shot('v06-routing-light')
+  await click('#themeToggle')
+  // Restore the loopback peer and reopen the in-memory board lost on reload.
+  await setReviewRoles('')
+  await click('#rail [data-nav=launchpad]')
+  await click('#fixture')
+  await $('#metrics').filter({hasText:'150 器件'}).waitFor()
+  await click('#aiBtn')
   await $('#copilotComposer .effort').selectOption('high')
   for(const title of ['电源网络分析','CAN 总线检查']){
     await $('#copilotInput').fill(title)
+    const submitted=page.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST')
     await click('#copilotComposer .run')
+    const body=(await submitted).postDataJSON()
+    assert.equal(body.profileId,relayId)
+    assert.equal(body.provider,'relay')
+    assert.deepEqual(body.roleRouting,{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''})
     await $('#stream .step.active').filter({hasText:'分析工程请求'}).waitFor()
     if(title.startsWith('电源'))await click('#newTask')
   }
@@ -368,7 +480,10 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(await $('#copilotComposer .service').inputValue(),relayId)
   await $('#copilotComposer .service').selectOption({value:''})
   await $('#copilotInput').fill('全板检查')
+  const localRequest=page.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST')
   await click('#copilotComposer .run')
+  const localBody=(await localRequest).postDataJSON()
+  for(const key of ['provider','profileId','roleRouting'])assert.ok(!Object.hasOwn(localBody,key))
   await $('#stream .completed .answer').filter({hasText:'几何检查完成'}).waitFor()
   await overflow()
   await click('#rail [data-nav=settings]')
@@ -525,14 +640,17 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#stream .plan-history .plan-file small').filter({hasText:'BOM 1 行'}).waitFor()
   await overflow()
   // Replay a completed layout locally. Native JLC signoff has its own live test.
-  const report={diffPairs:[{pos:'USB_DP',neg:'USB_DM'}],geometry:{stitchVias:12},
+  const report={layers:4,diffPairs:[{pos:'USB_DP',neg:'USB_DM'}],geometry:{stitchVias:12},
     repairHistory:[{attempt:0,passed:false},{attempt:1,passed:true}]}
   await page.route('**/api/tasks',route=>route.fulfill({json:[{
-    id:'layout-review',title:'USB-C 布局复核',status:'completed',progress:100,output:'',steps:[],
-    created:1,ended:2,matchedSkills:[{id:'power-tree-usbc'}],result:{report}
+    id:'layout-review',title:'USB-C 布局复核',status:'completed',progress:100,output:'',
+    steps:[{node:'failover',label:'自动容灾切换 · spare',status:'done'}],
+    created:1,ended:2,matchedSkills:[{id:'power-tree-usbc'}],result:{report,modelRoutingSummary:{role:'fast',model:'spare'}}
   }]}),{times:1})
   await page.reload()
   await $('#dock .task-geometry').filter({hasText:'差分对 1 组 · 缝合过孔 12 颗 · DRC 自修复 1 次'}).waitFor()
+  assert.match(await $('#dock .task-geometry').innerText(),/4 层内电栈/)
+  assert.match(await $('#dock .task-routing').innerText(),/快速审图 · spare · 自动容灾切换/)
   assert.match(await $('#dock .task-skills').innerText(),/power-tree-usbc/)
   await overflow()
 
@@ -890,6 +1008,7 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   assert.ok(data.fit.collisions.some(c=>c.ref==='J1'&&c.excessMm>0))
   const report=$('#enclosureReport')
   await report.filter({hasText:'存在干涉'}).waitFor()
+  assert.match(await report.innerText(),/器件高度为估算值/)
   assert.match(await report.innerText(),/J1[\s\S]*\+[\d.]+ mm/)
   await sizes()
   await click('#themeToggle')
@@ -919,8 +1038,10 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   const changed=await (await edit).json()
   assert.equal(changed.revisionId,'rev-001')
   await $('#revSelect option[value="rev-001"]').waitFor({state:'attached'})
+  fs.writeFileSync(path.join(board.workspaceDir,'agent','bom.json'),JSON.stringify([{ref:'R1',heightMm:0.6}]))
   await click('#view3dTab')
   await report.filter({hasText:'PASS'}).waitFor()
+  assert.match(await report.innerText(),/已匹配云端高度 1 个，其余按封装估算/)
   await $('#revSelect').selectOption('rev-000')
   const refresh=response('/boards/scene3d')
   await click('#rollbackBtn')
@@ -932,6 +1053,7 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   const fixture=response('/boards/scene3d')
   await click('#fixture')
   assert.equal((await (await fixture).json()).components.length,150)
+  await $('#sceneStatus').filter({hasText:'4 层内电栈'}).waitFor()
   await canvas.waitFor();await frame()
   assert.ok(await report.isHidden()&&await $('#importShell').isDisabled())
 

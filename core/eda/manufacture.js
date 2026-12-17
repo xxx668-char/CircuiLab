@@ -111,6 +111,8 @@ export function runDfmCheck(input,{bom=[]}={}){
   const board={components:[],pads:[],tracks:[],vias:[],nets:[],layers:[],...input}
   const report=analyzeBoardScope(board,{})
   const {width,height,layers}=board
+  const copperCount=layers.length>=4||board.pours?.some?.(p=>/^INNER_/i.test(p.layer))||layers.some(l=>/^INNER_/i.test(l))
+    ?Math.max(4,layers.length):layers.length
   const vias=board.vias.map(v=>({...v,w:diameter(v),h:diameter(v),round:true,layer:'ALL'}))
   const minWidth=minimum(board.tracks,t=>t.width)
   const minClearance=padClearance(board.pads,report.minClearance)
@@ -125,7 +127,7 @@ export function runDfmCheck(input,{bom=[]}={}){
   const small=width<=100&&height<=100
   add('dimensions','板框尺寸',board.estimatedBounds?'warn':!(width>=5&&height>=5)?'fail':small?'pass':'warn',
     {width,height},width+' × '+height+' mm，'+(board.estimatedBounds?'板框为估算值':width<5||height<5?'最小 5 × 5 mm':small?'100 × 100 mm 内打样范围':'标准板'))
-  add('layers','铜箔层数与网络',!layers.length?'fail':!report.netCount?'warn':'pass',layers.length,layers.length+' 层，'+report.netCount+' 个网络')
+  add('layers','铜箔层数与网络',!copperCount?'fail':!report.netCount?'warn':'pass',copperCount,copperCount+' 层，'+report.netCount+' 个网络')
   metric('traceWidth','最小走线线宽',minWidth,.15,.127)
   metric('clearance','最小走线与焊盘间距',minClearance,.1524,.127)
   metric('viaDrill','过孔孔径',minDrill,.3,.2)
@@ -137,7 +139,7 @@ export function runDfmCheck(input,{bom=[]}={}){
   const count=status=>checks.filter(c=>c.status===status).length
   const fail=count('fail'),warn=count('warn'),passed=fail===0,score=Math.max(0,100-fail*20-warn*5)
   const {basicCount,extendedCount,unassignedCount}=bomAnalysis
-  const summary={passed,score,pass:count('pass'),warn,fail,width,height,layers:layers.length,netCount:report.netCount,
+  const summary={passed,score,pass:count('pass'),warn,fail,width,height,layers:copperCount,netCount:report.netCount,
     minWidth,minClearance,minDrill,minRing,edgeClearance:edge,collisions,basicCount,extendedCount,unassignedCount}
   return {score,passed,summary,checks,bomAnalysis}
 }

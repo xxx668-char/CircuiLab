@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {ask} from '../llm/client.js'
+import {ask,collectSensitiveKeys} from '../llm/client.js'
 import {invokeStructuredStep} from '../llm/protocol.js'
 import {analyzeBoardScope,scoped} from '../eda/erc-drc.js'
 import {applyScopedPatch,applyComponentMove,applyScopedReroute,sha256} from '../eda/modular-edit.js'
@@ -24,7 +24,7 @@ function inspect(board,scope,{ref,net}){
 }
 export async function runReActAgent({prompt,source={},workspace,revisionDir=path.join(workspace||'.','revisions','rev-001'),
   client,options={},mode='read',signal,scope={},emit=()=>{},withEdaLock=fn=>fn(),maxTurns=8,tools={},recent='',analysis,plan,note,
-  images=[],skillRegistry,explicitIds,matchedSkills,skillContext,mcpRegistry}){
+  images=[],skillRegistry,explicitIds,matchedSkills,skillContext,mcpRegistry,providerStore,onFailover}){
   if(mode==='edit'&&!workspace)throw Error('局部改板需要独立工程目录')
   let {board,text,name}=source
   const match=skillRegistry?.match({prompt,board,explicitIds})
@@ -34,6 +34,14 @@ export async function runReActAgent({prompt,source={},workspace,revisionDir=path
   const external=mcpRegistry?.listAvailableTools({allowWrite})??[]
   const mcp=new Map(external.map(t=>[t.id,t]))
   const observations=[],steps=[]
+  providerStore=providerStore?.load?.()??providerStore
+  const role=allowWrite?'planner':'fast',sensitive=collectSensitiveKeys(options,providerStore)
+  const failovers=[]
+  let routed
+  const multi=Object.values(options.roleRouting??{}).some(Boolean)||Object.keys(options.roleConfigs??{}).length||
+    Object.values(providerStore?.roleRouting??{}).some(Boolean)
+  const finish=summary=>({summary,artifact,observations,matchedSkills,
+    ...(multi||failovers.length?{modelRoutingSummary:{role,...routed,failovers}}:{})})
   const selected=board&&scoped(board,scope)
   const refs=board&&new Set(board.pads.filter(selected).map(p=>p.ref))
   const bom=board?.components.filter(c=>refs.has(c.ref)||selected(c)).slice(0,300).map(c=>[c.ref,c.value,c.footprint])
@@ -96,7 +104,15 @@ export async function runReActAgent({prompt,source={},workspace,revisionDir=path
       JSON.stringify({prompt,note,recent,scope,analysis,bom,plan,matchedSkills,skillContext,mcpTools:external,observations})
     const onRetry=()=>{step.status='retry';publish()}
     const result=client?await invokeStructuredStep(params=>client({...params,prompt:instruction,images,observations}),{signal,onRetry,reasoningEffort:options.reasoningEffort}):
-      await ask(options,{prompt:instruction,images,workspace,signal,onRetry,onDelta:text=>emit('delta',{text})})
+      await ask(options,{prompt:instruction,images,workspace,signal,onRetry,role,providerStore,
+        onRoute:route=>{routed=route},onDelta:text=>emit('delta',{text}),
+        onFailover:event=>{
+          routed=event.to
+          failovers.push(event)
+          onFailover?.(event)
+          steps.push({node:'failover',label:'自动容灾切换 · '+event.to.model,status:'done'})
+          publish()
+        }})
     step.status='done';step.summary=result.summary;publish()
     const legacy=!result.tool&&mode==='edit'&&result.net
     const tool=legacy?'patch_net_width':result.tool
@@ -105,22 +121,22 @@ export async function runReActAgent({prompt,source={},workspace,revisionDir=path
         observations.push({error:'未完成可核验的局部修订，请继续调用工具'})
         continue
       }
-      return {summary:result.summary,artifact,observations,matchedSkills}
+      return finish(result.summary)
     }
     const action=start(legacy?'verify_gate':'tool',available.includes(tool)?tool:'检查工具授权')
     try{
       const output=await execute(tool,result.args||result)
       signal?.throwIfAborted()
-      const detail=redact(JSON.stringify(output??null).slice(0,12000),[options.apiKey])
+      const detail=redact(JSON.stringify(output??null).slice(0,12000),sensitive)
       observations.push({tool,detail})
       Object.assign(action,{status:'done',summary:result.summary,detail})
       if(Object.hasOwn(edits,tool))failed=false
       if(tool==='run_native_drc')failed=!output.passed
-      if(legacy){publish();return {summary:result.summary,artifact,observations,matchedSkills}}
+      if(legacy){publish();return finish(result.summary)}
     }catch(e){
       signal?.throwIfAborted()
       failed=true
-      const error=redact(e.message,[options.apiKey])
+      const error=redact(e.message,sensitive)
       observations.push({tool,error})
       Object.assign(action,{status:'failed',summary:error})
     }

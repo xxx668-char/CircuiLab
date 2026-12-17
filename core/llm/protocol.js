@@ -1,6 +1,6 @@
 export const schema={type:'object',additionalProperties:false,required:['summary'],properties:{
   summary:{type:'string'},tool:{type:'string'},args:{type:'object'},queries:{type:'array',items:{type:'string'}},design:{type:'object'},net:{type:'string'},widthMm:{type:'number'},clearanceMm:{type:'number'},schematic:{type:'string'},pcb:{type:'string'}}}
-export async function invokeStructuredStep(invoke,{signal,reasoningEffort='medium',onRetry}={}){
+export async function invokeStructuredStep(invoke,{signal,reasoningEffort='medium',onRetry,shouldFailover}={}){
   for(const tier of ['tools','content','json']){
     signal?.throwIfAborted()
     try{
@@ -11,7 +11,7 @@ export async function invokeStructuredStep(invoke,{signal,reasoningEffort='mediu
       if(!data?.summary||typeof data.summary!=='string')throw Error('模型未返回工程结论')
       return data
     } catch(e){
-      if(signal?.aborted||tier==='json'||[401,403,429].includes(e.status))throw e
+      if(signal?.aborted||e.name==='AbortError'||tier==='json'||[401,403,429].includes(e.status)||shouldFailover?.(e))throw e
       onRetry?.(tier,e)
     }
   }

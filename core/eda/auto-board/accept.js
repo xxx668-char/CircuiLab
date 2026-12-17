@@ -180,12 +180,13 @@ export function verifyPrimitives(text, model, original, ids) {
     '板框尺寸不一致',
   );
   const pours = all('POUR');
+  const expectedLayers = model.layers === 4 ? [1, 2, 15, 16] : [1, 2];
   check(
-    pours.length === (model.plane ? 2 : 0) &&
-      pours.every((p) => p.netName === 'GND') &&
+    pours.length === (model.plane ? expectedLayers.length : 0) &&
       (!model.plane ||
-        ([1, 2].every((l) => pours.some((p) => p.layerId === l)) &&
-          all('POURED').filter((p) => p.pourFill?.length).length >= 2)),
+        (expectedLayers.every((l) => pours.some((p) =>
+          p.layerId === l && p.netName === (l === 16 ? model.innerPowerNet || 'GND' : 'GND'))) &&
+          all('POURED').filter((p) => p.pourFill?.length).length >= expectedLayers.length)),
     '铺铜未完整保存',
   );
   const regions = all('REGION');
@@ -214,14 +215,46 @@ export function verifyPrimitives(text, model, original, ids) {
   );
 }
 
+// Serialized into the owned board session. Keep this independent of Node globals.
+export async function rebuildPlanes(eda, a) {
+  const cLen = (await eda.pcb_PrimitiveComponent.getAll()).length;
+  const lLen = (await eda.pcb_PrimitiveLine.getAll()).length;
+  const vLen = (await eda.pcb_PrimitiveVia.getAll()).length;
+  const pLen = (await eda.pcb_PrimitivePour.getAll()).length;
+  if (cLen !== a.count || lLen !== a.lines || vLen !== a.vias || pLen)
+    throw Error('铺铜前图元与本次设计不匹配 c='+cLen+'/'+a.count+' l='+lLen+'/'+a.lines+' v='+vLen+'/'+a.vias+' p='+pLen);
+  if (a.layers === 4) {
+    const layersOk = await eda.pcb_Layer.setTheNumberOfCopperLayers(4);
+    if (layersOk !== true) throw Error('嘉立创设置四层铜箔失败');
+    const layers = await eda.pcb_Layer.getAllLayers();
+    if (!layers.some(l => l.id === 15) || !layers.some(l => l.id === 16))
+      throw Error('四层叠层缺少 INNER_1 或 INNER_2');
+  }
+  if (!a.plane) return { count: 0, saved: await eda.pcb_Document.save() };
+  const polygon = path => eda.pcb_MathPolygon.createPolygon(path.map(x => x === 'L' ? x : +(x / .0254).toFixed(4)));
+  for (const zone of a.exclusions) {
+    const poly = await polygon(zone.path);
+    if (!await eda.pcb_PrimitiveRegion.create(zone.layer, poly, [7], 'NO_POUR_' + zone.ref, 6, false))
+      throw Error('未建立细间距禁铺铜区');
+  }
+  for (const layer of a.layers === 4 ? [1, 2, 15, 16] : [1, 2]) {
+    const net = layer === 16 ? a.innerPowerNet || 'GND' : 'GND';
+    const poly = await polygon(a.boundary);
+    if (!await eda.pcb_PrimitivePour.create(net, layer, poly, 'solid', false, net + '_L' + layer, 1, 6, false))
+      throw Error('未建立铺铜 ' + net + '_L' + layer);
+  }
+  const pours = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+  return { count: pours.length, saved: await eda.pcb_Document.save() };
+}
+
 export async function signoff(ctx, model, design, original, schHash) {
   const { dir, cli, signal, ids, progress } = ctx;
   const pcb = path.join(dir, member);
   await validateFile(cli, pcb);
   const start = await stamp(dir, ids);
   check(start[2] === schHash, '原理图在同步之后有变化');
-  if (model.plane) {
-    await progress(9, '嘉立创重铺地铜', '在新副本内重建顶层和底层 GND 铜区。');
+  if (model.plane || model.layers === 4) {
+    await progress(9, '嘉立创设置叠层与铺铜', '在新副本内核验铜层并重建指定铜区。');
     const x = model.width / 2 - 0.65,
       y = model.height / 2 - 0.65;
     const boundary = model.holes.length
@@ -257,29 +290,19 @@ export async function signoff(ctx, model, design, original, schHash) {
       : [-x, -y, 'L', x, -y, x, y, -x, y, -x, -y];
     await withBoard(ctx, async (call) => {
       const result = await call(
-        `await use(ids.pcb);
-    const a=__CLI__.args;
-    const cLen=(await eda.pcb_PrimitiveComponent.getAll()).length,lLen=(await eda.pcb_PrimitiveLine.getAll()).length,vLen=(await eda.pcb_PrimitiveVia.getAll()).length,pLen=(await eda.pcb_PrimitivePour.getAll()).length;
-    if(cLen!==a.count||lLen!==a.lines||vLen!==a.vias||pLen)throw Error('铺铜前图元与本次设计不匹配 c='+cLen+'/'+a.count+' l='+lLen+'/'+a.lines+' v='+vLen+'/'+a.vias+' p='+pLen);
-    for(const zone of a.exclusions){
-     const poly=await eda.pcb_MathPolygon.createPolygon(zone.path.map(x=>x==='L'?x:+(x/.0254).toFixed(4)));
-     if(!await eda.pcb_PrimitiveRegion.create(zone.layer,poly,[7],'NO_POUR_'+zone.ref,6,false))throw Error('未建立细间距禁铺铜区');
-    }
-    for(const layer of [1,2]){
-     const poly=await eda.pcb_MathPolygon.createPolygon(a.boundary.map(x=>x==='L'?x:+(x/.0254).toFixed(4)));
-     if(!await eda.pcb_PrimitivePour.create('GND',layer,poly,'solid',false,'GND_L'+layer,1,6,false))throw Error('未建立地铜');
-    }
-    const pours=await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-    return {count:pours.length,saved:await eda.pcb_Document.save()}`,
+        'await use(ids.pcb);return await (' + rebuildPlanes.toString() + ')(eda,__CLI__.args)',
         {
           boundary,
+          layers: model.layers,
+          plane: model.plane,
+          innerPowerNet: model.innerPowerNet,
           exclusions: pourExclusions(model),
           count: design.parts.length,
           lines: model.paths.length,
           vias: model.vias.length,
         },
       );
-      check(result.saved && result.count >= 2, '铺铜保存失败');
+      check(result.saved && (!model.plane || result.count >= (model.layers === 4 ? 4 : 2)), '叠层或铺铜保存失败');
     });
   }
   signal.throwIfAborted();

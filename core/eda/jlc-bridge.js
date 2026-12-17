@@ -103,6 +103,20 @@ export async function formatValidate(file,options){
 }
 // This function is serialized into a CLI command. Keep it independent of Node globals.
 export async function readCloudDevices(eda,queries){
+  const positive=n=>Number.isFinite(n)&&n>0
+  function envelope(box,pads){
+    const w=box?.width??(box?.maxX-box?.minX),h=box?.height??(box?.maxY-box?.minY)
+    if(positive(w)&&positive(h))return [w*.0254,h*.0254]
+    let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
+    for(const {x,y,w,h,angle} of pads||[]){
+      if(!Number.isFinite(x+y)||!positive(w)||!positive(h))continue
+      const a=(angle||0)*Math.PI/180,c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a))
+      const dx=(w*c+h*s)/2,dy=(w*s+h*c)/2
+      left=Math.min(left,x-dx);right=Math.max(right,x+dx)
+      top=Math.min(top,y-dy);bottom=Math.max(bottom,y+dy)
+    }
+    return positive(right-left)&&positive(bottom-top)?[right-left,bottom-top]:[]
+  }
   const found=[]
   for(const key of queries){
     const exact=/^C[0-9]+$/i.test(key)
@@ -127,8 +141,14 @@ export async function readCloudDevices(eda,queries){
       try{fp=await eda.lib_Footprint?.getGeometry?.(d.footprintUuid,d.libraryUuid)}
       catch{ /* The UI labels the fallback as a pin diagram. */ }
       const previewPads=fp?.pads?.map(a=>({num:a.padNumber,x:a.x*.0254,y:-a.y*.0254,w:a.width*.0254,h:a.height*.0254,
-        angle:-a.rotation,shape:a.shape,drill:(a.holeDiameter||0)*.0254,slot:a.slotSize&&{length:a.slotSize.length*.0254,width:a.slotSize.width*.0254},layers:a.layerIds}))
+        angle:-(a.rotation||0),shape:a.shape,drill:(a.holeDiameter||0)*.0254,slot:a.slotSize&&{length:a.slotSize.length*.0254,width:a.slotSize.width*.0254},layers:a.layerIds}))
+      const heightMm=['Height','Height(Max)','Height (Max)','Package Height','高度','封装高度']
+        .map(k=>typeof p[k]==='string'?Number(p[k].trim().replace(/\s*(mm|毫米)$/i,'')):p[k])
+        .find(n=>positive(n)&&n<=100)
+      const has3DModel=Boolean(d.model3dUuid||d.footprint?.model3dUuid||p['3D Model'])
+      const [bodyWidthMm,bodyHeightMm]=envelope(fp?.bbox,previewPads)
       found.push({part,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
+        ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm}:{}),
         footprintUuid:d.footprintUuid,symbolUuid:d.symbolUuid,value:p['LCSC Part Name']||p.Value||'',manufacturerPart,
         pins:geo.pins.map(({pinNumber,pinName,side,x,y})=>({pinNumber,pinName,side,x,y})),bounds:geo.fullBBox,previewPads})
     }

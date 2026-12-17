@@ -12,7 +12,8 @@ import {createProjectStore,createWorkspace,workspaceFile,conversation,appendConv
 import {loadSource,parseBoardText,createSyntheticLargeBoard} from '../core/eda/board-loader.js'
 import {kicadStatus} from '../core/eda/kicad-bridge.js'
 import {edaStatus,lookupCatalog} from '../core/eda/jlc-bridge.js'
-import {providers,listModels,testConnection} from '../core/llm/client.js'
+import {providers,listModels,testConnection,collectSensitiveKeys,resolveRoleOptions} from '../core/llm/client.js'
+import {createProviderStore} from '../core/llm/profile-store.js'
 import {prepareEngineering,inspect,runEngineeringTask} from './engineering.js'
 import {applyComponentMove,sha256} from '../core/eda/modular-edit.js'
 import {diffBoards,listProjectRevisions,resolveRevisionFile} from '../core/eda/revision-diff.js'
@@ -25,7 +26,25 @@ const web=path.join(root,'web')
 const three=path.resolve(root,'node_modules/three/build')
 const csp="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
 
-function enclosureFit(workspace,board,body){
+function taskOptions(body,saved){
+  body.layers=body.layers===4?4:2
+  if(body.provider)return body
+  const required=body.mode==='edit'||body.mode==='design'&&!body.componentPlan
+  const selected=body.profileId||body.activeProfileId
+  // Local inspection and structured plans stay offline unless a model was requested.
+  if(!required&&!selected&&!body.roleRouting&&!body.roleConfigs)return body
+  const id=selected||body.roleRouting?.plannerProfileId||saved.roleRouting.plannerProfileId||saved.profiles.find(p=>p.active)?.id
+  if(id){
+    if(!saved.profiles.some(p=>p.id===id))throw Error('未找到指定模型配置')
+    body.roleRouting={...body.roleRouting,plannerProfileId:id}
+  }
+  const base=resolveRoleOptions(body,'planner',{store:saved})
+  const options=!base.provider&&body.mode==='read'?resolveRoleOptions(body,'fast',{store:saved}):base
+  if(required&&!options.provider)throw Error('请先选择模型服务')
+  return options
+}
+
+function enclosureFit(workspace,board,body,bom){
   const {base64,reuseSaved=false,offsetX,offsetY,offsetZ,wallMm,minClearanceMm}=body
   const limit=20*1024*1024,file=workspaceFile(workspace,'agent','enclosure-fit.json')
   if(typeof reuseSaved!=='boolean')throw Error('外壳复用参数无效')
@@ -49,7 +68,7 @@ function enclosureFit(workspace,board,body){
     if(bytes.length>limit||bytes.toString('base64')!==base64)throw Error('外壳编码无效或超过 20 MiB')
   }
   const parsed=/\.stl$/i.test(name)?parseStl(bytes):parseStepShell(bytes.toString('utf8'))
-  const fit=checkEnclosureFit(board,parsed,{offsetX,offsetY,offsetZ,wallMm,minClearanceMm})
+  const fit=checkEnclosureFit(board,parsed,{offsetX,offsetY,offsetZ,wallMm,minClearanceMm,bom})
   const {format,triangleCount=0,pointCount=0,bounds,previewPositions=[],bosses=[]}=parsed
   const shell={name,format,triangleCount,pointCount,bounds,bosses,sha256:sha256(bytes)}
   const report=redact({shell,fit})
@@ -60,6 +79,7 @@ function enclosureFit(workspace,board,body){
 
 export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
+  const providerStore=createProviderStore(dataDir)
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
   const skills=createSkillRegistry({dataDir,projectsRoot:config.root,builtinDir:path.join(root,'skills')})
@@ -189,7 +209,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   }
   const server=http.createServer(async(req,res)=>{
     const send=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
-    let body={}
+    let body={},sensitive=[]
     try{
       const host='127.0.0.1:'+server.address().port
       if(req.headers.host!==host||req.headers.origin&&req.headers.origin!=='http://'+host)return send({error:'请求来源无效'},403)
@@ -212,7 +232,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Content-Security-Policy':csp})
         return fs.createReadStream(file).pipe(res)
       }
-      if(req.method==='POST'){
+      if(req.method==='POST'||req.method==='PUT'){
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
@@ -251,7 +271,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           }
           case 'POST rollback':return send(await revise(prior,body,true))
           case 'POST dfm':return send(runDfmCheck(editable(prior).board,{bom:readBom(workspace)}))
-          case 'POST enclosure-fit':return send(enclosureFit(workspace,boardFor3D(prior),body))
+          case 'POST enclosure-fit':return send(enclosureFit(workspace,boardFor3D(prior),body,readBom(workspace)))
           case 'GET exports':return send(listExportPacks(workspace))
           case 'POST export':{
             const {includeNativeGerber=true,includeStep3D=false}=body
@@ -277,7 +297,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.5.1'})
+        case 'GET /api/health':return send({ok:true,version:'0.6.0'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -288,6 +308,8 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         case 'POST /api/workspace/config':return send(config.update(body.projectsRoot))
         case 'POST /api/workspace/open-folder':return send(await openFolder(config.resolveFolder(body.path),headless))
         case 'GET /api/providers':return send(providers())
+        case 'GET /api/providers/store':return send({...providerStore.load(),persisted:true})
+        case 'PUT /api/providers/store':return send(providerStore.save(body))
         case 'GET /api/eda/status':return send({...edaStatus(),kicad:kicadStatus()})
         case 'GET /api/catalog/search':{
           const q=searchParams.get('q')?.trim()
@@ -313,7 +335,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           const known=boards.get(boardId)?.board
           const prior=project(projectId||known?.projectId||boardId)
           if(boardId&&boardId!==prior.id&&known?.projectId!==prior.id)throw Error('板图与工程不匹配')
-          return send(buildBoard3DScene(boardFor3D(prior)))
+          return send(buildBoard3DScene(boardFor3D(prior),readBom(prior.workspace)))
         }
         case 'POST /api/boards/edit-component':{
           if([body.projectId,body.boardId].includes('large-150'))throw Error('压力测试板仅用于检查，不能编辑器件')
@@ -335,23 +357,26 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(!['edit','read','design'].includes(body.mode))throw Error('任务模式无效')
           if(body.requireApproval!==undefined&&typeof body.requireApproval!=='boolean')throw Error('执行策略无效')
           if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
-          const files=await attachments(body.attachments,[body.apiKey])
+          // Pin credentials and their redaction set together for the whole task, including approval pauses.
+          const saved=providerStore.load()
+          sensitive=collectSensitiveKeys(body,saved)
+          body=taskOptions(body,saved)
+          const files=await attachments(body.attachments,sensitive)
           const src=prior?latest(prior):boards.get(body.boardId)
           if(prior)body.boardId=src?.board.id
           if(!src&&(body.boardId||!prior&&body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
-          if((body.mode==='edit'||body.mode==='design'&&!body.componentPlan)&&!body.provider)throw Error('请先选择模型服务')
           if(body.mode==='edit'&&!src?.text)throw Error('压力测试板仅用于检查')
           delete body.attachments
           const match=skills.match({prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
           const {id}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
-            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,match):undefined,matchedSkills:match.matchedSkills,
+            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,providerStore:saved}):undefined,matchedSkills:match.matchedSkills,
             title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry})
+              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:saved})
               if(result.artifact)result.projectId=ctx.projectId
               return result
-            },[body.apiKey])
+            },sensitive)
           return send(tasks.get(id),202)
         }
       }
@@ -372,7 +397,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
       }
       send({error:'未找到请求的资源'},404)
-    }catch(e){send({error:redact(errorMessage(e),[body?.apiKey])},400)}
+    }catch(e){send({error:redact(errorMessage(e),[...sensitive,body?.apiKey])},400)}
   })
   // Electron's localStorage is scoped to the full origin, including the loopback port.
   const portFile=path.join(dataDir,'desktop-port.txt')

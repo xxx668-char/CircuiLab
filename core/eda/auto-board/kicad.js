@@ -74,9 +74,10 @@ export async function synthesizeKicad(design,catalog,signal){
   }
   let layout,geometry
   const four=design.layers===4
+  const power=design.innerPowerNet??design.powerNet??['PWR','3V3','VDD','VCC','5V','VBUS'].find(net=>nets.includes(net))
   for(let attempt=0;attempt<3;attempt++){
     try{
-      layout=placeBoard(raw,design,attempt)
+      layout=placeBoard(raw,{...design,innerPowerNet:power},attempt)
       layout.diffPairs=design.diffPairs
       layout.plane=four && layout.plane
       layout.stitchGnd=design.stitchGnd
@@ -110,10 +111,9 @@ export async function synthesizeKicad(design,catalog,signal){
   for(const t of layout.paths)rows.push('(segment (start '+at(...t.a)+')(end '+at(...t.b)+')(width '+t.width+')(layer '+layer(t.layer)+')(net '+nets.indexOf(t.net)+'))')
   for(const v of layout.vias)rows.push('(via (at '+at(v.x,v.y)+')(size '+v.diam+')(drill '+v.hole+')(layers "F.Cu" "B.Cu")(net '+nets.indexOf(v.net)+'))')
   if(four){
-    const power=design.powerNet??['PWR','3V3','VDD','VCC','5V','VBUS'].find(net=>nets.includes(net))
     const x=layout.width/2-0.65,y=layout.height/2-0.65
     const points=[[-x,-y],[x,-y],[x,y],[-x,y]].map(p=>'(xy '+at(...p)+')').join('')
-    for(const [idx,net] of [[1,'GND'],[2,power]])if(nets.indexOf(net)>0)
+    for(const [idx,net] of [[1,'GND'],[2,layout.innerPowerNet??power]])if(nets.indexOf(net)>0)
       rows.push('(zone (net '+nets.indexOf(net)+')(net_name '+q(net)+')(layer "In'+idx+'.Cu")(hatch edge 0.5)'+
         '(connect_pads (clearance 0.25))(min_thickness 0.2)(fill yes (thermal_gap 0.3)(thermal_bridge_width 0.3))(polygon (pts '+points+')))')
   }

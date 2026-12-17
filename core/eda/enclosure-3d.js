@@ -33,15 +33,25 @@ function boardFrame({outline=[],width,height}){
 
 // Same millimetre XY coordinates as board-loader and pcb-canvas (Y down).
 // Scene Z=0 is the copper top. Add boardTopZ to convert scene Z to shell Z.
-export function buildBoard3DScene(board){
+export function buildBoard3DScene(board,bom=[]){
   const {name,width,height,outline=[],pads=[],tracks=[],vias=[],holes=[],layers=[]}=board
   const thicknessMm=1.6
+  const layerCount=layers.length>=4||layers.some(l=>/^INNER_/i.test(l))?4:Math.max(2,layers.length)
+  const upper=value=>String(value??'').toUpperCase()
+  const index=key=>new Map(bom.filter(row=>row?.[key]).map(row=>[upper(row[key]),row]))
+  const byRef=index('ref'),byPart=index('part'),byFootprint=index('footprint')
+  const positive=n=>Number.isFinite(n)&&n>0
   const components=(board.components??[]).map(c=>{
     const p=estimateComponent3D(c),isBottom=c.layer==='BOTTOM'
-    const heightMm=Number.isFinite(c.heightMm)&&c.heightMm>0?c.heightMm:p.heightMm
-    return {...c,...p,heightMm,isBottom,zBaseMm:isBottom?-thicknessMm:0,zTopMm:isBottom?-(thicknessMm+heightMm):heightMm}
+    const item=byRef.get(upper(c.ref))??byPart.get(upper(c.part))??byFootprint.get(upper(c.footprint))
+    const [heightMm,heightSource]=positive(c.heightMm)?[c.heightMm,'component']:
+      positive(item?.heightMm)?[item.heightMm,'cloud']:[p.heightMm,'estimated']
+    const w=c.bodyWidthMm??item?.bodyWidthMm,h=c.bodyHeightMm??item?.bodyHeightMm
+    return {...c,...p,heightMm,heightSource,has3DModel:Boolean(c.has3DModel||item?.has3DModel),
+      ...(positive(w)&&positive(h)?{bodyWidthMm:w,bodyHeightMm:h,w,h}:{}),
+      isBottom,zBaseMm:isBottom?-thicknessMm:0,zTopMm:isBottom?-(thicknessMm+heightMm):heightMm}
   })
-  return {name,width,height,...boardFrame(board),thicknessMm,outline,pads,tracks,vias,holes,layers,components}
+  return {name,width,height,...boardFrame(board),thicknessMm,outline,pads,tracks,vias,holes,layers,layerCount,components}
 }
 
 function extents(){
@@ -212,7 +222,7 @@ export function checkEnclosureFit(board,shell,options={}){
   if(![offsetX,offsetY,offsetZ,wallMm,boardThicknessMm,minClearanceMm,holeToleranceMm,
     b.minX,b.minY,b.minZ,b.maxX,b.maxY,b.maxZ].every(Number.isFinite)||
     wallMm<0||boardThicknessMm<=0||minClearanceMm<0||holeToleranceMm<0)throw Error('外壳尺寸或装配参数无效')
-  const scene=buildBoard3DScene(board),{bounds,center}=scene
+  const scene=buildBoard3DScene(board,options.bom||[]),{bounds,center}=scene
   const tx=(b.minX+b.maxX)/2+offsetX-center[0],ty=(b.minY+b.maxY)/2+offsetY-center[1]
   const minX=b.minX+wallMm,maxX=b.maxX-wallMm,minY=b.minY+wallMm,maxY=b.maxY-wallMm
   const floorZ=b.minZ+wallMm,roofZ=b.maxZ-wallMm,seatZ=floorZ+offsetZ,boardTopZ=seatZ+boardThicknessMm
@@ -228,7 +238,7 @@ export function checkEnclosureFit(board,shell,options={}){
     const surfaceZ=isBottom?floorZ:roofAt(x,y,c)
     const availableHeightMm=mm((isBottom?seatZ-floorZ:surfaceZ-boardTopZ)-minClearanceMm)
     const excessMm=mm(heightMm-availableHeightMm)
-    if(excessMm>0)collisions.push({ref,kind:c.kind,layer:isBottom?'BOTTOM':'TOP',x,y,heightMm,surfaceZ,availableHeightMm,excessMm})
+    if(excessMm>0)collisions.push({ref,kind:c.kind,layer:isBottom?'BOTTOM':'TOP',x,y,heightMm,heightSource:c.heightSource,surfaceZ,availableHeightMm,excessMm})
   }
   const holeChecks=[]
   if(shell.bosses?.length)for(const hole of scene.holes){

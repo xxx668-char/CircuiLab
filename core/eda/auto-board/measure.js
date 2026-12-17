@@ -44,7 +44,7 @@ export function checkLayout(model) {
     add('V' + i, 'via', net, 3, diam / 2, [x, y]);
     // Only explicit plane stitches depend on the later copper fill. All vias
     // participate in clearance checks; routed GND still needs a complete tree.
-    if (model.plane && net === 'GND' && stitch === true) {
+    if (model.plane && stitch === true && (net === 'GND' || (model.layers === 4 && net === model.innerPowerNet))) {
       obs.at(-1).planeStitch = true;
       stitchVias++;
     }

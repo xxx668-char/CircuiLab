@@ -5,7 +5,7 @@ const statuses={pass:'通过',warn:'警告',fail:'失败'}
 export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
   const modal=$('#deliveryModal'),report=$('#dfmReport'),history=$('#packHistory')
   const detail=$('#packDetail'),status=$('#packStatus'),run=$('#runDfm'),generate=$('#exportPack')
-  const native=$('#includeNativeGerber')
+  const native=$('#includeNativeGerber'),step=$('#includeStep3D')
   let session=0,packs=[],route
   const badge=(state,text)=>'<span class="dfm-badge '+esc(state)+'">'+esc(text)+'</span>'
   function renderDfm({score,summary,passed,checks,bomAnalysis:b}){
@@ -29,7 +29,8 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
       '<div class="pack-files"><div>文件<span>SHA-256</span></div>'+files.map(file=>
         '<div>'+esc(file.name)+'<code title="'+esc(file.sha256)+'">'+esc(file.sha256?.slice(0,12)||'—')+'</code></div>').join('')+'</div>'+
       (pack.nativeGerber?'<details><summary>Gerber / 钻孔 · '+pack.gerberFiles.length+' 个文件</summary>'+
-        pack.gerberFiles.map(name=>'<div>'+esc(name)+'</div>').join('')+'</details>':'<p>'+esc(pack.nativeNote)+'</p>')+
+        pack.gerberFiles.map(name=>'<div>'+esc(name)+'</div>').join('')+'</details>':'')+
+      (pack.nativeNote?'<p>'+esc(pack.nativeNote)+'</p>':'')+
       '<button id="openPack">打开交付目录</button>'
     $('#openPack').onclick=safe(async()=>{
       const token=session
@@ -43,7 +44,7 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
   function showHistory(list){
     packs=list
     history.innerHTML=list.map((p,i)=>'<button data-pack="'+i+'"><code>'+esc(p.packId)+'</code><span>DFM '+
-      esc(p.dfmSummary?.score??p.dfm?.score)+' · '+(p.nativeGerber?'含 Gerber':'本地清单')+'</span></button>').join('')||'暂无交付包'
+      esc(p.dfmSummary?.score??p.dfm?.score)+' · '+(p.nativeGerber?'含 Gerber':'本地清单')+(p.step3D?' · Board_3D.step':'')+'</span></button>').join('')||'暂无交付包'
     showPack(0)
   }
   history.onclick=e=>{
@@ -63,16 +64,16 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
   run.onclick=safe(check)
   generate.onclick=safe(async()=>{
     const token=session
-    generate.disabled=native.disabled=true
+    generate.disabled=native.disabled=step.disabled=true
     status.textContent='正在生成交付包…'
     try{
-      const pack=await api(route+'export',{includeNativeGerber:native.checked})
+      const pack=await api(route+'export',{includeNativeGerber:native.checked,includeStep3D:step.checked})
       if(token!==session)return
       showHistory([pack,...packs])
       renderDfm(pack.dfm)
       status.textContent='已保存至当前工程 exports/ 目录'
     }catch(e){if(token===session)status.textContent=e.message}
-    finally{if(token===session)generate.disabled=native.disabled=false}
+    finally{if(token===session)generate.disabled=native.disabled=step.disabled=false}
   })
   $('#closeDelivery').onclick=()=>modal.close()
   modal.onclose=()=>session++
@@ -87,7 +88,7 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
     status.textContent=detail.textContent=''
     history.textContent='正在读取交付记录…'
     generate.disabled=true
-    native.disabled=false
+    native.disabled=step.disabled=false
     modal.showModal()
     check()
     try{

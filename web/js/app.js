@@ -31,7 +31,7 @@ function navigate(view){
   all('section[data-view]').forEach(el=>el.hidden=el.dataset.view!==view)
   all('#rail [data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===view))
   if(view==='launchpad')safe(recent)()
-  if(view==='workbench')renderer.invalidate()
+  if(view==='workbench'){renderer.invalidate();viewer3d?.resize()}
   if(view==='settings')manager?.showProviders()
 }
 function theme(light){
@@ -81,12 +81,136 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
   },
   onInspect(o,component){
     selectedRef=component?.ref
+    viewer3d?.setSelected(selectedRef)
     updateRevisionControls()
     const labels={ref:'位号',value:'器件',num:'焊盘',layer:'所在层',net:'网络',trackCount:'走线段数',x:'X',y:'Y',x1:'起点 X',y1:'起点 Y',x2:'终点 X',y2:'终点 Y',width:'线宽',w:'宽度',h:'高度',gap:'最小间距',drill:'孔径'}
     $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join('')+(component?'<div>角度　'+Number(component.angle||0)+'°</div>':''):'选择器件、走线或网络查看属性'
   }
 })
-const loadSheet=setupSheet({safe,probe:ref=>{$('#spotlightInput').value=ref;renderer.spotlight(ref)}})
+const stage=$('#stage3d'),host3d=$('#viewer3dHost'),report=$('#enclosureReport'),sceneStatus=$('#sceneStatus')
+const offsets=all('#shellOffsets input'),maskSelect=$('#solderMaskSelect')
+let viewer3d,sceneRequest=0,savedShell,view='pcb'
+const loadSheet=setupSheet({safe,probe:ref=>{switchView('pcb');renderer.spotlight(ref)}})
+function cameraPreset(mode){
+  for(const button of all('[data-camera]')){
+    button.classList.toggle('active',button.dataset.camera===mode)
+    button.setAttribute('aria-pressed',button.dataset.camera===mode)
+  }
+  if(mode)viewer3d?.setView(mode)
+}
+for(const button of all('[data-camera]'))button.onclick=()=>cameraPreset(button.dataset.camera)
+host3d.addEventListener('orbit',()=>cameraPreset(null))
+maskSelect.onchange=()=>viewer3d?.setSolderMask(maskSelect.value)
+function clip(){
+  const range=$('#clipZRange')
+  range.disabled=!$('#clipZEnabled').checked
+  $('#clipZValue').value=range.valueAsNumber.toFixed(1)+' mm'
+  viewer3d?.setClipZ(range.disabled?null:range.valueAsNumber)
+}
+$('#clipZEnabled').onchange=$('#clipZRange').oninput=clip
+
+function showFit({shell,fit}){
+  const {summary:s,collisions,passed}=fit
+  report.innerHTML='<h3>装配预检 <span class="dfm-badge '+(passed?'pass':'fail')+'">'+(passed?'PASS':'存在干涉')+'</span></h3>'+
+    '<p>'+esc(shell.name)+' · '+(shell.format==='step'?'STEP 内腔包围盒':'STL · '+shell.triangleCount+' 面')+'</p>'+
+    '<div class="fit-metrics"><div>板边最小余量<b>'+fit.minEdgeMarginMm.toFixed(2)+' mm</b></div>'+
+    '<div>干涉器件<b>'+s.collisionCount+' 个</b></div></div>'+
+    (s.edgeCount?'<p>板边越界 '+s.edgeCount+' 处</p>':'')+
+    (s.boardExcessMm?'<p>基板超出 '+s.boardExcessMm+' mm</p>':'')+
+    (s.misalignedHoleCount?'<p>安装孔错位 '+s.misalignedHoleCount+' 处</p>':'')+
+    '<div class="fit-list">'+collisions.map(c=>'<button data-hit="'+esc(c.ref)+'"><b>'+esc(c.ref)+'</b>'+
+      (c.layer==='TOP'?'顶盖':'底盖')+'<code>+'+c.excessMm+' mm</code></button>').join('')+'</div>'+
+    '<p>器件高度为估算值，请复核实际封装与公差。</p>'+
+    '<button id="fitToCopilot">'+icon('ai')+(passed?'将装配结果发给 AI 副驾':'将装壳冲突发给 AI 副驾')+'</button>'
+  report.hidden=false
+  for(const button of report.querySelectorAll('[data-hit]'))button.onclick=()=>renderer.spotlight(button.dataset.hit)
+  $('#fitToCopilot').onclick=()=>{
+    if(active&&(busy(jobs.get(active))||jobs.get(active)?.projectId!==board.projectId)){active=null;renderTasks()}
+    drawer('aiBtn',true)
+    const input=$('#copilotInput')
+    input.value=fit.aiPromptDraft
+    input.focus()
+  }
+}
+
+function shellBusy(busy){
+  $('#importShell').disabled=busy||!getProjectId()
+  $('#recheckShell').disabled=busy
+  for(const input of offsets)input.disabled=busy
+}
+async function checkShell(file){
+  if(!getProjectId()||!viewer3d)return
+  if(file?.size>20*1024*1024)throw Error('外壳文件不能超过 20 MiB')
+  const request=sceneRequest,route=projectRoute()+'enclosure-fit'
+  const params=Object.fromEntries(offsets.map(el=>[el.id,file?0:el.valueAsNumber]))
+  if(!Object.values(params).every(Number.isFinite))throw Error('请填写有效的偏移量')
+  shellBusy(true)
+  sceneStatus.textContent='正在检查装配净空…'
+  try{
+    const body=file?await encodeFile(file):{reuseSaved:true,name:savedShell}
+    if(request!==sceneRequest)return
+    const result=await api(route,{...body,...params})
+    if(request!==sceneRequest)return
+    savedShell=result.shell.name
+    for(const input of offsets)input.value=params[input.id]
+    $('#shellOffsets').hidden=false
+    viewer3d.setEnclosure({...result,...params})
+    showFit(result)
+  }finally{
+    if(request===sceneRequest){shellBusy(false);sceneStatus.textContent=''}
+  }
+}
+$('#importShell').onclick=()=>$('#enclosureImport').click()
+$('#enclosureImport').onchange=safe(async e=>{
+  const file=e.target.files[0]
+  e.target.value=''
+  if(file)await checkShell(file)
+})
+$('#recheckShell').onclick=safe(()=>checkShell())
+
+async function load3D(request){
+  sceneStatus.textContent='正在加载三维板图…'
+  host3d.style.visibility='hidden'
+  shellBusy(true)
+  try{
+    const [{createViewer3D},scene]=await Promise.all([import('./viewer-3d.js'),
+      api('boards/scene3d',{projectId:board.projectId,boardId:board.id})])
+    if(request!==sceneRequest)return
+    viewer3d??=createViewer3D(host3d,{toast,onSelectRef:ref=>renderer.spotlight(ref)})
+    viewer3d.setScene(scene)
+    viewer3d.setSolderMask(maskSelect.value)
+    viewer3d.setSelected(selectedRef)
+    clip()
+    cameraPreset('iso')
+    viewer3d.resize()
+    host3d.style.visibility=''
+    sceneStatus.textContent=''
+    shellBusy(false)
+    if(savedShell)await checkShell()
+  }catch(error){
+    if(request===sceneRequest)sceneStatus.textContent=error.message
+  }
+}
+function switchView(mode){
+  const request=++sceneRequest
+  view=mode
+  const flat=mode==='pcb'
+  $('#viewTabs').hidden=false
+  $('#schTab').hidden=!board.schematicUrl
+  for(const tab of all('#viewTabs button'))tab.classList.toggle('active',tab.id===mode+'Tab')
+  $('#pcbCanvas').hidden=$('.minimap').hidden=!flat
+  stage.hidden=mode!=='view3d'
+  report.hidden=$('#shellOffsets').hidden=true
+  for(const el of all('#tools,#rotateBtn,#layerBtn,#diffBtn,footer span:not(#viewHint)'))el.hidden=!flat
+  $('#viewHint').hidden=flat
+  $('#viewHint').textContent=mode==='view3d'?'左键旋转 · 右键平移 · 滚轮缩放 · 点击器件选中位号':'拖动平移 · 滚轮缩放 · 点击位号定位 PCB'
+  loadSheet(mode==='sch'?board.schematicUrl:null)
+  if(!flat){drawer('layerBtn',false);clearDiff()}
+  if(!stage.hidden)load3D(request)
+  if(flat)renderer.invalidate()
+}
+for(const tab of all('#viewTabs button'))tab.onclick=()=>switchView(tab.id.slice(0,-3))
+window.addEventListener('pagehide',e=>{if(!e.persisted)viewer3d?.dispose()})
 setupCatalog({api,safe,back:text=>{
   navigate(returnView)
   if(returnView==='workbench')drawer('aiBtn',true)
@@ -189,21 +313,25 @@ async function openBoard(args,{loaded,ref,title}={}){
   if(b.projectId)cache.set(b.projectId,b)
   else cache.set(b.id,b)
   board=b
+  if(!sameProject)savedShell=null
+  const nextView=view==='view3d'?'view3d':'pcb'
   showRevisions(list)
   if(ref&&loaded===b&&sameProject){
     if(active&&jobs.get(active)?.projectId!==b.projectId){active=null;renderTasks()}
     renderer.load(b,{preserve:true,ref})
+    switchView(nextView)
     return
   }
-  loadSheet(b.schematicUrl)
   active=null;renderTasks()
   navigate('workbench');drawer('layerBtn',false);drawer('aiBtn',false)
-  $('#blank').hidden=true;$('.minimap').hidden=false
+  $('#blank').hidden=true
+  $('#pcbCanvas').hidden=$('.minimap').hidden=false
   $('#boardTitle').textContent=title||b.name
   $('#metrics').textContent=metrics(b)
   $('#targets').innerHTML=[...b.nets,...b.components.map(c=>c.ref)].map(n=>'<option value="'+esc(n)+'"></option>').join('')
   $('#layers').innerHTML=b.layers.map(l=>'<label><input type="checkbox" checked data-visible="'+esc(l)+'"><button data-layer="'+esc(l)+'"><span class="dot" style="background:'+(colors[l]||colors.INNER_1)+'"></span>'+esc(l)+'</button></label>').join('')
   renderer.load(b)
+  switchView(nextView)
   if(b.estimatedBounds)toast('未检测到板框，尺寸按图元范围估算')
 }
 async function upload(file){
@@ -218,7 +346,7 @@ async function choose(dir=false){
 }
 $('#openDir').onclick=safe(()=>choose(true))
 $('#fixture').onclick=safe(()=>openBoard({fixture:'large-150'}))
-for(const el of all('input[type=file]'))el.onchange=safe(async()=>{
+for(const el of all('#import,#dirImport'))el.onchange=safe(async()=>{
   const file=el.id==='import'?el.files[0]:[...el.files].find(f=>/\.epcb2$/i.test(f.name))
   el.value=''
   if(!file)throw Error('未找到 PCB 文件')
@@ -256,6 +384,30 @@ function composer(launch){
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
   get('.mode').onchange=()=>get('.target').hidden=get('.mode').value!=='design'
+  if(launch){
+    const starters=[
+      ['STM32F103 最小系统','design','设计 STM32F103C8T6 最小系统，包含 3.3 V 去耦、复位、启动配置、8 MHz 晶振和 SWD 接口。请列出引脚分配和布局约束。'],
+      ['USB-C 5V→3.3V 稳压','design','设计 USB-C 5V 输入、3.3V / 300 mA 输出的稳压模块，包含 CC 下拉、输入保护与滤波，核算压降与温升。'],
+      ['电源热评估与审板','read','检查当前板的电源路径，列出各稳压器的压差、损耗和温升，核对载流线宽与散热铜面积。注明需要补充的负载和环境参数。'],
+      ['3D 装壳干涉校验','read','根据 3D 视图的装配预检报告，逐项复核板边、安装孔及顶底盖净空，按位号列出超高量与调整建议。缺少报告时请先列出所需尺寸。']
+    ]
+    const chips=document.createElement('div')
+    chips.className='starters'
+    chips.setAttribute('role','group')
+    chips.setAttribute('aria-label','工程起手模板')
+    for(const [label,mode,prompt] of starters){
+      const chip=document.createElement('button')
+      chip.textContent=label
+      chip.onclick=()=>{
+        get('.mode').value=mode
+        get('.mode').onchange()
+        get('textarea').value=prompt
+        get('textarea').focus()
+      }
+      chips.append(chip)
+    }
+    host.prepend(chips)
+  }
   get('.effort').value=localStorage.effort||'medium'
   get('.effort').onchange=()=>{
     localStorage.effort=get('.effort').value

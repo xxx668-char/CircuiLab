@@ -25,7 +25,7 @@ export function edaStatus(){
   const exe=[process.env.JLCEDA_CLI_PATH,...files].find(f=>f&&fs.statSync(f,{throwIfNoEntry:false})?.isFile())
   return {available:!!exe,exe,...policy}
 }
-async function cli(args,{dataDir,signal,timeoutMs=90000}={}){
+async function cli(args,{dataDir,signal,timeoutMs=90000,maxBuffer=32*1024*1024}={}){
   const {exe}=edaStatus()
   if(!exe)throw Error('未检测到嘉立创专业版 CLI')
   const env={...process.env}
@@ -37,7 +37,7 @@ async function cli(args,{dataDir,signal,timeoutMs=90000}={}){
   }
   let output
   try{
-    output=(await run(exe,args,{signal,env,windowsHide:true,timeout:timeoutMs,maxBuffer:32*1024*1024})).stdout
+    output=(await run(exe,args,{signal,env,windowsHide:true,timeout:timeoutMs,maxBuffer})).stdout
   }catch(e){
     signal?.throwIfAborted()
     if(!e.stdout)throw Error('嘉立创 CLI 调用失败 '+(e.killed?'超时':e.code))
@@ -80,14 +80,14 @@ export async function openHeadlessSession(projectFile,{dataDir,signal}={}){
     return {...session,sessionId:id,...policy}
   }catch(e){await closeSession(id);throw e}
 }
-export async function invokeSession(sessionId,code,args={},{timeoutMs=90000,signal}={}){
+export async function invokeSession(sessionId,code,args={},{timeoutMs=90000,signal,maxBuffer}={}){
   const id=String(sessionId),options=owned.get(id)
   if(!options)throw Error('禁止调用非本次创建的会话')
   const dir=path.resolve(options.dataDir||'tmp/jlc')
   fs.mkdirSync(dir,{recursive:true})
   const file=path.join(dir,randomUUID()+'.js')
   fs.writeFileSync(file,code,{flag:'wx'})
-  try{return await cli(['invoke','--session',id,'--timeout',String(timeoutMs),'--args',JSON.stringify(args),'--code-file',file],{...options,timeoutMs:timeoutMs+5000,signal})}
+  try{return await cli(['invoke','--session',id,'--timeout',String(timeoutMs),'--args',JSON.stringify(args),'--code-file',file],{...options,timeoutMs:timeoutMs+5000,signal,maxBuffer})}
   finally{safeCleanup(file)}
 }
 export async function closeSession(sessionId){
@@ -193,7 +193,7 @@ export function decodeJlcText(buf){
 }
 
 // Serialized for the headless renderer. Keep binary conversion independent of Node.
-export async function readManufactureData(eda){
+export async function readManufactureData(eda,{includeNativeGerber=true,includeStep3D=false}={}){
   const boards=await eda.dmt_Board.getAllBoardsInfo()
   const pcb=boards.find(b=>b.pcb)?.pcb
   if(!pcb)throw Error('未找到 PCB 文档')
@@ -210,17 +210,37 @@ export async function readManufactureData(eda){
     for(let i=0;i<bytes.length;i+=size)chunks.push(btoa(String.fromCharCode(...bytes.subarray(i,i+size))))
     return chunks.join('')
   }
-  const gerber=await eda.pcb_ManufactureData.getGerberFile('Gerber',false,'mm')
-  const pnp=await eda.pcb_ManufactureData.getPickAndPlaceFile('PickAndPlace','csv','mm')
-  const bom=await eda.pcb_ManufactureData.getBomFile('BOM','csv')
-  return {gerberBase64:await base64(gerber),gerberName:gerber?.name,pnpBase64:await base64(pnp),bomBase64:await base64(bom)}
+  const result={}
+  if(includeNativeGerber){
+    const gerber=await eda.pcb_ManufactureData.getGerberFile('Gerber',false,'mm')
+    const pnp=await eda.pcb_ManufactureData.getPickAndPlaceFile('PickAndPlace','csv','mm')
+    const bom=await eda.pcb_ManufactureData.getBomFile('BOM','csv')
+    Object.assign(result,{gerberBase64:await base64(gerber),gerberName:gerber?.name,pnpBase64:await base64(pnp),bomBase64:await base64(bom)})
+  }
+  if(includeStep3D){
+    try{
+      const stepFile=await eda.pcb_ManufactureData.get3DFile('Board_3D','step',
+        ['Component Model','Via','Silkscreen','Wire In Signal Layer'],'Outfit',true)
+      result.stepBase64=await base64(stepFile)
+    }catch{
+      // Optional model export must not discard an already generated Gerber.
+      if(!includeNativeGerber)throw Error('未生成 STEP 模型')
+    }
+  }
+  return result
 }
 
-export async function exportJlcManufactureFiles(projectDir,outDir,{withEdaLock=direct,signal,dataDir,pcbText}={}){
-  const dir=path.resolve(projectDir),out=path.resolve(outDir),parent=path.dirname(out)
+function manufactureDestination(outDir){
+  const out=path.resolve(outDir),parent=path.dirname(out)
   if(path.basename(parent)!=='exports'||!/^pack-[\w-]+$/.test(path.basename(out)))throw Error('制造包目录无效')
-  const destination=name=>workspaceFile(path.dirname(parent),out,name)
-  const gerberZip=destination('Gerber_JLCEDA.zip'),bomFile=destination('BOM_JLCEDA.csv'),cplFile=destination('CPL_JLCEDA.csv')
+  const workspace=path.dirname(parent)
+  workspaceFile(workspace,out)
+  return name=>workspaceFile(workspace,out,name)
+}
+
+export async function exportJlcManufactureFiles(projectDir,outDir,{withEdaLock=direct,signal,dataDir,pcbText,includeNativeGerber=true,includeStep3D=false}={}){
+  const dir=path.resolve(projectDir),out=path.resolve(outDir),parent=path.dirname(out)
+  manufactureDestination(out)
   const manifests=fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/\.eprj3$/i.test(e.name))
   if(manifests.length!==1||path.relative(dir,fs.realpathSync.native(dir)))throw Error('需提供单个嘉立创工程清单')
   const tempRoot=path.resolve(dataDir||parent)
@@ -251,20 +271,42 @@ export async function exportJlcManufactureFiles(projectDir,outDir,{withEdaLock=d
       let result
       try{
         if(expectedPcb&&(session.pcbs?.length!==1||session.pcbs[0].uuid!==expectedPcb))throw Error('导出工程与目标 PCB 不匹配')
-        result=await invokeSession(session.sessionId,'return await ('+readManufactureData.toString()+')(eda)',{},{signal,timeoutMs:150000})
+        result=await invokeSession(session.sessionId,'return await ('+readManufactureData.toString()+')(eda,__CLI__.args)',
+          {includeNativeGerber,includeStep3D},{signal,timeoutMs:150000,maxBuffer:includeStep3D?128*1024*1024:undefined})
       }finally{await closeSession(session.sessionId)}
-      const bytes=Buffer.from(result.gerberBase64,'base64')
-      const zip=await JSZip.loadAsync(bytes)
-      const gerberFiles=Object.keys(zip.files).filter(k=>!zip.files[k].dir)
-      if(!gerberFiles.length)throw Error('Gerber 压缩包为空')
-      const csv=encoded=>'\uFEFF'+decodeJlcText(Buffer.from(encoded,'base64'))
-      signal?.throwIfAborted()
-      atomicWrite(gerberZip,bytes)
-      atomicWrite(bomFile,csv(result.bomBase64))
-      atomicWrite(cplFile,csv(result.pnpBase64))
-      return {ok:true,gerberZip,gerberFiles,bomFile,cplFile}
+      return await writeManufactureData(result,out,{includeNativeGerber,includeStep3D,signal})
     }finally{safeCleanup(work)}
   },signal)
+}
+
+export async function writeManufactureData(result,outDir,{includeNativeGerber=true,includeStep3D=false,signal}={}){
+  const destination=manufactureDestination(outDir),files={ok:true,gerberFiles:[]}
+  if(includeNativeGerber){
+    const bytes=Buffer.from(result.gerberBase64,'base64')
+    const zip=await JSZip.loadAsync(bytes)
+    const gerberFiles=Object.keys(zip.files).filter(k=>!zip.files[k].dir)
+    if(!gerberFiles.length)throw Error('Gerber 压缩包为空')
+    const csv=encoded=>'\uFEFF'+decodeJlcText(Buffer.from(encoded,'base64'))
+    signal?.throwIfAborted()
+    const gerberZip=destination('Gerber_JLCEDA.zip'),bomFile=destination('BOM_JLCEDA.csv'),cplFile=destination('CPL_JLCEDA.csv')
+    atomicWrite(gerberZip,bytes)
+    atomicWrite(bomFile,csv(result.bomBase64))
+    atomicWrite(cplFile,csv(result.pnpBase64))
+    Object.assign(files,{gerberZip,gerberFiles,bomFile,cplFile})
+  }
+  if(includeStep3D){
+    signal?.throwIfAborted()
+    const step=Buffer.from(result.stepBase64||'','base64')
+    if(!step.length||!step.includes('ISO-10303-21;')){
+      if(!includeNativeGerber)throw Error('STEP 模型为空或格式无效')
+      files.stepNote='STEP 模型缺失或格式无效'
+    }else{
+      const file=destination('Board_3D.step')
+      atomicWrite(file,step)
+      files.step3DFile=file
+    }
+  }
+  return files
 }
 
 export async function convertAltium(bytes,{dataDir,converter,withEdaLock=direct}={}){

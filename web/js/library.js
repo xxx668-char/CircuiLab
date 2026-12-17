@@ -43,24 +43,19 @@ export function setupCatalog({api,safe,back}){
 // Display external SVG only in an image. Copy numeric hit rectangles, never SVG markup.
 export function setupSheet({probe,safe}){
   const host=$('#schematic'),page=$('#sheetPage')
-  let zoom=1,x=0,y=0,drag,moved=false,url
+  let zoom=1,x=0,y=0,drag,moved=false,request=0
   const paint=()=>page.style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')'
-  const hide=()=>{
-    host.hidden=true
-    $('#pcbTab').classList.add('active')
-    $('#schTab').classList.remove('active')
-  }
-  $('#pcbTab').onclick=hide
-  $('#schTab').onclick=safe(async()=>{
-    const current=url,doc=new DOMParser().parseFromString(await (await fetch(url)).text(),'image/svg+xml')
-    if(url!==current)return
+  const show=safe(async url=>{
+    const current=++request
+    page.replaceChildren()
+    host.hidden=!url
+    if(!url)return
+    const doc=new DOMParser().parseFromString(await (await fetch(url)).text(),'image/svg+xml')
+    if(request!==current)return
     const view=doc.documentElement.viewBox?.baseVal
     if(!view?.width||!view.height)throw Error('无效的原理图预览')
-    host.hidden=false
-    $('#pcbTab').classList.remove('active')
-    $('#schTab').classList.add('active')
     const img=document.createElement('img')
-    img.src=current;img.draggable=false
+    img.src=url;img.draggable=false
     page.replaceChildren(img)
     const scale=Math.min(host.clientWidth/view.width,host.clientHeight/view.height)*.95
     page.style.width=view.width*scale+'px';page.style.height=view.height*scale+'px'
@@ -73,7 +68,7 @@ export function setupSheet({probe,safe}){
         const n=Number(node.getAttribute(v))-(k==='left'?view.x:k==='top'?view.y:0)
         button.style[k]=n*scale+'px'
       }
-      button.onclick=()=>{if(!moved){hide();probe(ref)}}
+      button.onclick=()=>{if(!moved)probe(ref)}
       page.append(button)
     }
     zoom=1;x=y=0;paint()
@@ -95,7 +90,7 @@ export function setupSheet({probe,safe}){
     }
   }
   host.onpointerup=host.onpointercancel=()=>{drag=null}
-  return value=>{url=value;hide();$('#viewTabs').hidden=!url}
+  return show
 }
 
 export function planningView(items){

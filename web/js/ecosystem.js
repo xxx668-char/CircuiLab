@@ -61,9 +61,31 @@ export function setupEcosystem({api,esc,safe,toast,onUpdate}){
       '<code class="extension-description" title="'+esc(command)+'">'+esc(command)+'</code>'+
       '<div class="extension-meta">'+tag(tools.length+' 个工具')+
       '<span class="latency'+(tested?' measured':'')+'" title="上次测试耗时">'+icon('pulse')+(tested?ms+' ms':'未测')+'</span>'+
-      '<code class="tool-preview" title="'+esc(tools.join('、'))+'">'+esc(tools.slice(0,4).join(' · '))+'</code>'+
+      '<code class="tool-preview" title="'+esc(tools.join('、'))+'">'+esc(tools.slice(0,s.builtin?tools.length:4).join(' · '))+'</code>'+
       '<button data-action="test">测试连接</button>'+del+'</div></article>'
   }
+  function presetRow(p){
+    return '<div class="preset-row" data-mcp-preset="'+esc(p.id)+'"><div><strong>'+esc(p.name)+'</strong> · '+
+      esc(p.toolCount)+' 个工具 <code>'+esc(p.id)+'</code><p>'+esc(p.description)+'</p></div>'+
+      (p.installed?'<span class="dfm-badge pass">已安装</span>':'<button class="primary">一键启用</button>')+'</div>'
+  }
+  $('#mcpPresets').onclick=safe(async e=>{
+    const button=e.target.closest('button')
+    if(!button)return
+    const id=encodeURIComponent(button.closest('[data-mcp-preset]').dataset.mcpPreset)
+    button.disabled=true
+    button.textContent='正在启用…'
+    try{
+      await api('mcp/presets/'+id+'/install',{})
+      button.textContent='测试中…'
+      await api('mcp/servers/'+id+'/test',{})
+      toast('已启用并更新工具列表')
+    }finally{
+      button.disabled=false
+      button.textContent='一键启用'
+      await refresh()
+    }
+  })
   function render(panel,items,card,empty){
     panel.querySelector('h3 small').textContent=items.length
     panel.querySelector('.extension-list').innerHTML=items.map(card).join('')||'<p class="empty">'+empty+'</p>'
@@ -71,7 +93,7 @@ export function setupEcosystem({api,esc,safe,toast,onUpdate}){
   let revision=0
   loadPanels=async()=>{
     const current=++revision
-    const [docs,hosts]=await Promise.allSettled([api('skills'),api('mcp/servers')])
+    const [docs,hosts,presets]=await Promise.allSettled([api('skills'),api('mcp/servers'),api('mcp/presets')])
     if(current!==revision)return
     if(docs.status==='fulfilled'){
       skills=docs.value
@@ -81,6 +103,9 @@ export function setupEcosystem({api,esc,safe,toast,onUpdate}){
       servers=hosts.value
       render($('#mcpPanel'),servers,serverCard,'添加本地 stdio 服务后，测试连接以发现可用工具。')
     }else toast('MCP 服务读取失败 · '+hosts.reason.message)
+    if(presets.status==='fulfilled'){
+      $('#mcpPresets').innerHTML='<b>预置硬件 MCP 套件</b>'+presets.value.map(presetRow).join('')
+    }else toast('MCP 套件读取失败 · '+presets.reason.message)
     await onUpdate()
   }
 

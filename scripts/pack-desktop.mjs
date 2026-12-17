@@ -18,6 +18,10 @@ for(const [p,meta] of Object.entries(lock.packages)){
   fs.cpSync(p,path.join(app,p),{recursive:true,filter:f=>!['test','tests','examples','.github'].includes(path.basename(f))})
 }
 const executable=path.join(dest,'CircuiLab.exe')
+for(const asset of ['core/mcp-builtin/ee-calc-server.mjs','web/js/viewer-3d.js',
+  'node_modules/three/build/three.module.js','node_modules/three/build/three.core.js']){
+  if(!fs.statSync(path.join(app,asset),{throwIfNoEntry:false})?.size)throw Error('桌面资源缺失 '+asset)
+}
 if(!fs.statSync(executable).size||JSON.parse(fs.readFileSync(path.join(app,'package.json'))).version!==pkg.version)
   throw Error('桌面程序或资源版本校验失败')
 fs.writeFileSync('dist/active.txt',dir+'\n')

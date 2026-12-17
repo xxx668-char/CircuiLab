@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import {atomicWrite,redact,workspaceFile} from '../runtime/project-store.js'
-import {withMcpClient} from './mcp-client.js'
+import {builtinScript,withMcpClient} from './mcp-client.js'
+
+const presets=[{id:'circuilab-ee-calc',name:'CircuiLab 硬件计算器 MCP',
+  description:'内置 6 个工程工具：IPC-2221 载流线宽、差分阻抗、E24 分压、RC 滤波、LDO 温升与基础库速查',
+  command:'__builtin_node__',args:['core/mcp-builtin/ee-calc-server.mjs'],env:{},enabled:true,allowWrite:false,builtin:true,toolCount:6}]
 
 const identifier=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v)
 const valid=v=>typeof v==='string'&&v.length<=8192&&!v.includes('\0')
@@ -16,7 +20,13 @@ function validate(input,previous){
     timeoutMs<1||timeoutMs>120000||!['ndjson','content-length'].includes(framing))
     throw Error('MCP 服务配置无效')
   const values=Object.fromEntries(Object.entries(env).map(([k,v])=>[k,v===hidden?previous?.env[k]??'':v]))
-  return {id,name,command,args:[...args],env:values,enabled,allowWrite,timeoutMs,framing}
+  const row={id,name,command,args:[...args],env:values,enabled,allowWrite,timeoutMs,framing}
+  if(command==='__builtin_node__'){
+    builtinScript(args,env)
+    const preset=presets.find(p=>p.id===id&&p.args[0]===args[0])
+    if(preset)Object.assign(row,{builtin:true,description:preset.description,toolCount:preset.toolCount})
+  }
+  return row
 }
 const sanitize=(value,config)=>redact(value,Object.values(config.env))
 function publicView(row){
@@ -75,5 +85,17 @@ export function createMcpRegistry({dataDir}){
     if(result?.isError)throw Error('MCP 工具执行失败')
     return sanitize(result,row)
   }
-  return {list:()=>read().map(publicView),upsert,remove,test,listAvailableTools,callTool}
+  function listPresets(){
+    const rows=read()
+    return structuredClone(presets).map(p=>({...p,installed:rows.some(r=>r.id===p.id&&r.builtin)}))
+  }
+  async function installPreset(id,options){
+    const preset=presets.find(p=>p.id===id)
+    if(!preset)throw Error('未找到 MCP 预设')
+    if(read().some(r=>r.id===id&&!r.builtin))throw Error('已有同名自定义 MCP 服务')
+    // Discovery persists the complete entry atomically, only after successful startup.
+    await test(preset,options)
+    return publicView(find(id))
+  }
+  return {list:()=>read().map(publicView),upsert,remove,test,listAvailableTools,callTool,listPresets,installPreset}
 }

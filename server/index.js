@@ -17,10 +17,47 @@ import {prepareEngineering,inspect,runEngineeringTask} from './engineering.js'
 import {applyComponentMove,sha256} from '../core/eda/modular-edit.js'
 import {diffBoards,listProjectRevisions,resolveRevisionFile} from '../core/eda/revision-diff.js'
 import {runDfmCheck,exportManufacturingPack,listExportPacks} from '../core/eda/manufacture.js'
+import {buildBoard3DScene,checkEnclosureFit,parseStl,parseStepShell} from '../core/eda/enclosure-3d.js'
 import {createSkillRegistry} from '../core/ecosystem/skills.js'
 import {createMcpRegistry} from '../core/ecosystem/mcp-registry.js'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const web=path.join(root,'web')
+const three=path.resolve(root,'node_modules/three/build')
+const csp="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
+
+function enclosureFit(workspace,board,body){
+  const {base64,reuseSaved=false,offsetX,offsetY,offsetZ,wallMm,minClearanceMm}=body
+  const limit=20*1024*1024,file=workspaceFile(workspace,'agent','enclosure-fit.json')
+  if(typeof reuseSaved!=='boolean')throw Error('外壳复用参数无效')
+  const saved=reuseSaved&&fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).shell:null
+  const requested=body.name??saved?.name
+  if(typeof requested!=='string'||!/\.(stl|step|stp)$/i.test(requested)||requested!==safeName(requested,160))
+    throw Error('外壳文件名或格式无效')
+  const ext=path.extname(requested)
+  const name=safeName(redact(requested.slice(0,-ext.length)),160-ext.length)+ext
+  const upload=workspaceFile(workspace,'uploads',name)
+  let bytes
+  if(reuseSaved){
+    const stat=fs.statSync(upload)
+    if(!stat.isFile()||stat.size>limit)throw Error('外壳文件无效或超过 20 MiB')
+    bytes=fs.readFileSync(upload)
+    if(saved?.name&&path.relative(saved.name,name)===''&&saved.sha256!==sha256(bytes))throw Error('外壳 SHA-256 校验失败')
+  }else{
+    if(typeof base64!=='string'||!base64.length||base64.length>4*Math.ceil(limit/3)||base64.length%4)
+      throw Error('外壳编码无效或超过 20 MiB')
+    bytes=Buffer.from(base64,'base64')
+    if(bytes.length>limit||bytes.toString('base64')!==base64)throw Error('外壳编码无效或超过 20 MiB')
+  }
+  const parsed=/\.stl$/i.test(name)?parseStl(bytes):parseStepShell(bytes.toString('utf8'))
+  const fit=checkEnclosureFit(board,parsed,{offsetX,offsetY,offsetZ,wallMm,minClearanceMm})
+  const {format,triangleCount=0,pointCount=0,bounds,previewPositions=[],bosses=[]}=parsed
+  const shell={name,format,triangleCount,pointCount,bounds,bosses,sha256:sha256(bytes)}
+  const report=redact({shell,fit})
+  if(!reuseSaved)atomicWrite(upload,bytes)
+  atomicWrite(file,JSON.stringify(report,null,2))
+  return {shell:{...report.shell,previewPositions},fit:report.fit}
+}
+
 export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
@@ -69,6 +106,14 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     const src=latest(prior)
     if(!src?.text||!src.file)throw Error('工程没有可编辑的 KiCad 或嘉立创板图，压力测试板仅用于检查')
     return src
+  }
+  function boardFor3D(prior){
+    const current=latest(prior)
+    if(!current)throw Error('工程尚无板图')
+    // An opened EPRO2 archive can supply pad geometry from separate footprint
+    // files. Reuse it only if the verified revision still has identical PCB text.
+    const original=boards.get(prior.id)
+    return original?.text&&original.text===current.text?original.board:current.board
   }
   function readBom(workspace){
     const file=workspaceFile(workspace,'agent','bom.json')
@@ -149,23 +194,37 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       const host='127.0.0.1:'+server.address().port
       if(req.headers.host!==host||req.headers.origin&&req.headers.origin!=='http://'+host)return send({error:'请求来源无效'},403)
       const {pathname:url,searchParams}=new URL(req.url,'http://'+host)
+      // Check the original target too, before URL dot-segment normalization can
+      // turn a vendor traversal into a request for a different route.
+      if(req.url.startsWith('/vendor/three/')||url.startsWith('/vendor/three/')){
+        const name=url.slice('/vendor/three/'.length)
+        if(req.method!=='GET'||req.url.split('?')[0]!==url||!['three.module.js','three.core.js'].includes(name))
+          return send({error:'资源不存在'},404)
+        const file=workspaceFile(three,path.resolve(three,name))
+        if(path.extname(file)!=='.js'||!fs.statSync(file,{throwIfNoEntry:false})?.isFile())return send({error:'资源不存在'},404)
+        res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Content-Security-Policy':csp,'X-Content-Type-Options':'nosniff'})
+        return fs.createReadStream(file).pipe(res)
+      }
       if(!url.startsWith('/api/')){
         const file=path.resolve(web,url==='/'?'index.html':url.slice(1))
         const mime={'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml'}[path.extname(file)]
         if(!mime||!file.startsWith(web+path.sep)||!fs.existsSync(file))return send({error:'资源不存在'},404)
-        res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"})
+        res.writeHead(200,{'Content-Type':mime+'; charset=utf-8','Content-Security-Policy':csp})
         return fs.createReadStream(file).pipe(res)
       }
       if(req.method==='POST'){
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
-        for await(const part of req){if((size+=part.length)>(url==='/api/tasks'?215:90)*1024*1024)throw Error('请求过大');chunks.push(part)}
+        const limitMiB=url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
+        for await(const part of req){if((size+=part.length)>limitMiB*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
       }
       const skill=url.match(/^\/api\/skills\/([^/]+)$/)
       if(req.method==='GET'&&skill)return send(skills.get(decodeURIComponent(skill[1])))
       if(req.method==='DELETE'&&skill)return send(skills.remove(decodeURIComponent(skill[1])))
+      const preset=url.match(/^\/api\/mcp\/presets\/([\w-]+)\/install$/)
+      if(req.method==='POST'&&preset)return send(await mcpRegistry.installPreset(preset[1]))
       const mcp=url.match(/^\/api\/mcp\/servers\/([\w-]+)(\/test)?$/)
       if(mcp){
         if(req.method==='DELETE'&&!mcp[2])return send(mcpRegistry.remove(mcp[1]))
@@ -175,7 +234,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           return send(await mcpRegistry.test(mcp[1],{signal:controller.signal}))
         }
       }
-      const delivery=url.match(/^\/api\/projects\/([\w-]+)\/(revisions|diff|rollback|dfm|export|exports)$/)
+      const delivery=url.match(/^\/api\/projects\/([\w-]+)\/(revisions|diff|rollback|dfm|export|exports|enclosure-fit)$/)
       if(delivery){
         const prior=project(delivery[1]),{workspace}=prior
         switch(req.method+' '+delivery[2]){
@@ -192,16 +251,17 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           }
           case 'POST rollback':return send(await revise(prior,body,true))
           case 'POST dfm':return send(runDfmCheck(editable(prior).board,{bom:readBom(workspace)}))
+          case 'POST enclosure-fit':return send(enclosureFit(workspace,boardFor3D(prior),body))
           case 'GET exports':return send(listExportPacks(workspace))
           case 'POST export':{
-            const {includeNativeGerber=true}=body
-            if(typeof includeNativeGerber!=='boolean')throw Error('原生导出参数无效')
+            const {includeNativeGerber=true,includeStep3D=false}=body
+            if(typeof includeNativeGerber!=='boolean'||typeof includeStep3D!=='boolean')throw Error('原生导出参数无效')
             const controller=new AbortController(),{signal}=controller
             res.once('close',()=>controller.abort())
             return send(await tasks.withEdaLock(()=>{
               const {board,text,name,file}=editable(prior)
               const projectDir=path.basename(path.dirname(file))==='pcb'?path.dirname(path.dirname(file)):undefined
-              return exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,signal,dataDir})
+              return exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir})
             },signal))
           }
         }
@@ -217,11 +277,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.4.0'})
+        case 'GET /api/health':return send({ok:true,version:'0.5.0'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
         case 'GET /api/mcp/servers':return send(mcpRegistry.list())
+        case 'GET /api/mcp/presets':return send(mcpRegistry.listPresets())
         case 'POST /api/mcp/servers':return send(mcpRegistry.upsert(body))
         case 'GET /api/workspace/config':return send(temporaryOrigin?{...config.get(),temporaryOrigin}:config.get())
         case 'POST /api/workspace/config':return send(config.update(body.projectsRoot))
@@ -245,6 +306,15 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
         case 'GET /api/boards/recent':return send(store.recent())
         case 'POST /api/boards/open':return send(await open(body))
+        case 'POST /api/boards/scene3d':{
+          const {boardId,projectId}=body
+          if((boardId||projectId)==='large-150'&&(!projectId||projectId==='large-150'))
+            return send(buildBoard3DScene(boards.get('large-150')?.board??await open({fixture:'large-150'})))
+          const known=boards.get(boardId)?.board
+          const prior=project(projectId||known?.projectId||boardId)
+          if(boardId&&boardId!==prior.id&&known?.projectId!==prior.id)throw Error('板图与工程不匹配')
+          return send(buildBoard3DScene(boardFor3D(prior)))
+        }
         case 'POST /api/boards/edit-component':{
           if([body.projectId,body.boardId].includes('large-150'))throw Error('压力测试板仅用于检查，不能编辑器件')
           const known=boards.get(body.boardId)?.board

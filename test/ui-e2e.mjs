@@ -75,9 +75,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.4.0')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.4.0')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.4.0'})
+  assert.equal(await $('.brand small').innerText(),'v0.5.0')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.5.0')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.5.0'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 4 \/ 4 项/)
@@ -486,8 +486,12 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#sheetPage img').evaluate(img=>img.decode())
   await click('#pcbTab')
   assert.ok(await $('#schematic').isHidden())
+  await click('#view3dTab')
+  await $('#viewer3dHost canvas').waitFor()
+  assert.ok(await canvas.isHidden()&&await $('.minimap').isHidden())
   await click('#schTab')
   await click('#sheetPage [data-ref=D1]')
+  assert.ok(await $('#stage3d').isHidden()&&await canvas.isVisible())
   assert.equal(await canvas.getAttribute('data-spotlight'),'D1')
   assert.ok(await $('#schematic').isHidden())
   await $('#copilotComposer .service').selectOption({value:''})
@@ -643,9 +647,11 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.ok(await $('[data-tool=V].active').isVisible())
   assert.ok(await $('#includeNativeGerber').isChecked())
   await $('#includeNativeGerber').uncheck()
+  assert.ok(!await $('#includeStep3D').isChecked())
   const exporting=response('/export')
   await click('#exportPack')
-  const pack=await (await exporting).json()
+  const exported=await exporting,pack=await exported.json()
+  assert.equal(exported.request().postDataJSON().includeStep3D,false)
   assert.equal(pack.nativeGerber,false)
   await $('#packDetail').filter({hasText:pack.packId}).waitFor()
   for(const name of ['BOM_JLCPCB.csv','CPL_JLCPCB.csv','Assembly_Top.svg','DFM_Report.json','DFM_Report.md','manifest.json']){
@@ -710,4 +716,249 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.deepEqual(pageErrors,[])
   assert.equal(pageErrors.length,0)
   console.log(JSON.stringify({overflowPx:0,widths:[1600,1440,1024],canvas:stats.slice(0,2),parallel:2,pageErrors}))
+})
+
+// Editable local board with real pad coordinates and distinct package heights.
+function controllerBoard(){
+  const pad=(x,y,w,h,i,drill=0)=>`(pad "${i}" ${drill?'thru_hole circle':'smd rect'} (at ${x} ${y})(size ${w} ${h})
+    ${drill?'(drill '+drill+')':''}(layers "${drill?'*':'F'}.Cu")(net 1))`
+  const footprint=(ref,name,x,y,pads)=>`(footprint "${name}" (at ${x} ${y})(layer "F.Cu")(property "Reference" "${ref}") ${pads.join(' ')})`
+  const pair=(x,w,h)=>[pad(-x,0,w,h,1),pad(x,0,w,h,2)]
+  const pins=[],parts=[],paths=[]
+  function route(x,y,u,v,width=.28){
+    paths.push(`(segment (start ${x} ${y})(end ${u} ${v})(width ${width})(layer "F.Cu")(net 1))`)
+  }
+  for(let i=0;i<12;i++){
+    const a=(i-5.5)*.78
+    for(const side of [-1,1]){
+      pins.push(pad(a,side*5.8,.42,1.6,pins.length+1),pad(side*5.8,a,1.6,.42,pins.length+2))
+      const x=28+a,y=18+side*5.8,dx=1.76*(i-5.5)
+      route(x,y,x,y+side)
+      route(x,y+side,x+dx,y+side*(1+Math.abs(dx)*.55))
+      route(x+dx,y+side*(1+Math.abs(dx)*.55),x+dx,18+side*14)
+    }
+  }
+  parts.push(footprint('U1','LQFP-48',28,18,pins))
+  for(const [i,y] of [4,32].entries()){
+    parts.push(footprint('J'+(i+1),'HEADER-1x12',28,y,Array.from({length:12},(_,i)=>pad((i-5.5)*2.54,0,1.7,1.7,i+1,.9))))
+  }
+  parts.push(footprint('J3','USB-C',7,31,pair(3,1.8,7)),footprint('U2','SOT223',8,11,pair(2,2,6)),
+    footprint('Y1','CRYSTAL',40,18,pair(2,1.4,3)),footprint('C9','ECAP',49,8,pair(2,2.5,6.5)),
+    footprint('D1','LED',48,28,pair(1,1,1.5)),footprint('L1','IND',49,19,pair(2.2,2,6)))
+  for(let i=0;i<6;i++){
+    const y=12.5+i*2.2
+    parts.push(footprint('R'+(i+1),'R_0603',16,y,pair(.9,1,1.2)))
+    route(16.9,y,19,y)
+    route(19,y,22.2,18+(i-2.5)*.78)
+    route(33.8,18+(i-2.5)*.78,37,y)
+    route(37,y,45,y)
+    parts.push(footprint('C'+(i+1),'C_0805',40,i<3?9+i*2.2:16+i*2.2,pair(1.2,1.1,1.35)))
+  }
+  for(const x of [3,53])for(const y of [3,33])parts.push(`(via (at ${x} ${y})(size 3.7)(drill 2.5)(net 1))`)
+  route(7,31,7,11,.6)
+  route(7,11,15,11,.6)
+  return Buffer.from(`(kicad_pcb (net 1 "GND") (gr_rect (start 0 0)(end 56 36)(layer "Edge.Cuts"))
+    ${parts.join('\n')} ${paths.join('\n')})`)
+}
+
+function tightStl(){
+  const vertices=[[-32,-22],[32,-22],[32,22],[-32,22]]
+  const pts=[0,10].flatMap(z=>vertices.map(([x,y])=>[x,y,z].join(' ')))
+  const faces=[[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]
+  return Buffer.from('solid tight\n'+faces.flatMap(([a,b,c,d])=>[[a,b,c],[a,c,d]]).map(tri=>
+    'facet normal 0 0 0\nouter loop\n'+tri.map(i=>'vertex '+pts[i]).join('\n')+'\nendloop\nendfacet\n').join('')+'endsolid tight\n')
+}
+
+test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回退',{timeout:90000},async t=>{
+  const dir=path.resolve('tmp/ui-screenshots')
+  fs.mkdirSync(dir,{recursive:true})
+  const temp=fs.mkdtempSync(path.resolve('tmp/ui-v05-'))
+  process.env.TMP=process.env.TEMP=process.env.TMPDIR=temp
+  const {server,url}=await startServer({dataDir:temp,projectsRoot:path.join(temp,'projects'),headless:true})
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const browser=await chromium.launch({channel:'chrome',headless:true,env:{...process.env,LOCALAPPDATA:temp,APPDATA:temp},
+    args:['--disable-crash-reporter','--no-first-run']})
+  t.after(()=>browser.close())
+  const pageErrors=[]
+  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1})
+  page.on('pageerror',e=>{pageErrors.push(e.message);console.error(e)})
+  page.setDefaultTimeout(10000)
+  const $=s=>page.locator(s),click=s=>$(s).click()
+  const response=path=>page.waitForResponse(r=>r.url().endsWith(path)&&r.request().method()==='POST')
+  const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  async function sizes(){
+    for(const width of [1600,1024,1440]){
+      await page.setViewportSize({width,height:900})
+      await frame()
+      const overflowPx=await page.evaluate(()=>Math.max(...[...document.querySelectorAll(
+        'html,body,main,section:not([hidden]),.hud,#viewTabs,.bar-3d,#stage3d,.scene-area,#viewer3dHost,#shellOffsets,#enclosureReport,#copilotDrawer,.starters,#mcpPanel,.preset-row,.extension-meta'
+      )].map(el=>el.scrollWidth-el.clientWidth)))
+      assert.equal(overflowPx,0,'宽度 '+width)
+    }
+  }
+  await page.goto(url)
+  await $('#runtime .row').first().waitFor()
+  assert.equal(await $('.starters button').count(),4)
+  await $('.starters button').filter({hasText:'STM32F103'}).click()
+  assert.match(await $('#launchInput').inputValue(),/STM32F103C8T6.*SWD/)
+  assert.equal(await $('#launchComposer .mode').inputValue(),'design')
+  assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
+  await sizes()
+  await click('#themeToggle');await sizes();await click('#themeToggle')
+  await click('#rail [data-nav=settings]')
+  await click('[aria-controls=edaSettings]')
+  const preset='[data-mcp-preset="circuilab-ee-calc"]',calc='[data-server="circuilab-ee-calc"]'
+  const install=response('/mcp/presets/circuilab-ee-calc/install'),discovery=response('/mcp/servers/circuilab-ee-calc/test')
+  await $(preset).getByRole('button',{name:'一键启用'}).click()
+  assert.ok((await install).ok())
+  const live=await (await discovery).json()
+  assert.equal(live.tools.length,6)
+  await $(preset).filter({hasText:'已安装'}).waitFor()
+  await $(calc+' .latency.measured').filter({hasText:/\d+ ms/}).waitFor()
+  const tools=await $(calc+' .tool-preview').innerText()
+  assert.match(tools,/ipc2221_trace_width/)
+  assert.match(tools,/ldo_thermal_check/)
+  for(const tool of live.tools)assert.ok(tools.includes(tool.name))
+  await sizes()
+  await click('#rail [data-nav=launchpad]')
+  const file={name:'Controller.kicad_pcb',mimeType:'application/octet-stream',buffer:controllerBoard()}
+  const opening=response('/boards/open')
+  await $('#import').setInputFiles(file)
+  const board=await (await opening).json()
+  await $('#boardTitle').filter({hasText:file.name}).waitFor()
+  assert.ok(await $('#schTab').isHidden())
+  await click('#deliveryBtn')
+  await $('#includeNativeGerber').uncheck()
+  await $('#includeStep3D').check()
+  const exporting=response('/export')
+  await click('#exportPack')
+  const exported=await exporting
+  assert.deepEqual(exported.request().postDataJSON(),{includeStep3D:true,includeNativeGerber:false})
+  const offline=await exported.json()
+  assert.equal(offline.step3D,false)
+  await $('#packDetail').filter({hasText:'当前板图不是嘉立创 PCB'}).waitFor()
+  await click('#closeDelivery')
+  // Check the successful native manifest UI without starting a live EDA session.
+  await page.route('**/api/projects/*/exports',route=>route.fulfill({json:[{...offline,step3D:true,
+    files:[...offline.files,{name:'Board_3D.step',sha256:'a'.repeat(64)}]}]}),{times:1})
+  await click('#deliveryBtn')
+  await $('#packDetail .pack-files').filter({hasText:'Board_3D.step'}).waitFor()
+  await click('#closeDelivery')
+  const loading=response('/boards/scene3d')
+  await click('#view3dTab')
+  assert.deepEqual((await loading).request().postDataJSON(),{projectId:board.projectId,boardId:board.id})
+  const canvas=$('#viewer3dHost canvas')
+  await canvas.waitFor();await frame()
+  const renderer=await canvas.getAttribute('data-renderer')
+  assert.ok(await $('#stage3d').isVisible()&&await $('#pcbCanvas').isHidden()&&await $('.minimap').isHidden())
+  await $('#solderMaskSelect').selectOption('black')
+  await click('[data-camera=top]');await frame()
+  await canvas.click()
+  assert.equal(await $('#spotlightInput').inputValue(),'U1')
+  await $('#spotlightInput').fill('')
+  await click('[data-camera=bottom]');await click('[data-camera=side]')
+  await $('#clipZEnabled').check()
+  await $('#clipZRange').press('Home')
+  assert.equal(await $('#clipZValue').innerText(),'-3.0 mm')
+  await $('#clipZRange').press('End')
+  assert.equal(await $('#clipZValue').innerText(),'12.0 mm')
+  await $('#clipZEnabled').uncheck()
+  await canvas.hover()
+  await page.mouse.down()
+  await page.mouse.move(680,460,{steps:4})
+  await page.mouse.up()
+  assert.equal(await $('.camera-presets .active').count(),0)
+  await page.mouse.down({button:'right'})
+  await page.mouse.move(740,490,{steps:4})
+  await page.mouse.up({button:'right'})
+  await page.mouse.wheel(0,-160)
+  await frame()
+  await click('[data-camera=iso]')
+  await sizes()
+  assert.equal(await $('html').getAttribute('data-theme'),'dark')
+  await page.screenshot({path:path.join(dir,'v05-3d-dark-1440.png')})
+  const fit=response('/enclosure-fit')
+  await $('#enclosureImport').setInputFiles({name:'tight.stl',mimeType:'model/stl',buffer:tightStl()})
+  const data=await (await fit).json()
+  assert.equal(data.fit.passed,false)
+  assert.ok(data.fit.collisions.some(c=>c.ref==='J1'&&c.excessMm>0))
+  const report=$('#enclosureReport')
+  await report.filter({hasText:'存在干涉'}).waitFor()
+  assert.match(await report.innerText(),/J1[\s\S]*\+[\d.]+ mm/)
+  await sizes()
+  await click('#themeToggle')
+  await sizes()
+  assert.equal(await $('html').getAttribute('data-theme'),'light')
+  await page.screenshot({path:path.join(dir,'v05-enclosure-light-1440.png')})
+  await report.getByRole('button',{name:'将装壳冲突发给 AI 副驾'}).click()
+  assert.ok(await $('#copilotDrawer').isVisible()&&await $('#copilotInput').evaluate(el=>el===document.activeElement))
+  assert.equal(await $('#copilotInput').inputValue(),data.fit.aiPromptDraft)
+  await sizes()
+  await click('#aiBtn')
+  await $('#offsetZ').fill('1.5')
+  const recheck=response('/enclosure-fit')
+  await click('#recheckShell')
+  const checked=await recheck
+  assert.deepEqual(checked.request().postDataJSON(),{name:'tight.stl',reuseSaved:true,offsetX:0,offsetY:0,offsetZ:1.5})
+  assert.equal((await checked.json()).fit.cavity.boardTopZ,4.6)
+  const step=Buffer.from("ISO-10303-21;\n#1=CARTESIAN_POINT('',(10.,20.,30.));#2=CARTESIAN_POINT('',(74.,64.,50.));\nEND-ISO-10303-21;")
+  await $('#enclosureImport').setInputFiles({name:'clear.step',mimeType:'model/step',buffer:step})
+  await report.filter({hasText:'PASS'}).waitFor()
+  assert.equal(await $('#offsetZ').inputValue(),'0')
+  await click('#pcbTab')
+  assert.ok(await $('#stage3d').isHidden()&&await $('#pcbCanvas').isVisible())
+  await $('#spotlightInput').fill('R1')
+  const edit=response('/edit-component')
+  await click('#rotateBtn')
+  const changed=await (await edit).json()
+  assert.equal(changed.revisionId,'rev-001')
+  await $('#revSelect option[value="rev-001"]').waitFor({state:'attached'})
+  await click('#view3dTab')
+  await report.filter({hasText:'PASS'}).waitFor()
+  await $('#revSelect').selectOption('rev-000')
+  const refresh=response('/boards/scene3d')
+  await click('#rollbackBtn')
+  const restored=await (await refresh).json()
+  assert.equal(restored.components.find(c=>c.ref==='R1').angle,0)
+  await report.filter({hasText:'PASS'}).waitFor()
+  assert.ok(await $('#stage3d').isVisible())
+  await click('#rail [data-nav=launchpad]')
+  const fixture=response('/boards/scene3d')
+  await click('#fixture')
+  assert.equal((await (await fixture).json()).components.length,150)
+  await canvas.waitFor();await frame()
+  assert.ok(await report.isHidden()&&await $('#importShell').isDisabled())
+
+  // Simulate a host where Chromium cannot create WebGL contexts.
+  await page.addInitScript(()=>{
+    const get=HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext=function(type,...args){
+      return type.includes('webgl')?null:get.call(this,type,...args)
+    }
+  })
+  await page.reload()
+  await $('#recent .recent').filter({hasText:file.name}).click()
+  await click('#view3dTab')
+  await $('#viewer3dHost canvas[data-renderer=canvas2d]').waitFor()
+  await frame()
+  const pixels=()=>canvas.evaluate(c=>{
+    const rgba=c.getContext('2d').getImageData(0,0,c.width,c.height).data
+    let opaque=0,red=0
+    for(let i=0;i<rgba.length;i+=4){
+      if(rgba[i+3]===255)opaque++
+      if(rgba[i]>120&&rgba[i]>rgba[i+1]*2)red++
+    }
+    return {opaque,red}
+  })
+  const before=await pixels()
+  assert.ok(before.opaque>20000)
+  await $('#enclosureImport').setInputFiles({name:'tight.stl',mimeType:'model/stl',buffer:tightStl()})
+  await report.filter({hasText:'J1'}).waitFor()
+  await frame()
+  const after=await pixels()
+  await page.screenshot({path:path.join(dir,'v05-canvas-fallback-1440.png')})
+  assert.ok(after.red>before.red+200,JSON.stringify({before,after}))
+  assert.equal(pageErrors.length,0)
+  console.log(JSON.stringify({renderer,fallback:'canvas2d',tools:live.tools.length,latencyMs:live.latencyMs,
+    collisions:data.fit.summary.collisionCount,overflowPx:0,widths:[1600,1440,1024],pageErrors}))
 })

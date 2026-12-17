@@ -18,7 +18,7 @@ const passives={
 }
 const devices=new Map([
   ['AMS1117-3.3','C6186'],['STM32F103C8T6','C8734'],['TYPE-C-16P','C165948'],
-  ['CH340C','C84681'],['1N5819','C8598'],['SS34','C8678'],['LED0603','C2286 / C965799']
+  ['CH340C','C84681'],['1N5819','C110032'],['SS34','C8678'],['LED0603','C2286 / C965799']
 ])
 export const basicParts=new Set([...Object.values(passives).flat(),'C269716','C6186','C2286'])
 function suggest(ref,part,value,footprint){
@@ -187,26 +187,27 @@ function markdown({score,passed,checks,bomAnalysis:b}){
     ...b.items.filter(i=>i.suggestion).map(i=>'- '+clean(i.designators.join(', '))+' · '+i.suggestion),
     '','按本地规则和静态料号表估算。请在制造前复核原生 DRC、板框、贴片方向与最新物料规格。',''].join('\n')
 }
-async function nativeFiles({workspace,projectDir,name,text,includeNativeGerber,exportDir,withEdaLock,signal,dataDir}){
-  const skip=nativeNote=>({nativeGerber:false,gerberFiles:[],nativeNote})
-  if(!includeNativeGerber)return skip('已跳过原生 Gerber 导出')
+async function nativeFiles({workspace,projectDir,name,text,includeNativeGerber,includeStep3D,exportDir,withEdaLock,signal,dataDir}){
+  const skip=nativeNote=>({nativeGerber:false,step3D:false,gerberFiles:[],nativeNote})
+  if(!includeNativeGerber&&!includeStep3D)return skip('已跳过原生 Gerber 导出')
   if(!/\.epcb2$/i.test(name))return skip('当前板图不是嘉立创 PCB')
   try{
     if(!edaStatus().available)return skip('未检测到嘉立创专业版 CLI')
     const dir=[projectDir,workspaceFile(workspace,'board')].filter(Boolean).find(d=>
       fs.statSync(d,{throwIfNoEntry:false})?.isDirectory()&&fs.readdirSync(d).some(f=>/\.eprj3$/i.test(f)))
     if(!dir)return skip('未找到嘉立创 .eprj3 工程')
-    const {gerberFiles}=await exportJlcManufactureFiles(dir,exportDir,{withEdaLock,signal,dataDir,pcbText:text})
-    return {nativeGerber:true,gerberFiles,nativeNote:'嘉立创本地原生导出'}
+    const {gerberFiles,gerberZip,step3DFile,stepNote}=await exportJlcManufactureFiles(dir,exportDir,
+      {withEdaLock,signal,dataDir,pcbText:text,includeNativeGerber,includeStep3D})
+    return {nativeGerber:Boolean(gerberZip),step3D:Boolean(step3DFile),gerberFiles,nativeNote:stepNote||'嘉立创本地原生导出'}
   }catch(e){
     signal?.throwIfAborted()
-    for(const f of ['Gerber_JLCEDA.zip','CPL_JLCEDA.csv','BOM_JLCEDA.csv'])safeCleanup(workspaceFile(workspace,exportDir,f))
+    for(const f of ['Gerber_JLCEDA.zip','CPL_JLCEDA.csv','BOM_JLCEDA.csv','Board_3D.step'])safeCleanup(workspaceFile(workspace,exportDir,f))
     return skip('原生导出失败，'+redact(errorMessage(e)))
   }
 }
 
 export async function exportManufacturingPack({workspace,board,text,name=board.name,projectDir,bom=[],
-  includeNativeGerber=true,withEdaLock=fn=>fn(),signal,dataDir}){
+  includeNativeGerber=true,includeStep3D=false,withEdaLock=fn=>fn(),signal,dataDir}){
   signal?.throwIfAborted()
   const createdAt=new Date().toISOString(),packId='pack-'+Date.now()+'-'+randomUUID().slice(0,8)
   const root=workspaceFile(workspace,'exports')
@@ -228,7 +229,7 @@ export async function exportManufacturingPack({workspace,board,text,name=board.n
     atomicWrite(file('Assembly_Top.svg'),renderAssemblySvg(board))
     atomicWrite(file('DFM_Report.json'),JSON.stringify(dfm,null,2))
     atomicWrite(file('DFM_Report.md'),markdown(dfm))
-    const native=await nativeFiles({workspace,projectDir,name,text,includeNativeGerber,exportDir,withEdaLock,signal,dataDir})
+    const native=await nativeFiles({workspace,projectDir,name,text,includeNativeGerber,includeStep3D,exportDir,withEdaLock,signal,dataDir})
     signal?.throwIfAborted()
     const files=fs.readdirSync(exportDir).map(name=>{
       const bytes=fs.readFileSync(file(name))

@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.4.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.5.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -28,7 +28,7 @@
 <section data-view="workbench" hidden>
 <div class="hud">
 <div class="boardName"><strong id="boardTitle">工作台</strong><span id="metrics"></span></div>
-<div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="schTab">原理图</button></div>
+<div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="view3dTab"><i data-icon="cube"></i>3D 视图</button><button id="schTab" hidden>原理图</button></div>
 <label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
 <div id="tools"></div>
 <button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i>旋转 90°</button>
@@ -44,6 +44,35 @@
 </div>
 <div class="stage"><div class="viewport">
 <canvas id="pcbCanvas"></canvas>
+<div id="stage3d" hidden>
+  <div class="bar-3d" role="group" aria-label="3D 工具栏">
+    <label>阻焊颜色 <select id="solderMaskSelect">
+      <option value="green">经典绿</option><option value="black">哑光黑</option>
+      <option value="blue">宝蓝</option><option value="white">洁白</option><option value="purple">紫红</option>
+    </select></label>
+    <div class="camera-presets" role="group" aria-label="视角">
+      <button data-camera="iso" class="active">等轴测</button><button data-camera="top">顶视</button>
+      <button data-camera="bottom">底视</button><button data-camera="side">侧视</button>
+    </div>
+    <div class="clip-control"><label><input type="checkbox" id="clipZEnabled">Z 剖面</label>
+      <input id="clipZRange" aria-label="剖面高度" type="range" min="-3" max="12" step="0.1" value="3" disabled>
+      <output for="clipZRange" id="clipZValue">3.0 mm</output>
+    </div>
+    <button id="importShell"><i data-icon="folder"></i>导入外壳 (.stl/.step)</button>
+    <input id="enclosureImport" type="file" accept=".stl,.step,.stp" hidden>
+    <div id="shellOffsets" hidden>偏移 mm
+      <label>X<input type="number" id="offsetX" step="0.5" value="0" required></label>
+      <label>Y<input type="number" id="offsetY" step="0.5" value="0" required></label>
+      <label>Z<input type="number" id="offsetZ" step="0.5" value="0" required></label>
+      <button id="recheckShell">重新检测</button>
+    </div>
+  </div>
+  <div class="scene-area">
+    <div id="viewer3dHost"></div>
+    <aside id="enclosureReport" hidden aria-label="外壳装配结果" aria-live="polite"></aside>
+    <span id="sceneStatus" role="status"></span>
+  </div>
+</div>
 <div id="planPreview" hidden></div><div id="schematic" hidden><div id="sheetPage"></div></div><button class="primary" data-open id="blank">打开本地工程</button>
 <div class="minimap" hidden><canvas id="minimapCanvas" width="168" height="116"></canvas></div>
 <div id="telemetry" hidden></div>
@@ -51,7 +80,7 @@
 </div>
 <aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3><details id="thread" hidden><summary id="continuity"></summary><div id="history"></div></details><div id="strip"></div><div id="stream"></div><div id="copilotComposer"></div></aside>
 </div>
-<footer><span id="position"></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span></footer>
+<footer><span id="position"></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span></footer>
 </section>
 <section data-view="catalog" class="page" hidden><div class="wrap">
 <header><div><h1>器件库</h1><p>嘉立创专业版 · LCSC 云端选型</p></div><button id="catalogBack">返回指令</button></header>
@@ -86,6 +115,7 @@
   <div class="panel" id="mcpPanel" role="region" aria-labelledby="mcpTitle">
     <h3><i data-icon="terminal"></i><span id="mcpTitle">MCP 工具扩展服务</span><small class="group-tag"></small>
       <button id="addMcp" aria-haspopup="dialog" aria-controls="mcpModal"><i data-icon="plus"></i>添加 MCP 服务</button></h3>
+    <div id="mcpPresets"></div>
     <div class="extension-list"></div>
   </div>
 </div>
@@ -107,6 +137,7 @@
       <h3><i data-icon="folder"></i>本地打样交付包</h3>
       <p>仅保存至当前工程 exports/ 目录，绝不自动上传或下单</p>
       <label class="write-option"><input type="checkbox" id="includeNativeGerber" checked>包含嘉立创原生 Gerber / 钻孔压缩包</label>
+      <label class="write-option"><input type="checkbox" id="includeStep3D">包含嘉立创原生 3D STEP 模型 (Board_3D.step)</label>
       <button id="exportPack" class="primary"><i data-icon="delivery"></i>生成本地交付包</button>
       <div id="packStatus" role="status"></div>
       <div id="packDetail"></div>

@@ -1,4 +1,16 @@
 import {spawn} from 'node:child_process'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {workspaceFile} from '../runtime/project-store.js'
+
+const root=fileURLToPath(new URL('../..',import.meta.url))
+export function builtinScript(args,env={}){
+  // No Node flags, preload hooks, absolute paths, dot segments or linked scripts.
+  if(!Array.isArray(args)||args.length!==1||typeof args[0]!=='string'||
+    !/^core\/(?:[\w-]+\/)*[\w-]+\.m?js$/.test(args[0])||Object.keys(env).length)
+    throw Error('内置 MCP 脚本路径或环境无效')
+  return workspaceFile(root,path.resolve(root,args[0]))
+}
 
 const limit=2*1024*1024
 const init={protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'CircuiLab',version:'0.3.0'}}
@@ -10,7 +22,13 @@ export async function withMcpClient(config,run,{signal,timeoutMs=config.timeoutM
   const env={}
   for(const key of ['PATH','SystemRoot','WINDIR','PATHEXT','TEMP','TMP','TMPDIR','HOME','USERPROFILE','LANG'])
     if(process.env[key])env[key]=process.env[key]
-  const child=spawn(config.command,config.args,{env:{...env,...config.env},shell:false,windowsHide:true,
+  let {command,args}=config
+  if(command==='__builtin_node__'){
+    command=process.execPath
+    args=[builtinScript(args,config.env)]
+    if(process.versions.electron)env.ELECTRON_RUN_AS_NODE='1'
+  }
+  const child=spawn(command,args,{env:{...env,...config.env},shell:false,windowsHide:true,
     stdio:['pipe','pipe','ignore']})
   let buffer=Buffer.alloc(0),framed=config.framing==='content-length',seq=0,closed
   const pending=new Map()

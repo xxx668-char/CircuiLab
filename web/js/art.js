@@ -1,4 +1,5 @@
 const paths={
+ cube:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M8 5l9 5',
  D:'M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4',
  rotate:'M20 10a8 8 0 1 0-1 7M20 4v6h-6M9 9h6v6H9z',
  diff:'M3 5h12v14H3zM18 5h3v3m0 3v2m0 3v3h-3M6 12h6m-3-3v6',

@@ -11,14 +11,16 @@ CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.
 
 ## Quick start
 
-On Windows, install Node.js 22.18 or later and run these commands from the repository root.
+**Windows x64 portable (no Node.js needed):** download and extract the [v0.7.6 portable ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6), then double-click `CircuiLab.exe` inside the extracted folder. Keep the folder intact. That published ZIP does not bundle the demos: download the [normal board](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-ok.kicad_pcb) and [narrow board](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-narrow.kicad_pcb) separately. Portable builds made from this source include both under `examples/circuilab-kicad-demo/` next to the executable.
+
+**From source:** install Node.js 22.18 or later and run these commands from the repository root.
 
 ~~~powershell
 npm.cmd ci
 npm.cmd start
 ~~~
 
-Open [http://127.0.0.1:4317](http://127.0.0.1:4317). You can also use the [Windows x64 portable release](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6).
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317).
 
 To try it without an API key, open the [KiCad demo](examples/circuilab-kicad-demo/) in the workbench. Open AI Copilot (AI 副驾), select Local Geometry Check (本地几何检查) and read-only diagnosis (只读诊断), then enter a request such as “Inspect the DEMO_NET trace” and run it.
 
@@ -66,7 +68,11 @@ DeepSeek 官方配置只保留最新 Flash，使用官方模型 ID `deepseek-fla
 
 [原理图操作与 0.7.2 验证报告](V072_VERIFICATION.md)
 
-双击 `start-circuilab.bat`。从启动台发起「模块设计」会自动切换到工作台。任务中按「暂停画板」，等当前安全步骤结束后可留空继续，或输入补充要求重新规划。重画保留草稿，新增模型调用可能消耗额度。若进程中断，请从失败任务「取回需求并修改」后核对附件及设置再提交。
+- **Windows x64 便携版**：解压完整的 [v0.7.6 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6)，双击解压目录内的 `CircuiLab.exe`，不需要安装 Node.js。已发布的 v0.7.6 需要另存[正常示例板](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-ok.kicad_pcb)和[偏细示例板](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-narrow.kicad_pcb)；用本源码新打的便携包在 EXE 旁的 `examples/circuilab-kicad-demo/` 内自带这两份板图。
+- **源码版**：先安装 Node.js 22.18 或更高版本，在仓库根目录运行 `npm.cmd ci`，再双击 `start-circuilab.bat` 启动桌面版。
+- **免密钥试跑**：分别打开两份示例板，在「交付与 DFM」中检查线宽：正常板 0.20 mm 通过，偏细板 0.10 mm 不通过。关闭原生 Gerber 和 STEP 选项后可以导出本地报告。详见[示例说明](examples/circuilab-kicad-demo/)。
+
+从启动台发起「模块设计」会自动切换到工作台。任务中按「暂停画板」，等当前安全步骤结束后可留空继续，或输入补充要求重新规划。重画保留草稿，新增模型调用可能消耗额度。若进程中断，请从失败任务「取回需求并修改」后核对附件及设置再提交。
 
 「器件依据」将 PDF 摘要中识别的完整型号与选型关联。「布线与装配」列出各网络的长度、最窄线宽、过孔和电源脚附近的电容。距离提示只用于辅助审图。完整步骤及已知限制见[试用与验证报告](V07_VERIFICATION.md)。
 
@@ -152,7 +158,7 @@ Windows 下，有密钥的供应商配置在下次保存时由当前系统账户
 
 ## 运行
 
-- 桌面入口为 start-circuilab.bat。打包后便携版位于 dist 下的版本目录，启动时读取 dist/active.txt。请保留整个版本目录，单独复制 EXE 无法加载 Chromium 和应用资源。
+- 源码仓库的桌面入口为 start-circuilab.bat。打包后便携版位于 dist 下的版本目录，启动时读取 dist/active.txt。请保留整个版本目录，单独复制 EXE 无法加载 Chromium 和应用资源。
 - 备用入口为 start-web.bat。需要 Node.js 22.18 或更新版本。在浏览器内打开 http://127.0.0.1:4317 即可使用。关闭命令行窗口或按 Ctrl+C 停止服务。
 - 源码运行使用 npm.cmd start。桌面开发使用 npm.cmd run desktop:start。打包使用 npm.cmd run desktop:pack。
 - 本机服务只监听 127.0.0.1。桌面版首次启动自动选择空闲端口，以后优先复用此端口。端口已被占用时，临时窗口仍从同一数据目录读取供应商配置。浏览器模式和源码桌面模式的项目记录位于 data，便携版记录位于 dist/data。请勿将这些数据随应用分发。

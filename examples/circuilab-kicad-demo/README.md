@@ -2,7 +2,7 @@
 
 这是一对专门为演示编写的合成 KiCad 板图。45 × 35 mm、两层、两个焊盘、一条属于 `DEMO_NET` 的顶层走线。不含第三方封装库、供应商料号、密钥或私人项目数据。不是可投产设计。
 
-1. 在 Windows 上从 CircuiLab 源码目录运行 `npm.cmd ci` 和 `npm.cmd start`，用浏览器打开 <http://127.0.0.1:4317>。源码需要 Node.js 22.18 或更新版本。已能打开 CircuiLab 的话直接从下一步开始。
+1. 使用 Windows x64 便携版时解压整个目录，双击 `CircuiLab.exe`。使用源码时，从 CircuiLab 源码目录运行 `npm.cmd ci` 和 `npm.cmd start`，用浏览器打开 <http://127.0.0.1:4317>。源码需要 Node.js 22.18 或更新版本。已能打开 CircuiLab 的话直接从下一步开始。
 2. 在启动台打开 `circuilab-demo-ok.kicad_pcb`。如果文件出现在任务附件上，点「载入画布」。在工作台点「AI 副驾」，模型选「本地几何检查」，模式选「只读诊断」。输入「检查 DEMO_NET 的走线与焊盘」并点「运行」，无需登录模型账号或填写 API 密钥。也可用工作台搜索框把检查范围限定在 DEMO_NET。
 3. 打开「交付与 DFM」，运行检查。正常板走线宽 0.20 mm，通过线宽检查。再打开 `circuilab-demo-narrow.kicad_pcb` 重复检查。两板只有走线宽度不同，0.10 mm 会低于内置的 0.127 mm 最低值，预期标为失败。
 4. 取消「包含嘉立创原生 Gerber」和原生 STEP（若显示），点「生成本地交付包」。在项目的 `exports/pack-…/` 下可查看 DFM 报告、BOM/CPL、装配图和 `manifest.json`。示例没有真实选型，BOM 不可下单。导出失败板仅用于查看诊断，不代表板子可投产。

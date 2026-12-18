@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
+import {safeCleanup} from '../core/runtime/project-store.js'
 import {stagePortableDemo} from '../scripts/stage-portable-demo.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
@@ -12,8 +12,11 @@ const boards=[['circuilab-demo-ok.kicad_pcb',0.20,'pass'],['circuilab-demo-narro
 const names=['README.md',...boards.map(([name])=>name)].sort()
 
 function temp(t){
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'circuilab-demo-'))
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  // Windows may put the system temp directory under AppData, outside allowed project roots.
+  const parent=path.join(root,'tmp')
+  fs.mkdirSync(parent,{recursive:true})
+  const dir=fs.mkdtempSync(path.join(parent,'circuilab-demo-'))
+  t.after(()=>safeCleanup(dir))
   return dir
 }
 

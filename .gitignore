@@ -5,4 +5,6 @@ tmp/
 artifacts/
 *.log
 .env
+providers.json
+mcp-servers.json
 debug.log

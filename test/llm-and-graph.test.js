@@ -37,7 +37,7 @@ test('本机和 HTTP 注册表使用相同的 2026 预设',async t=>{
   assert.doesNotMatch(JSON.stringify(registry),/gemini-2\.5-pro|gpt-5|glm-4\.6/)
   assert.deepEqual(Object.fromEntries(registry.map(p=>[p.id,p.model])),{
     'agy-cli':'gemini-4-neon-high','codex-cli':'gpt-6.3-astra','gemini-cli':'gemini-4-neon',
-    openai:'gpt-6.3-astra',gemini:'gemini-4-neon',anthropic:'claude-5.5-sonnet',deepseek:'deepseek-v4-pro',
+    openai:'gpt-6.3-astra',gemini:'gemini-4-neon',anthropic:'claude-5.5-sonnet',deepseek:'deepseek-flash',
     qwen:'qwen-4-max',glm:'glm-5.4',openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
   })
   for(const p of registry){

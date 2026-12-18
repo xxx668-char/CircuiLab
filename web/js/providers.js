@@ -7,11 +7,13 @@ const key='providerProfiles',routingKey='providerRoleRouting'
 const glyph=p=>'<span class="vendor-icon '+p.group+'">'+icon(p.group==='cli-account'?'terminal':p.group==='api'?'ai':'link')+'</span>'
 const defaults=p=>({id:crypto.randomUUID(),provider:p.id,label:p.name,group:p.group,model:p.model,
   baseUrl:p.baseUrl,apiKey:'',fetchedModels:[],lastLatencyMs:null,active:false})
-const request=({id,provider,baseUrl,apiKey,model})=>({profileId:id,provider,baseUrl,apiKey,model})
+const request=({id,provider,baseUrl,apiKey,model})=> ({profileId:id,provider,baseUrl,apiKey,model})
 const sameConnection=(a,b)=>a.provider===b.provider&&a.baseUrl===b.baseUrl&&a.apiKey===b.apiKey
 
 export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}){
   const preset=id=>presets.find(p=>p.id===id)
+  const latestOnly=p=>p.provider==='deepseek'&&(!p.baseUrl||
+    URL.canParse(p.baseUrl)&&new URL(p.baseUrl).origin===new URL(preset(p.provider).baseUrl).origin)
   const modal=$('#addProviderModal'),form=$('#providerForm'),feedback=$('#providerFeedback')
   const label=$('#profileLabel'),url=$('#profileUrl'),secret=$('#profileKey')
   const model=$('#profileModel'),custom=$('#customModel'),fetchButton=$('#fetchModels')
@@ -47,7 +49,8 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   function localProfiles(saved){
     if(Array.isArray(saved))return saved.filter(row=>row?.id&&preset(row.provider)&&
       typeof row.label==='string'&&typeof row.model==='string'&&Array.isArray(row.fetchedModels??[]))
-      .map(row=>({...row,fetchedModels:row.fetchedModels??[]}))
+      .map(row=>latestOnly(row)?{...row,model:preset(row.provider).model,fetchedModels:[],lastLatencyMs:null}
+        :{...row,fetchedModels:row.fetchedModels??[]})
     if(saved!==null)return []
     const rows=presets.filter(p=>p.group==='cli-account'&&p.available)
       .map(p=>({...defaults(p),label:p.name.split('（')[0]}))
@@ -65,12 +68,12 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   let pending=Promise.resolve(!!initialStore)
   function persist(sync=true){
     try{
-      localStorage.setItem(key,JSON.stringify(profiles))
+      localStorage.setItem(key,JSON.stringify(profiles.map(p=>({...p,hasKey:!!(p.apiKey||p.hasKey),apiKey:''}))))
       localStorage.setItem(routingKey,JSON.stringify(roleRouting))
     }catch{toast('浏览器未能缓存供应商配置')}
     if(!sync)return
     if(!initialStore){
-      toast('本机配置读取失败，暂时仅保存在浏览器中')
+      toast('本机配置读取失败，密钥仅在当前页面有效')
       return pending
     }
     // Serialize immutable snapshots so a slow earlier PUT cannot undo a later edit.
@@ -117,6 +120,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
 
   function options(p,selected,includeCurrent=false){
     const vendor=preset(p.provider),labels=vendor.modelLabels||{}
+    if(latestOnly(p))return '<option value="'+esc(vendor.model)+'">'+esc(labels[vendor.model])+'</option>'
     const ids=new Set([...vendor.models,...p.fetchedModels])
     if(includeCurrent&&selected)ids.add(selected)
     return [...ids].map(id=>{
@@ -130,7 +134,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
     const tested=Number.isFinite(p.lastLatencyMs)
     const speed=!tested?'':p.lastLatencyMs<=6000?' measured':p.lastLatencyMs<=15000?' warm':' slow'
     const speedTitle=cli&&tested?'CLI 测试含本地进程拉起与思考推理；已自动跳过全局重型 MCP':''
-    const masked=cli?'CLI 账号免 Key':p.apiKey?'sk-••••':'无需密钥'
+    const masked=cli?'CLI 账号免 Key':(p.apiKey||p.hasKey)?'sk-••••':'无需密钥'
     const action=(name,text,disabled=false)=>'<button data-action="'+name+'" '+(disabled?'disabled':'')+'>'+text+'</button>'
     return '<article class="provider-card'+(p.active?' is-active':'')+'" data-profile="'+esc(p.id)+'" data-provider="'+vendor.id+'">'+
       '<div class="profile-heading">'+glyph(vendor)+'<strong>'+esc(p.label)+'</strong>'+
@@ -186,7 +190,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
     const action=button.dataset.action
     if(action==='activate')return activate(p.id)
     if(action==='edit')return openEditor(p)
-    if(action==='copy')return commit([...profiles,{...p,id:crypto.randomUUID(),label:p.label.slice(0,75)+' · 副本',active:false,lastLatencyMs:null}])
+    if(action==='copy')return commit([...profiles,{...p,apiKey:'',hasKey:false,id:crypto.randomUUID(),label:p.label.slice(0,75)+' · 副本',active:false,lastLatencyMs:null}])
     if(action==='delete'){
       if(!confirm('删除「'+p.label+'」及其本地配置？'))return
       return commit(profiles.filter(row=>row.id!==p.id))
@@ -236,7 +240,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   }
   model.onchange=()=>{showCustom();if(!model.value)custom.focus()}
   function fillModels(value){
-    model.innerHTML=options(draft,value)
+    model.innerHTML=options({...draft,baseUrl:url.value.trim()},value)
     custom.value=model.value?'':value
     showCustom()
   }
@@ -248,8 +252,8 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
     secret.value=row.apiKey
     url.parentElement.hidden=secret.parentElement.hidden=cli
     url.required=!cli
-    secret.required=p.requiresKey
-    secret.placeholder=p.requiresKey?'输入 API 密钥':'可选'
+    secret.required=p.requiresKey&&!row.hasKey
+    secret.placeholder=row.hasKey?'已保存 · 留空保留':p.requiresKey?'输入 API 密钥':'可选'
     fetchButton.hidden=!p.supportsFetchModels
     fetchButton.disabled=false
     feedback.textContent=''
@@ -281,7 +285,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       if(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))
         throw Error('请使用 HTTPS 或本机回环地址')
       if(u.search||u.hash||u.username||u.password)throw Error('接口地址不能包含凭据或查询参数')
-      if(p.requiresKey&&!apiKey)throw Error('请填写 API 密钥')
+      if(p.requiresKey&&!apiKey&&(!draft.hasKey||baseUrl!==draft.baseUrl))throw Error('请填写 API 密钥')
     }
     return {...draft,baseUrl,apiKey,model:model.value||custom.value.trim()}
   }
@@ -294,10 +298,14 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       fillModels(model.value||custom.value)
     }
   }
-  url.oninput=secret.oninput=resetFetch
+  url.oninput=()=>{
+    resetFetch()
+    if(draft.provider==='deepseek')fillModels(model.value||custom.value)
+  }
+  secret.oninput=resetFetch
   url.onchange=()=>{
     // A copied credential belongs to the saved origin until explicitly re-entered.
-    if(draft.apiKey&&secret.value===draft.apiKey&&URL.canParse(draft.baseUrl)&&
+    if((draft.apiKey||draft.hasKey)&&secret.value===draft.apiKey&&URL.canParse(draft.baseUrl)&&
       (!URL.canParse(url.value)||new URL(url.value).origin!==new URL(draft.baseUrl).origin)){
       secret.value=''
       feedback.textContent='接口域名或端口已更改，请重新填写密钥。'

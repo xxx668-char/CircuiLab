@@ -8,7 +8,7 @@ import {makeBlank} from '../eda/auto-board/blank.js'
 import {parseBoardText,records} from '../eda/board-loader.js'
 import {lookupCatalog,runNativeJlcDrc} from '../eda/jlc-bridge.js'
 import {runKicadDrc} from '../eda/kicad-bridge.js'
-import {atomicWrite,redact} from '../runtime/project-store.js'
+import {atomicWrite,redact,safeCleanup} from '../runtime/project-store.js'
 
 const edits={patch_net_width:applyScopedPatch,move_component_scoped:applyComponentMove,route_net_scoped:applyScopedReroute}
 const names=['inspect_board_scope','inspect_net_or_component','lookup_lcsc_parts','run_native_drc',...Object.keys(edits)]
@@ -79,6 +79,7 @@ export async function runReActAgent({prompt,source={},workspace,revisionDir=path
         return withEdaLock(()=>runKicadDrc(file,{signal}))
       }
       const dir=fs.mkdtempSync(path.join(revisionDir,'native-check-'))
+      try{
       const rows=records(text),head=rows.findLastIndex(r=>r.type==='DOCHEAD'&&r.data.docType==='PCB')
       const pcb=rows[head]?.data.uuid,boardId=rows.slice(head).find(r=>r.type==='META')?.data.board
       if(!pcb||!boardId)throw Error('原生检查需要带 PCB 文档头与工程标识的板图')
@@ -87,7 +88,8 @@ export async function runReActAgent({prompt,source={},workspace,revisionDir=path
         fs.cpSync(base,dir,{recursive:true,filter:f=>!fs.lstatSync(f).isSymbolicLink()})
       }else makeBlank(dir,{board:boardId,pcb})
       atomicWrite(path.join(dir,'pcb','PCB1.epcb2'),text)
-      return runNativeJlcDrc(dir,{withEdaLock,signal,dataDir:revisionDir})
+      return await runNativeJlcDrc(dir,{withEdaLock,signal,dataDir:revisionDir})
+      }finally{safeCleanup(dir)}
     }
     if(artifact&&sha256(fs.readFileSync(artifact.file))!==artifact.sha256)throw Error('修订文件已变动')
     const patch=await edits[tool](text,args,{scope,workspace:revisionDir,name:filename,expectedHash:artifact?.sha256||sha256(text),signal})

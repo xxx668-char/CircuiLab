@@ -219,8 +219,50 @@ function targetFor(c, pads, usage) {
   return ['x', 'y'].map((k) => snap(matching.reduce((sum, p) => sum + p[k], 0) / matching.length));
 }
 
+// For a DIP40 module the generated 1x20 headers are a single mechanical
+// interface. Their 15.24 mm separation must survive grid snap and retries.
+export function dualRowPlan(design){
+  const rows=design.parts.filter(c=>Object.keys(c.pins||{}).length===20&&/HDR|HEADER|排针/i.test(c.footprint||''))
+  if(rows.length!==2||!design.dip40&&!/DIP[ -]?40/i.test([design.name,...rows.map(c=>c.role)].join(' ')))return null
+  if(rows.some(c=>c.locked||c.fixed||c.edge)||design.width<50.8||design.height<17.8)return null
+  const pair=rows.slice().sort((a,b)=>a.ref.localeCompare(b.ref,undefined,{numeric:true}))
+  const parts=design.parts.map(c=>{
+    const i=pair.indexOf(c)
+    if(i!==-1)return {...c,x:0,y:i?7.62:-7.62,rotation:i?180:0}
+    if(design.dip40&&!c.locked&&!c.fixed&&!c.edge){
+      // Keep the oscillator exits clear and place the larger reservoir cap
+      // near a supply entry instead of making it compete with local bypasses.
+      const hasRail=n=>/^(3V3|VDD|VCC|3\.3V)$/i.test(n)
+      if(/^C\d/.test(c.ref)&&Object.values(c.pins).some(hasRail)&&/储能|bulk|reservoir/i.test(c.role)){
+        const top=Object.values(pair[1].pins).some(hasRail)&&!Object.values(pair[0].pins).some(hasRail)
+        return {...c,bulk:true,near:undefined,x:(top?1:-1)*snap(design.width/2-8),y:top?3:-3}
+      }
+      if(/^Y\d/.test(c.ref)&&/3225/.test(c.footprint)&&/OSC_IN|HSE_IN/.test(c.pins[1]))return {...c,rotation:180}
+      if(/^C\d/.test(c.ref)&&c.x<0&&/0603/.test(c.footprint)&&c.rotation===0)return {...c,rotation:180}
+    }
+    if(!c.locked&&!c.fixed&&/LQFP[-_ ]?48/i.test(c.footprint)&&/STM32F103/i.test([c.role,c.device].join(' ')))
+      return {...c,rotation:270}
+    return c
+  })
+  return {parts,rows:pair.map(c=>c.ref)}
+}
+
+export function verifyRows(rows,pads){
+  const banks=rows.map(ref=>Object.values(pads).filter(p=>p.ref===ref).sort((a,b)=>Number(a.num)-Number(b.num)))
+  for(const [side,bank] of banks.entries()){
+    if(bank.length!==20||bank.some((p,i)=>!p.through||Number(p.num)!==i+1||
+      Math.abs(p.x-(side?-1:1)*(i-9.5)*2.54)>.01||Math.abs(p.y-(side?7.62:-7.62))>.01))
+      throw Error('DIP40 排针封装未通过 2.54 mm 脚距与 15.24 mm 排距核对，请核对封装方向')
+  }
+}
+
 export function placeBoard(raw, design, attempt = 0, repair = {}) {
-  const grow = design.fixedSize || repair.widenBoard === false ? 0 : attempt * 4;
+  const dual=dualRowPlan(design)
+  if(dual){
+    design={...design,parts:dual.parts}
+    if(dual.rows.some(r=>!raw.pads[r]?.length))throw Error('缺少 DIP40 排针焊盘')
+  }
+  const grow = dual || design.fixedSize || repair.widenBoard === false ? 0 : attempt * 4;
   const extra = new Set(repair.extraGapRefs);
   const width = design.width + grow,
     height = design.height + grow;
@@ -246,8 +288,10 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     )[0];
     let best,
       score = Infinity;
-    const target = targetFor(c, pads, usage);
+    const target = dual && c.bulk ? null : targetFor(c, pads, usage);
     let [sx, sy] = target ?? [snap((c.x * width) / design.width), snap((c.y * height) / design.height)];
+    const anchor=dual?.rows.includes(c.ref)
+    if(anchor){sx=c.x;sy=c.y}
     const edge =
       c.edge ||
       (isEdgeConnector &&
@@ -290,8 +334,8 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         return;
       const box = rect(x + body.x, y + body.y, w, h);
       for (const other of boxes) {
-        const gap = (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
-        if (hits(box, other, gap + (extra.has(c.ref) || extra.has(other.ref) ? 0.6 : 0))) return;
+        const gap = dual ? 0.62 : (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
+        if (hits(box, other, gap + (!dual&&(extra.has(c.ref) || extra.has(other.ref)) ? 0.6 : 0))) return;
       }
       const value = (x - sx) ** 2 + (y - sy) ** 2 + (x !== sx && y !== sy ? 0.35 : 0);
       if (value < score) {
@@ -299,7 +343,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         best = { x, y, box };
       }
     }
-    const max = Math.ceil(Math.max(width, height) * 2);
+    const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
     for (let d = 0; d <= max && (d * d) / 4 <= score; d++) {
       if (edge) {
         for (const v of [d / 2, -d / 2]) {
@@ -356,6 +400,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       };
     }
   }
+  if(dual)verifyRows(dual.rows,pads)
   const occupied = boxes.slice();
   for (const b of boxes.filter((b) => b.ref)) {
     const n = b.ref;
@@ -414,6 +459,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     innerPowerNet,
     holes,
     footprintHoles,
+    ...(dual?{dualRow:true,compactModule:!!design.dip40}:{}),
     pos,
     pads,
     labels,

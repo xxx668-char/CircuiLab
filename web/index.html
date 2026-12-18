@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.6.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.7.6</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -43,7 +43,13 @@
   <small id="revisionInfo"></small>
 </div>
 <div class="stage"><div class="viewport">
-<canvas id="pcbCanvas"></canvas>
+<canvas id="pcbCanvas"></canvas><figure id="liveDesign" hidden>
+  <div class="paper"><img alt="原理图进度" draggable="false" hidden><canvas width="1800" height="1170" hidden></canvas></div>
+  <div class="sequence"><b>01　原理图</b>›<b>02　PCB</b>›<b>03　3D 预览</b></div>
+  <div class="waiting"><strong></strong><small></small><button data-design>描述电路需求</button></div>
+  <div class="zoom-drawing" hidden><button data-follow title="跟随当前器件" aria-pressed="true">跟随</button><button data-minus title="缩小">−</button><button data-fit title="适应画幅">100%</button><button data-plus title="放大">＋</button></div>
+  <figcaption role="status" hidden></figcaption>
+</figure>
 <div id="stage3d" hidden>
   <div class="bar-3d" role="group" aria-label="3D 工具栏">
     <label>阻焊颜色 <select id="solderMaskSelect">
@@ -73,10 +79,10 @@
     <span id="sceneStatus" role="status"></span>
   </div>
 </div>
-<div id="planPreview" hidden></div><div id="schematic" hidden><div id="sheetPage"></div></div><button class="primary" data-open id="blank">打开本地工程</button>
+<div id="planPreview" hidden></div><div id="schematic" hidden><div id="sheetPage"></div><div id="sheetTools" role="group" aria-label="原理图视野"><button data-sheet="less" title="缩小">−</button><button data-sheet="reset" title="实际大小">100%</button><button data-sheet="more" title="放大">＋</button><button data-sheet="read" title="放大阅读当前器件">阅读</button><button data-sheet="width" title="适应宽度">适宽</button><button data-sheet="fit" title="查看整张图纸 (Ctrl+0)">全图</button></div><button id="sheetMap" hidden title="点击或拖动定位图纸" aria-label="缩略图定位"><img alt="" draggable="false"><span></span></button><aside id="pinInfo" hidden></aside></div>
 <div class="minimap" hidden><canvas id="minimapCanvas" width="168" height="116"></canvas></div>
 <div id="telemetry" hidden></div>
-<aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
+<aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><button data-tool="W">布线 W</button> <button data-tool="G">移线 G</button><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
 <aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3><details id="thread" hidden><summary id="continuity"></summary><div id="history"></div></details><div id="strip"></div><div id="stream"></div><div id="copilotComposer"></div></aside>
 </div>

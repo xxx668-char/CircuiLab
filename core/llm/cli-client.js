@@ -62,6 +62,7 @@ export function cliInvoke({id,model,reasoningEffort='medium',signal,workspace,pr
   if(!cli)throw Error('未检测到所选命令行工具')
   return new Promise((resolve,reject)=>{
     const env={...process.env,TMP:workspace,TEMP:workspace}
+    for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','DEEPSEEK_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY'])delete env[key]
     if(cli.exe===process.execPath)env.ELECTRON_RUN_AS_NODE='1'
     else delete env.ELECTRON_RUN_AS_NODE
     let args,tmpFile
@@ -82,12 +83,13 @@ export function cliInvoke({id,model,reasoningEffort='medium',signal,workspace,pr
       args=['-m',model,'--approval-mode','plan','-p','思考强度 '+reasoningEffort+'。仅根据标准输入返回 JSON。']
     }
     const proc=spawn(cli.exe,[...cli.args,...args],{cwd:workspace,windowsHide:true,shell:false,signal,env})
-    let out=''
+    let out='',diagnostic=''
     proc.stdout.setEncoding('utf8').on('data',s=>{out+=s;onDelta?.(s)})
-    proc.stderr.resume()
+    proc.stderr.setEncoding('utf8').on('data',s=>{diagnostic=(diagnostic+s).slice(-2000)})
     proc.on('error',e=>{safeCleanup(tmpFile);reject(e)}).on('close',code=>{
       safeCleanup(tmpFile)
-      code?reject(Object.assign(Error('命令行调用失败，请检查登录状态与模型权限'),{code:'CLI_EXIT',exitCode:code})):resolve(out)
+      const hint=/quota|rate.limit|429/i.test(diagnostic)?'额度或频率受限':/unauthorized|login|401|403/i.test(diagnostic)?'账号登录或权限异常':/timeout|timed.out/i.test(diagnostic)?'请求超时':'请检查登录状态与模型权限'
+      code?reject(Object.assign(Error('命令行调用失败，'+hint),{code:'CLI_EXIT',exitCode:code})):resolve(out)
     })
     if(id==='agy-cli')proc.stdin.on('error',()=>{}).end()
     else proc.stdin.on('error',()=>{}).end(prompt)

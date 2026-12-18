@@ -294,7 +294,7 @@ test('streamed fragments cannot reconstruct primary or fallback credentials in t
 })
 
 test('planner failover emits a notice and the four-layer design is ready before approval',async t=>{
-  const workspace=temp(t),notices=[],calls=[]
+  const workspace=temp(t),notices=[],calls=[],routes=[]
   const providerStore=payload()
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     assert.equal(new URL(url).hostname,'127.0.0.1')
@@ -304,10 +304,12 @@ test('planner failover emits a notice and the four-layer design is ready before 
     const result=calls.length===2?{queries:['C123']}:{design}
     return Response.json({summary:'ok',...result})
   })
-  const ctx={workspace,plan:{attachments:[]},clean:v=>redact(v),emit:(type,e)=>notices.push(...e.steps)}
+  const ctx={workspace,plan:{attachments:[]},clean:v=>redact(v),emit:(type,e)=>{if(type==="route")routes.push(e.modelRoute);else if(type==="step")notices.push(...e.steps)}}
   const lookup=async()=>[{part:'C123',name:'Cap',pins:[{pinNumber:1},{pinNumber:2}]}]
   const out=await prepareEngineering(ctx,{prompt:'测试',layers:4,provider:'custom',roleRouting},lookup,{providerStore})
   assert.deepEqual(calls,['main','spare','main','spare'])
+  assert.deepEqual(routes,out.plan.routes)
+  assert.ok(routes.length>0)
   assert.ok(notices.some(s=>s.label==='已自动切换至备选模型 · spare'&&s.status==='done'))
   assert.equal(out.design.layers,4)
   assert.equal(out.plan.layers,4)
@@ -351,7 +353,8 @@ test('provider PUT survives restart and a routed read task redacts all profiles 
   assert.deepEqual((await first.api(route)).profiles,[])
   const saved=await first.api(route,data,'PUT')
   assert.equal(saved.persisted,true)
-  assert.deepEqual(saved.profiles,data.profiles)
+  assert.deepEqual(saved.profiles,data.profiles.map(p=>({...p,apiKey:'',hasKey:true})))
+  if(process.platform==='win32')assert.doesNotMatch(fs.readFileSync(path.join(dir,'providers.json'),'utf8'),/private-main|private-quick/)
   await first.api(route,{profiles:'bad'},'PUT',400)
   await first.close()
   const {api,url}=await service(t,dir)

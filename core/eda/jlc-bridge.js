@@ -1,3 +1,20 @@
+import net from 'node:net'
+import {setTimeout as sleep} from 'node:timers/promises'
+// A loopback listener also releases the session lease on process exit.
+async function acquireRenderer(signal){
+  const until=Date.now()+480000
+  while(true){
+    signal?.throwIfAborted()
+    const server=net.createServer(socket=>socket.destroy())
+    try{
+      await new Promise((resolve,reject)=>server.once('error',reject).listen({host:'127.0.0.1',port:49761,exclusive:true},resolve))
+      return ()=>server.close()
+    }catch(e){
+      if(e.code!=='EADDRINUSE'||Date.now()>until)throw Error('后台会话被占用，请稍后再试')
+      await sleep(350,null,{signal})
+    }
+  }
+}
 import fs from 'node:fs'
 import path from 'node:path'
 import {execFile} from 'node:child_process'
@@ -47,7 +64,22 @@ async function cli(args,{dataDir,signal,timeoutMs=90000,maxBuffer=32*1024*1024}=
   if(!reply.ok)throw Error('嘉立创 CLI '+(reply.error?.code||'')+' '+String(reply.error?.message||'调用失败').slice(0,320))
   return reply.value
 }
-export async function openHeadlessSession(projectFile,{dataDir,signal}={}){
+export async function openHeadlessSession(projectFile,options={}){
+  const release=await acquireRenderer(options.signal)
+  try{
+    for(let attempt=0;attempt<3;attempt++){
+      try{
+        const session=await openOwned(projectFile,options)
+        owned.get(session.sessionId).release=release
+        return session
+      }catch(e){
+        if(!e.retryMount||attempt===2||options.signal?.aborted)throw e
+        await sleep(1200*(attempt+1),null,{signal:options.signal})
+      }
+    }
+  }catch(e){release();throw e}
+}
+async function openOwned(projectFile,{dataDir,signal}={}){
   signal?.throwIfAborted()
   const file=projectFile&&fs.realpathSync.native(projectFile)
   const prior=await cli(['session','list'],{dataDir,signal})
@@ -61,8 +93,11 @@ export async function openHeadlessSession(projectFile,{dataDir,signal}={}){
   try{
     if(session.headless!==true||file&&session.path&&path.relative(file,session.path))throw Error('无法确认无界面工程')
     if(file){
+      // Wait for the renderer bootstrap before sending the first project API call.
+      await sleep(1800,null,{signal})
       const ready=await invokeSession(id,`
-        const deadline=Date.now()+20000;
+        return await Promise.race([(async()=>{
+        const deadline=Date.now()+15000;
         let project=await eda.dmt_Project.getCurrentProjectInfo();
         while(!project?.uuid&&Date.now()<deadline){
           await new Promise(r=>setTimeout(r,Math.min(400,deadline-Date.now())));
@@ -71,8 +106,9 @@ export async function openHeadlessSession(projectFile,{dataDir,signal}={}){
         if(!project?.uuid)return {ready:false,phase:'mount'};
         const ok=await eda.dmt_Project.waitForReady(project.uuid,20000);
         return {ready:ok===true,project,pcbs:await eda.dmt_Pcb.getAllPcbsInfo()};
-      `,{},{timeoutMs:45000,signal})
-      if(!ready?.ready||!ready.project?.uuid)throw Error('无界面工程未就绪 · '+(ready?.phase||'ready'))
+        })(),new Promise(r=>setTimeout(()=>r({ready:false,phase:'mount timeout'}),65000))]);
+      `,{},{timeoutMs:75000,signal}).catch(e=>{if(/REQUEST_TIMEOUT/.test(e.message))e.retryMount=true;throw e})
+      if(!ready?.ready||!ready.project?.uuid)throw Object.assign(Error('无界面工程未就绪 · '+(ready?.phase||'ready')),{retryMount:true})
       session.project=ready.project
       session.pcbs=ready.pcbs
     }
@@ -93,8 +129,8 @@ export async function invokeSession(sessionId,code,args={},{timeoutMs=90000,sign
 export async function closeSession(sessionId){
   const id=String(sessionId),options=owned.get(id)
   if(!options)return false
-  await cli(['session','close','--session',id,'--destroy'],options)
-  owned.delete(id)
+  try{await cli(['session','close','--session',id,'--destroy'],options)}
+  finally{owned.delete(id);options.release?.()}
   return true
 }
 export async function formatValidate(file,options){
@@ -147,7 +183,7 @@ export async function readCloudDevices(eda,queries){
         .find(n=>positive(n)&&n<=100)
       const has3DModel=Boolean(d.model3dUuid||d.footprint?.model3dUuid||p['3D Model'])
       const [bodyWidthMm,bodyHeightMm]=envelope(fp?.bbox,previewPads)
-      found.push({part,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
+      found.push({part,deviceUuid:d.uuid,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
         ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm}:{}),
         footprintUuid:d.footprintUuid,symbolUuid:d.symbolUuid,value:p['LCSC Part Name']||p.Value||'',manufacturerPart,
         pins:geo.pins.map(({pinNumber,pinName,side,x,y})=>({pinNumber,pinName,side,x,y})),bounds:geo.fullBBox,previewPads})
@@ -156,6 +192,18 @@ export async function readCloudDevices(eda,queries){
   return found
 }
 const catalogCode='return await ('+readCloudDevices.toString()+')(eda,__CLI__.args.queries)'
+// Only retry idempotent catalog reads. Never replay a timed-out edit.
+export async function retryCatalogRead(read,{signal,wait=sleep}={}){
+  for(let attempt=0;;attempt++){
+    signal?.throwIfAborted()
+    try{return await read(attempt)}
+    catch(e){
+      signal?.throwIfAborted()
+      if(attempt>=2||!/REQUEST_TIMEOUT|Unexpected end of JSON|failed to fetch|networkerror|ECONNRESET|CLI 调用失败 超时/i.test(e.message))throw e
+      await wait(900*2**attempt,null,{signal})
+    }
+  }
+}
 export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/catalog',signal}={}){
   const terms=[...new Set(queries.map(q=>String(q).trim()).filter(Boolean))]
   if(!terms.length)return []
@@ -165,18 +213,28 @@ export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/cat
     const dir=fs.mkdtempSync(path.resolve(dataDir,'lookup-'))
     try{
       makeBlank(dir)
-      const s=await openHeadlessSession(path.join(dir,'Circuit.eprj3'),{dataDir,signal})
+      let session
+      const close=async()=>{if(session){const id=session.sessionId;session=null;await closeSession(id)}}
       const items=new Map()
       try{
         for(let i=0;i<terms.length;i+=4){
-          const rows=await invokeSession(s.sessionId,catalogCode,{queries:terms.slice(i,i+4)},{signal})
+          const group=terms.slice(i,i+4)
+          const rows=await retryCatalogRead(async attempt=>{
+            if(attempt)await close()
+            session??=await openHeadlessSession(path.join(dir,'Circuit.eprj3'),{dataDir,signal})
+            const fetchBatch=queries=>invokeSession(session.sessionId,catalogCode,{queries},{signal,timeoutMs:queries.length===1?45000:90000})
+            if(!attempt)return fetchBatch(group)
+            const rows=[]
+            for(const query of group)rows.push(...await fetchBatch([query]))
+            return rows
+          },{signal})
           for(const d of rows){
             if(d.pins.every(p=>/^[\w+.-]{1,24}$/.test(p.pinNumber)&&Number.isFinite(p.x+p.y))&&
               new Set(d.pins.map(p=>p.pinNumber)).size===d.pins.length)items.set(d.part,d)
           }
         }
         return [...items.values()]
-      }finally{await closeSession(s.sessionId)}
+      }finally{await close()}
     }finally{safeCleanup(dir)}
   },signal)
 }
@@ -239,9 +297,17 @@ export async function readManufactureData(eda,{includeNativeGerber=true,includeS
   }
   if(includeStep3D){
     try{
-      const stepFile=await eda.pcb_ManufactureData.get3DFile('Board_3D','step',
-        ['Component Model','Via','Silkscreen','Wire In Signal Layer'],'Outfit',true)
-      result.stepBase64=await base64(stepFile)
+      for(let attempt=0;attempt<3;attempt++){
+        try{
+          const stepFile=await eda.pcb_ManufactureData.get3DFile('Board_3D','step',
+            ['Component Model','Via','Silkscreen','Wire In Signal Layer'],'Outfit',true)
+          result.stepBase64=await base64(stepFile)
+          break
+        }catch(e){
+          if(attempt===2)throw e
+          await new Promise(resolve=>setTimeout(resolve,1200*(attempt+1)))
+        }
+      }
     }catch{
       // Optional model export must not discard an already generated Gerber.
       if(!includeNativeGerber)throw Error('未生成 STEP 模型')

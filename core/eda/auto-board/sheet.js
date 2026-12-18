@@ -76,7 +76,7 @@ function groupRows(items, limit) {
 }
 export function sheetLayout(plan, catalog) {
   const groups = new Map();
-  const limit = snap(Math.min(1300, Math.max(490, Math.sqrt(plan.parts.length) * 204)));
+  // Measure symbol extents and fan-out first. Search for a landscape sheet that fits the actual circuit.
   for (const c of plan.parts) {
     const item = catalog.find((q) => q.part === c.part),
       b = item.bounds;
@@ -95,6 +95,9 @@ export function sheetLayout(plan, catalog) {
         ref: c.ref,
         part: c.part,
         libraryUuid: item.libraryUuid,
+        deviceUuid: item.deviceUuid,
+        symbolUuid: item.symbolUuid,
+        footprintUuid: item.footprintUuid,
         name: item.name,
         group: c.group,
         role: c.role.slice(0, 28),
@@ -108,21 +111,32 @@ export function sheetLayout(plan, catalog) {
         pins,
       });
   }
-  const cells = [],
-    sections = [];
-  let x = 30,
-    y = 80,
-    lineHeight = 0,
-    width = 0;
-  for (const [group, items] of groups) {
-    const lines = groupRows(items, limit);
-    const w = Math.max(...lines.map((r) => r.w), 200, snap(group.length * 8 + 40)),
-      h = lines.reduce((s, l) => s + l.h, 40);
-    if (x + w > limit + 60 && lineHeight) {
-      x = 30;
-      y += lineHeight + 20;
-      lineHeight = 0;
+  const area=[...groups.values()].flat().reduce((sum,c)=>sum+c.w*(c.h+40),0)
+  const target=1.48
+  let best
+  for(const factor of [.8,1,1.15,1.3,1.5,1.7,2]){
+    const limit=Math.max(480,snap(Math.sqrt(area*target)*factor))
+    const blocks=[]
+    let width=380,height=0
+    for(const [group,list] of groups){
+      const lines=groupRows(list.map(c=>({...c})),limit)
+      const w=Math.max(...lines.map(r=>r.w),200,snap(group.length*8+40))
+      const h=lines.reduce((sum,l)=>sum+l.h,40)
+      let choice
+      for(const x of [30,...blocks.map(b=>b.x+b.w+20)]){
+        if(x!==30&&x+w>limit+30)continue
+        const y=Math.max(80,...blocks.filter(b=>x<b.x+b.w+20&&x+w+20>b.x).map(b=>b.y+b.h+20))
+        if(!choice||y<choice.y||y===choice.y&&x<choice.x)choice={x,y}
+      }
+      blocks.push({...choice,w,h,lines,group})
+      width=Math.max(width,choice.x+w+30)
+      height=Math.max(height,choice.y+h+25)
     }
+    const score=Math.max(width/target,height)+.25*Math.abs(width/target-height)+.1*Math.sqrt(width*height)
+    if(!best||score<best.score)best={score,blocks,width,height}
+  }
+  const cells=[],sections=[]
+  for(const {group,lines,x,y,w,h} of best.blocks){
     const label = {
       text: String(sections.length + 1).padStart(2, '0') + '   /   ' + group,
       x: x + 10,
@@ -160,11 +174,8 @@ export function sheetLayout(plan, catalog) {
       }
       offsetY += line.h;
     }
-    x += w + 20;
-    width = Math.max(width, x + 12);
-    lineHeight = Math.max(lineHeight, h);
   }
-  return { cells, sections, width: Math.max(380, width), height: y + lineHeight + 28 };
+  return {cells,sections,width:best.width,height:best.height};
 }
 function nativeSheet(svg, layout, caption, visible = layout.cells.length) {
   // Keep the same world coordinates as new groups appear, so zoom never jumps.
@@ -200,7 +211,10 @@ function nativeSheet(svg, layout, caption, visible = layout.cells.length) {
     width,
     height,
     anchors,
-    svg: fixed.replace('</svg>', anchors.map(({ref,x,y,w,h}) => '<rect data-ref="'+ref+'" x="'+(x-w/2)+'" y="'+(y-h/2)+'" width="'+w+'" height="'+h+'" fill="transparent"/>').join('')+'</svg>'),
+    svg: fixed.replace('</svg>', anchors.map(({ref,x,y,w,h}) => '<rect data-ref="'+ref+'" x="'+(x-w/2)+'" y="'+(y-h/2)+'" width="'+w+'" height="'+h+'" fill="transparent"/>').join('')+layout.cells.slice(0,visible).flatMap(c=>c.pins.map(p=>{
+      const x=c.x+p.x,y=-c.y-p.y
+      return '<rect data-pin="'+encodeURIComponent(c.ref+'.'+p.pinNumber)+'" data-net="'+encodeURIComponent(p.net)+'" data-name="'+encodeURIComponent(p.pinName||'')+'" x="'+(x-5)+'" y="'+(y-5)+'" width="10" height="10" opacity="0"/>'
+    })).join('')+'</svg>'),
     caption,
   };
 }
@@ -241,10 +255,31 @@ export function repairNames(text) {
   return { fixed, count };
 }
 
+// Sent as source into the owned headless renderer. Only a definite lookup miss
+// permits a second write. Timeouts and indeterminate outcomes must not be replayed.
+export async function placeDevice(eda, schOptions, c, ok, sync) {
+  const api=eda.sch_SourcePrimitiveComponent
+  const placement={...schOptions,x:c.x,y:c.y,designator:c.ref}
+  const added=await api.add({...placement,libraryUuid:c.libraryUuid,name:c.name})
+  if(added?.ok||added?.error?.code!=='DEVICE_NOT_FOUND')return ok(added)
+  const d=await eda.lib_Device.getByLcscIds(c.part)
+  if(!d?.uuid||d.otherProperty?.['Supplier Part']!==c.part||d.libraryUuid!==c.libraryUuid||
+    !c.symbolUuid||d.symbolUuid!==c.symbolUuid||!c.footprintUuid||d.footprintUuid!==c.footprintUuid||
+    c.deviceUuid&&c.deviceUuid!==d.uuid)
+    throw Error(c.ref+'（'+c.part+'）器件库标识、符号或封装不一致，已停止放置')
+  const obj=await eda.sch_PrimitiveComponent.create({uuid:d.uuid,libraryUuid:d.libraryUuid},c.x,c.y,undefined,0,false,true,true)
+  const primitiveId=obj?.getState_PrimitiveId()
+  if(!primitiveId)throw Error(c.ref+'（'+c.part+'）按原料号重新放置失败')
+  await eda.sch_Document.save()
+  await sync()
+  ok(await api.update({...schOptions,primitiveId,designator:c.ref}))
+  return {primitiveId,byUuid:true}
+}
+
 const insert = `
  const c=__CLI__.args.cell,A=eda.sch_SourcePrimitiveComponent,T=eda.sch_SourcePrimitiveText;
  if(c.section)ok(await T.add({...schOptions,...c.section}));
- const item=ok(await A.add({...schOptions,libraryUuid:c.libraryUuid,name:c.name,x:c.x,y:c.y,designator:c.ref}));
+ const item=await (${placeDevice.toString()})(eda,schOptions,c,ok,async()=>{await persist();await stable()});
  const q={...schOptions,primitiveId:item.primitiveId},v=ok(await A.get(q));
  if(v.properties['Supplier Part']!==c.part||v.pins.length!==c.pins.length)throw Error(c.ref+' 料号或引脚数与器件库不一致');
  ok(await A.updateAttribute({...q,key:'Name',valueVisible:false}));
@@ -264,7 +299,7 @@ const insert = `
     const net=c.pins.find(p=>p.side===(line[0]<c.x?'left':'right')).net;
     ok(await eda.sch_SourcePrimitiveWire.add({...schOptions,line,net}));
  }
- await persist();await stable();return await view();
+ await persist();await stable();return {svg:await view(),byUuid:!!item.byUuid};
 `;
 
 export function compareNetlist(raw, plan) {
@@ -297,12 +332,13 @@ export async function createSheet(ctx, design, catalog) {
     );
     for (const [i, cell] of layout.cells.entries()) {
       signal.throwIfAborted();
-      const svg = await call(insert, { cell });
+      const {svg,byUuid} = await call(insert, { cell });
+      if(byUuid)layout.usedUuid=true;
       const caption = '原理图　' + (i + 1) + ' / ' + layout.cells.length + '　' + cell.ref + ' · ' + cell.role;
       await frame({
         stage: 2,
         title: '连接 ' + cell.ref,
-        detail: cell.part + '　' + cell.name,
+        detail: cell.part + '　' + cell.name + (byUuid?' · 按原料号恢复放置并核对引脚':''),
         hash: await hashFile(file),
         sheet: nativeSheet(svg, layout, caption, i + 1),
         count: i + 1,
@@ -349,6 +385,16 @@ export async function checkSheet(call, plan) {
     );
 }
 export async function importSheet(ctx, plan, layout) {
+  // A renderer-created component may still carry pending schematic metadata.
+  // Flush it in its own session and verify the netlist before taking the
+  // immutable transfer baseline. A later byte change still fails signoff.
+  if(layout.usedUuid){
+    await withBoard(ctx,async call=>{
+      await checkSheet(call,plan)
+      await call('if(!await eda.sch_Document.save())throw Error("原理图保存失败");await persist();await stable();return true;')
+    })
+    await validateFile(ctx.cli,path.join(ctx.dir,sheet))
+  }
   const sha = await hashFile(path.join(ctx.dir, sheet));
   const finalSheet = await withBoard(ctx, async (call) => {
     await ctx.progress(3, '核对原理图与引脚', '检查开路、料号、引脚和符号重叠。');

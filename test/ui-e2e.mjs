@@ -22,8 +22,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   const pins=[{pinNumber:'1',pinName:'A'},{pinNumber:'2',pinName:'K'}]
   const item={part:'C6186',name:'LED',manufacturerPart:'LED',footprint:'LED-0603',pins,
     previewPads:[{num:'1',x:-.8,y:0,w:.8,h:.9},{num:'2',x:.8,y:0,w:.8,h:.9}]}
+  let catalogGate
   const {server,url}=await startServer({dataDir:temp,projectsRoot,headless:true,
-    lookup:async queries=>queries.includes('C6186')?[item]:[]})
+    lookup:async queries=>{await catalogGate?.promise;return queries.includes('C6186')?[item]:[]}})
   // Local protocol peer keeps each real request in flight until the UI assertions finish.
   const waiting=[],requests=[],checks=[],modelQueries=[]
   const peer=http.createServer(async(req,res)=>{
@@ -80,9 +81,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.6.0')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.6.0')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.6.0'})
+  assert.equal(await $('.brand small').innerText(),'v0.7.6')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.7.6')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.7.6'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
@@ -265,10 +266,13 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#addProvider')
   await $('#presetSearch').fill('API.DEEPSEEK.COM')
   await click('[data-preset=deepseek]')
-  assert.equal(await $('#profileModel').inputValue(),'deepseek-v4-pro')
+  assert.equal(await $('#profileModel').inputValue(),'deepseek-flash')
+  assert.equal(await $('#profileModel option').count(),1)
   await $('#profileLabel').fill('备用 DeepSeek')
   await $('#profileKey').fill('mock-backup')
   await click('#saveProvider')
+  assert.equal(await $(deep+' .model option').count(),1)
+  assert.equal(await $(deep+' .model').inputValue(),'deepseek-flash')
   await click(deep+' [data-action=activate]')
   assert.match(await $(deep+' .profile-status').innerText(),/使用中/)
   await click(relay+' [data-action=activate]')
@@ -293,6 +297,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click(relay+' [data-action=fetch]')
   await $('#toast').filter({hasText:'已载入 2 个模型'}).waitFor()
   assert.deepEqual(modelQueries,[true,true])
+  assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('providerProfiles')),/sk-integration|mock-backup|mock-copy/)
   await click(relay+' [data-action=test]')
   await $(relay+' .measured').filter({hasText:/\d+ ms/}).waitFor()
   assert.deepEqual(checks,[{model:'gpt-6.3-astra',authorized:true}])
@@ -412,7 +417,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(await $('#rolePlanner').inputValue(),'')
   assert.equal(await $('#roleFast').inputValue(),deepId)
   assert.equal(await $('#roleFallback').inputValue(),deepId)
-  assert.equal(await $('#roleFast option:checked').textContent(),'备用 DeepSeek · deepseek-v4-pro')
+  assert.equal(await $('#roleFast option:checked').textContent(),'备用 DeepSeek · deepseek-flash')
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('providerRoleRouting')).fastProfileId),deepId)
   for(const width of [1600,1024,900,1440]){
     await page.setViewportSize({width,height:900});await frame();await overflow()
@@ -594,6 +599,84 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await shot('plan-footprints')
   await plan.locator('[data-cancel]').click()
   await $('#stream .cancelled').waitFor()
+  catalogGate=Promise.withResolvers()
+  await click('#rail [data-nav=launchpad]')
+  await $('#launchComposer .mode').selectOption('design')
+  await $('#launchInput').fill('核对封装并暂停')
+  // Supply only the plan offline. Keep the actual task route, SSE and pause UI.
+  let launchPayload
+  await page.route('**/api/tasks',route=>{
+    launchPayload=route.request().postDataJSON()
+    return route.continue({postData:JSON.stringify({mode:'design',target:'jlc',prompt:launchPayload.prompt,requireApproval:false,
+      componentPlan:{parts:[{ref:'D1',part:'C6186',nets:['LED','GND'],role:'状态指示灯'}]}})})
+  },{times:1})
+  await click('#launchComposer .run')
+  await $('#stream [data-pause]').waitFor()
+  assert.equal(await $('#blank').count(),0)
+  assert.ok(await $('#liveDesign .waiting').isVisible())
+  assert.match(await $('#liveDesign .sequence').innerText(),/原理图.*PCB.*3D/s)
+  assert.equal(launchPayload.boardId,undefined)
+  assert.equal(launchPayload.scope,undefined)
+  assert.equal(launchPayload.continueInWorkspace,false)
+  assert.equal(launchPayload.mode,'design')
+  await click('#stream [data-pause]')
+  await $('#stream small').filter({hasText:'本步骤结束后暂停'}).waitFor()
+  catalogGate.resolve()
+  await $('#stream .paused [data-approve]').waitFor()
+  assert.equal(await $('#stream [data-note]').count(),0)
+  await overflow()
+  await click('#stream .paused [data-cancel]')
+  await $('#stream .cancelled').waitFor()
+  await t.test('failed task retains the last frame and supports zoom and follow',async()=>{
+    const task={id:'hold-frame',title:'器件校验',mode:'design',status:'failed',progress:28,steps:[],created:1,ended:2,error:'失败'}
+    await page.route('**/api/tasks',route=>route.fulfill({json:[task]}),{times:1})
+    await page.route('**/api/tasks/hold-frame/frame',route=>route.fulfill({json:{type:'frame',caption:'U1 · 1/3',
+      svg:'/api/drawing/hold-frame',focus:{width:1600,height:1900,x:900,y:450,w:280,h:220}}}),{times:1})
+    await page.route('**/api/drawing/hold-frame',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1900"><rect x="840" y="320" width="120" height="130" fill="navy"/></svg>'}))
+    await page.reload()
+    await click('#dock [data-id=hold-frame] [data-jump]')
+    await $('#liveDesign figcaption').filter({hasText:'未验证草稿'}).waitFor()
+    await page.waitForFunction(()=>document.querySelector('#liveDesign img').naturalWidth>0)
+    assert.ok(await $('#liveDesign img').isVisible())
+    const follow=$('#liveDesign [data-follow]')
+    assert.equal(await follow.getAttribute('aria-pressed'),'true')
+    await page.waitForFunction(()=>parseInt(document.querySelector('#liveDesign [data-fit]').textContent)>170)
+    await click('#liveDesign [data-plus]')
+    assert.equal(await follow.getAttribute('aria-pressed'),'false')
+    await click('#liveDesign [data-fit]')
+    await page.waitForFunction(()=>document.querySelector('#liveDesign [data-fit]').textContent==='100%')
+    await follow.click()
+    assert.equal(await follow.getAttribute('aria-pressed'),'true')
+    await overflow()
+  })
+  await t.test('adaptive schematic follows occupied bounds and preserves manual zoom across frames',async()=>{
+    const result=await page.evaluate(async()=>{
+      const {createDrawing}=await import('/js/drawing.js')
+      const previous=document.querySelector('#liveDesign'),panel=previous.cloneNode(true)
+      previous.replaceWith(panel)
+      try{
+        const view=createDrawing(panel,{api:async()=>({})})
+        const task={mode:'design',id:'camera',status:'running'}
+        const frame=(bounds,x,y)=>({svg:'/api/drawing/hold-frame',focus:{width:1600,height:1900,x,y,w:260,h:240,bounds}})
+        view.receive(task.id,frame({w:350,h:320},170,160))
+        view.show(task,false)
+        const read=async()=>{
+          await new Promise(resolve=>setTimeout(resolve,500))
+          return parseFloat(panel.querySelector('[data-fit]').textContent)
+        }
+        const first=await read()
+        panel.querySelector('[data-plus]').click()
+        const manual=await read()
+        view.receive(task.id,frame({w:1500,h:1800},1310,1610))
+        const next=await read()
+        panel.querySelector('[data-follow]').click()
+        return [first,manual,next,await read()]
+      }finally{panel.replaceWith(previous)}
+    })
+    const [first,manual,next,follow]=result
+    assert.ok(first>follow&&follow>100&&manual>first,result.join(','))
+    assert.equal(manual,next)
+  })
   const design=await submit({prompt:'指示灯模块',target:'kicad',componentPlan:{
     schematic:'(kicad_sch (lib_symbols (symbol "LED")) (symbol (lib_id "LED")(property "Reference" "D1")))',
     pcb:'(kicad_pcb (gr_rect (start 0 0)(end 20 14)(layer "Edge.Cuts")) (footprint "LED-0603" (at 10 7)(layer "F.Cu")(property "Reference" "D1")(pad "1" smd rect (at -0.8 0)(size 0.8 0.9)(layers "F.Cu"))(pad "2" smd rect (at 0.8 0)(size 0.8 0.9)(layers "F.Cu"))))'}})
@@ -605,11 +688,42 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#schTab')
   await $('#sheetPage [data-ref=D1]').waitFor()
   await $('#sheetPage img').evaluate(img=>img.decode())
+  const actualSheetURL=await $('#sheetPage img').evaluate(img=>img.src)
+  assert.equal(await $('#sheetPage [data-pin]').count(),2)
+  await $('#sheetPage [data-pin]').first().click()
+  await $('#pinInfo').filter({hasText:'NC'}).waitFor()
+  await page.keyboard.press('Escape')
+  assert.ok(await $('#pinInfo').isHidden())
   await click('#pcbTab')
   assert.ok(await $('#schematic').isHidden())
   await click('#view3dTab')
   await $('#viewer3dHost canvas').waitFor()
   assert.ok(await canvas.isHidden()&&await $('.minimap').isHidden())
+  await t.test('长图默认放大阅读、缩略图跳转、鼠标缩放与适宽',async()=>{
+    const sheet=actualSheetURL
+    const respond=route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 2600"><rect data-ref="U1" x="60" y="140" width="320" height="300"/><rect data-ref="R1" x="300" y="2100" width="110" height="50"/></svg>'})
+    await page.route(sheet,respond)
+    await click('#schTab')
+    await $('#sheetPage [data-ref=U1]').waitFor()
+    const box=()=>$('#sheetPage').boundingBox()
+    const host=await $('#schematic').boundingBox(),before=await box()
+    assert.ok(before.width>host.width*1.5)
+    const map=await $('#sheetMap').boundingBox()
+    await $('#sheetMap').click({position:{x:map.width/2,y:map.height*.8}})
+    await page.waitForFunction(y=>document.querySelector('#sheetPage').getBoundingClientRect().y<y-1000,before.y)
+    await click('#sheetTools [data-sheet=width]')
+    await page.waitForFunction(()=>Math.abs(document.querySelector('#sheetPage').getBoundingClientRect().width-document.querySelector('#schematic').clientWidth+30)<.2)
+    const w=await box()
+    const x=Math.round(host.x+host.width*.4),y=Math.round(host.y+host.height*.55)
+    await page.mouse.move(x,y);await page.mouse.wheel(0,-200)
+    await page.waitForFunction(width=>document.querySelector('#sheetPage').getBoundingClientRect().width>width*1.35,w.width)
+    const after=await box()
+    assert.ok(Math.abs((x-w.x)*after.width/w.width-(x-after.x))<2)
+    await page.keyboard.press('Control+0')
+    await page.waitForFunction(()=>document.querySelector('#sheetPage').getBoundingClientRect().height<=document.querySelector('#schematic').clientHeight)
+    await click('#pcbTab')
+    await page.unroute(sheet,respond)
+  })
   await click('#schTab')
   await click('#sheetPage [data-ref=D1]')
   assert.ok(await $('#stage3d').isHidden()&&await canvas.isVisible())
@@ -640,7 +754,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#stream .plan-history .plan-file small').filter({hasText:'BOM 1 行'}).waitFor()
   await overflow()
   // Replay a completed layout locally. Native JLC signoff has its own live test.
-  const report={layers:4,diffPairs:[{pos:'USB_DP',neg:'USB_DM'}],geometry:{stitchVias:12},
+  const report={layers:4,diffPairs:[{pos:'USB_DP',neg:'USB_DM'}],geometry:{stitchVias:12,review:{
+    nets:[{net:'USB_DP',lengthMm:11.53,minWidthMm:0.18,vias:0}],minGapMm:0.2,tidy:{removed:2,savedMm:0.4},
+    bypass:[{pin:'U1.1',ref:'C1',net:'VDD',mm:4}],parts:4,modelLinks:3,knownHeights:2,warnings:['检查 U1.1'] }},
     repairHistory:[{attempt:0,passed:false},{attempt:1,passed:true}]}
   await page.route('**/api/tasks',route=>route.fulfill({json:[{
     id:'layout-review',title:'USB-C 布局复核',status:'completed',progress:100,output:'',
@@ -654,6 +770,12 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.match(await $('#dock .task-skills').innerText(),/power-tree-usbc/)
   await overflow()
 
+  await click('#dock [data-id=layout-review] [data-jump]')
+  await click('#stream .layout-review summary')
+  assert.match(await $('#stream .layout-review').innerText(),/U1.1 · VDD → C1 · 4 mm/)
+  assert.match(await $('#stream .layout-review').innerText(),/USB_DP/)
+  await overflow()
+  await click('#rail [data-nav=launchpad]')
   // Real upload, canvas gestures and revision APIs, with no native EDA or model calls.
   const passive=(ref,value,x,y,part='')=>`(footprint "${ref[0]}_0603" (at ${x} ${y})(layer "F.Cu")
     (property "Reference" "${ref}")(property "Value" "${value}")(property "LCSC" "${part}")
@@ -837,6 +959,39 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#diffBtn')
   await $('#diffBadge').filter({hasText:'移动 1'}).waitFor()
   await sizes()
+  await t.test('v07 narrow and wide editing viewport',async()=>{
+    for(const width of [1180,1920,1440]){
+      await page.setViewportSize({width,height:900});await frame();await overflow()
+    }
+  })
+  await t.test('v07 keyboard wire command',async()=>{
+    await page.keyboard.press('w')
+    assert.equal(await $('[data-tool=W]').evaluate(b=>b.classList.contains('active')),true)
+  })
+  await t.test('v07 Escape cancels transient route',async()=>{
+    await page.keyboard.press('Escape')
+    await $('[data-tool=V].active').waitFor()
+    await rev('rev-006')
+  })
+  await t.test('v07 drag command',async()=>{
+    await page.keyboard.press('g')
+    assert.equal(await $('[data-tool=G]').evaluate(b=>b.classList.contains('active')),true)
+    await page.keyboard.press('Escape')
+  })
+  await t.test('v07 undo keeps an auditable revision',async()=>{
+    await page.keyboard.press('Control+z')
+    await rev('rev-007')
+  })
+  await t.test('v07 redo restores the original snapshot',async()=>{
+    await page.keyboard.press('Control+y')
+    await rev('rev-008')
+    const rows=await page.evaluate(async()=>await (await fetch('/api/projects/'+document.querySelector('#revSelect').dataset.project+'/revisions')).json())
+    assert.equal(rows.at(-1).sha256,rows.find(r=>r.id==='rev-006').sha256)
+  })
+  await t.test('v07 storage and zero horizontal overflow',async()=>{
+    assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/sk-integration|mock-backup/)
+    await overflow()
+  })
   assert.deepEqual(pageErrors,[])
   assert.equal(pageErrors.length,0)
   console.log(JSON.stringify({overflowPx:0,widths:[1600,1440,1024],canvas:stats.slice(0,2),parallel:2,pageErrors}))

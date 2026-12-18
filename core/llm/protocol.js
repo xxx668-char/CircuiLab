@@ -5,10 +5,12 @@ export async function invokeStructuredStep(invoke,{signal,reasoningEffort='mediu
     signal?.throwIfAborted()
     try{
       const response=await invoke({tier,reasoningEffort,signal,schema})
+      if(response?.choices?.[0]?.finish_reason==='length'||response?.stop_reason==='max_tokens')throw Error('模型输出被截断')
       const msg=response?.choices?.[0]?.message??response
+      if(msg?.tool_calls?.length>1)throw Error('一次仅接受一项工程操作')
       const text=msg?.tool_calls?.[0]?.function?.arguments??msg?.content??msg
       const data=typeof text==='string'?JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1)):text
-      if(!data?.summary||typeof data.summary!=='string')throw Error('模型未返回工程结论')
+      if(!data?.summary||typeof data.summary!=='string'||!data.summary.trim())throw Error('模型未返回工程结论')
       return data
     } catch(e){
       if(signal?.aborted||e.name==='AbortError'||tier==='json'||[401,403,429].includes(e.status)||shouldFailover?.(e))throw e
@@ -30,6 +32,7 @@ export async function readCompletion(response,onDelta){
     const data=line.slice(5).trim()
     if(!data||data==='[DONE]')return
     const event=JSON.parse(data)
+    if(event.choices?.[0]?.finish_reason==='length'||event.delta?.stop_reason==='max_tokens')throw Error('模型输出被截断')
     if(event.type==='error')throw Error('模型流式请求失败')
     if(event.content_block?.type==='tool_use'&&toolIndex===undefined){
       toolIndex=event.index
@@ -37,6 +40,7 @@ export async function readCompletion(response,onDelta){
     }
     const delta=event.choices?.[0]?.delta??event.delta
     const text=delta?.content??delta?.text??event.content_block?.text??''
+    if(delta?.tool_calls?.length>1||delta?.tool_calls?.[0]?.index>0||event.content_block?.type==='tool_use'&&event.index!==toolIndex)throw Error('一次仅接受一项工程操作')
     const fragment=delta?.tool_calls?.[0]?.function?.arguments??
       (toolIndex===undefined||event.index===toolIndex?delta?.partial_json:'')??''
     content+=text

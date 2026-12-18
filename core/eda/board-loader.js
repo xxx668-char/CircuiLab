@@ -90,7 +90,7 @@ export function parseKicad(text,name='板图.kicad_pcb'){
     }
     if(o[0]==='via'){
       const [x,y]=xy(o,'at'),w=+val(o,'size')
-      b.vias.push({x,y,w,h:w,drill:+val(o,'drill'),layer:'ALL',round:true,net:net(o)})
+      b.vias.push({locked:o.includes('locked')||val(o,'locked')==='yes',x,y,w,h:w,drill:+val(o,'drill'),layer:'ALL',round:true,net:net(o)})
     }
   }
   return finish(b)
@@ -171,7 +171,7 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     if(type==='PAD')pad(d)
     if(type==='VIA'){
       const w=mm(d.viaDiameter)
-      b.vias.push({x:mm(d.centerX),y:-mm(d.centerY),w,h:w,net,layer:'ALL',round:true,drill:mm(d.holeDiameter)})
+      b.vias.push({locked:!!d.locked||!!d.viaType&&d.viaType!=='NORMAL',index,x:mm(d.centerX),y:-mm(d.centerY),w,h:w,net,layer:'ALL',round:true,drill:mm(d.holeDiameter)})
     }
     if(type==='LINE'){
       const x1=mm(d.startX),y1=-mm(d.startY),x2=mm(d.endX),y2=-mm(d.endY)

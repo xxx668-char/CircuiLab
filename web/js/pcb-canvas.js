@@ -1,10 +1,11 @@
+import {planCopper} from './copper.js'
 import {pointDistance,selectBox,clearance,inBox} from './geometry.js'
 export const colors={TOP:'#C05241',BOTTOM:'#3F76B3',INNER_1:'#389282',INNER_2:'#9A8542',pad:'#C8A25A',silk:'#8C9BAE',outline:'#94A3B8',alert:'#E05252'}
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
-export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveComponent,onClearDiff}){
+export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveComponent,onClearDiff,toast}){
   const ctx=canvas.getContext('2d'),mc=mini.getContext('2d')
   let board,W,H,s=1,ox=0,oy=0,dirty=false,mode='V',focus='',target,drag,ruler,region,space,diff
-  let components=new Map()
+  let components=new Map(),wire,preview
   let single=false,active='TOP',hidden=new Set(),cursor=[0,0],miniMap
   const lod=()=>s<6?'overview':s<=18?'mid':'detail'
   canvas.getLodLevel=lod
@@ -190,6 +191,18 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
       ctx.fillRect(x1,y1,x2-x1,y2-y1);ctx.strokeRect(x1,y1,x2-x1,y2-y1)
     }
     let telemetry=''
+    if(wire){
+      const a=board.pads[wire.index]
+      ctx.strokeStyle='#18beb8';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(a.x,a.y)
+      if(wire.via)ctx.lineTo(wire.via.x,wire.via.y)
+      ctx.lineTo(...cursor);ctx.stroke()
+      telemetry=a.net+' · 选择终点 · V 换层'
+    }
+    if(preview){
+      telemetry=preview.error||'松开保存 · '+preview.paths.length+' 段'
+      ctx.strokeStyle='#1ac5ae'
+      for(const t of preview.paths||[]){ctx.lineWidth=t.width;ctx.beginPath();trace(ctx,[[t.x1,t.y1],[t.x2,t.y2]]);ctx.stroke()}
+    }
     if(drag?.comp){
       const {comp,pads,dxMm,dyMm}=drag
       ctx.save()
@@ -242,13 +255,14 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     if(comp&&!drag&&board.id!=='large-150')return onMoveComponent?.({ref:comp.ref,dxMm:0,dyMm:0,rotateDeg:90})
   }
   function cancelDrag(){
+    preview=null
     if(drag?.point)region=null
     drag=null
     invalidate()
   }
   function tool(k){
     cancelDrag()
-    mode=k;ruler=null;onMode(k)
+    wire=preview=null;mode=k;ruler=null;onMode(k)
     canvas.style.cursor=k==='D'?'move':k==='V'?'default':'crosshair'
   }
   canvas.oncontextmenu=e=>e.preventDefault()
@@ -267,6 +281,22 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     if(mode==='B'){spotlight('');drag={point};return}
     if(mode==='M'){ruler=ruler?.length===1?[ruler[0],point]:[point];invalidate();return}
     const [x,y]=point,hit={x1:x,y1:y,x2:x,y2:y}
+    if(mode==='W'||mode==='G'){
+      if(board.id==='large-150')return toast('当前为只读板图')
+      if(mode==='W'){
+        const pad=board.pads.findIndex(p=>visible(p)&&p.net&&inBox(p,hit))
+        if(pad<0)return toast('请选择带网络的焊盘')
+        if(!wire){wire={kind:'wire',index:pad};invalidate();return}
+        const copper={...wire,to:pad}
+        try{planCopper(board,copper)}catch(err){return toast(err.message)}
+        tool('V');onMoveComponent({copper});return
+      }
+      const via=board.vias.findIndex(p=>visible(p)&&inBox(p,hit))
+      const index=via>=0?via:board.tracks.findIndex(t=>visible(t)&&pointDistance(x,y,t)<t.width/2+3/s)
+      if(index<0)return toast('请选择走线或过孔')
+      drag={start:point,copper:{kind:via>=0?'via':'track',index,shove:e.shiftKey}}
+      return
+    }
     if(mode==='D'){
       const comp=board.components.find(p=>visible(p)&&inBox(p,hit))
       spotlight(comp?.ref||'',comp)
@@ -282,6 +312,13 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
   canvas.onpointermove=e=>{
     if(!e.isPrimary)return
     cursor=world(e.offsetX,e.offsetY)
+    if(wire)invalidate()
+    if(drag?.copper){
+      const scale=e.altKey?20:4
+      const [dx,dy]=cursor.map((v,i)=>Math.round((v-drag.start[i])*scale)/scale)
+      Object.assign(drag.copper,{dx,dy})
+      try{preview=planCopper(board,drag.copper)}catch(err){preview={error:err.message}}
+    }
     if(drag?.pan){
       const x=e.offsetX-drag.x,y=e.offsetY-drag.y
       if(space&&(x!==ox||y!==oy))space.moved=true
@@ -302,6 +339,13 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
   }
   canvas.onpointerup=async e=>{
     if(!e.isPrimary||!drag)return
+    if(drag.copper){
+      const {copper}=drag,plan=preview
+      drag=preview=null;invalidate()
+      if(plan?.error)return toast(plan.error)
+      if(plan)return onMoveComponent({copper})
+      return
+    }
     const {comp,dxMm,dyMm,point}=drag
     drag=null;invalidate()
     if(point&&region){onScope(selectBox(board,region));tool('V')}
@@ -328,7 +372,8 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
       if(!e.repeat)space={start:performance.now(),moved:!!drag}
     }
     if(e.repeat)return
-    if(['V','M','B','D'].includes(k))tool(k)
+    if(wire&&k==='V'){wire.via={x:cursor[0],y:cursor[1]};invalidate();return}
+    if(['V','M','B','D','W','G'].includes(k))tool(k)
     if((k==='K'||k==='F')&&!drag)fit()
     if(k==='R')rotateSelected()
     if(k==='S'&&e.shiftKey)api.toggle()

@@ -15,7 +15,7 @@ function semaphore(limit) {
       waiting.shift()()
     }
   }
-  return async (fn,signal) => {
+  async function take(signal){
     signal?.throwIfAborted()
     await new Promise((resolve,reject)=>{
       const cancel = () => {
@@ -27,16 +27,33 @@ function semaphore(limit) {
       waiting.push(start)
       pump()
     })
-    try { signal?.throwIfAborted(); return await fn() }
-    finally { active--; pump() }
+  }
+  return async (fn,signal) => {
+    await take(signal)
+    let held=true
+    const yieldSlot=async wait=>{
+      held=false;active--;pump()
+      const result=await wait()
+      await take(signal)
+      held=true
+      signal?.throwIfAborted()
+      return result
+    }
+    try { signal?.throwIfAborted(); return await fn(yieldSlot) }
+    finally { if(held){active--;pump()} }
   }
 }
 export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'projects'),maxConcurrent=4,edaConcurrency=1}) {
   const acquire = semaphore(maxConcurrent), withEdaLock = semaphore(edaConcurrency)
+  // Only the latest live drawing is retained per task. Never duplicate SVGs
+  // in the task history, trace or event log.
+  const frames=new Map()
   const jobs = new Map(), store = createProjectStore(dataDir)
   const snapshot = j => structuredClone(j.state)
   const isBusy=workspace=>[...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir))
-  for (const state of store.tasks()) jobs.set(state.id,{state,events:[{type:'end',task:state}],listeners:new Set()})
+  for(const state of store.tasks()){
+    jobs.set(state.id,{state,events:[{type:'end',task:state}],listeners:new Set()})
+  }
   function start(meta, worker, sensitive = []) {
     const id = meta.id ?? randomUUID()
     if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id) || jobs.has(id)) throw Error('任务编号无效或重复')
@@ -44,7 +61,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     const controller = new AbortController(), signal = controller.signal
     const {attachments:files=[],metrics,request}=meta
     const state = clean({id,title:meta.title||'工程任务',boardId:meta.boardId,mode:meta.mode,scope:meta.scope,
-      requireApproval:meta.requireApproval===true,attachments:files.map(a=>a.info),
+      canPause:meta.mode==='design',canSteer:meta.canSteer===true,requireApproval:meta.requireApproval===true,attachments:files.map(a=>a.info),
       created:Date.now(),status:'queued',progress:0,steps:[],output:''})
     const root=typeof projectsRoot==='function'?projectsRoot():projectsRoot
     const continuing=meta.continueInWorkspace===true
@@ -58,6 +75,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     state.projectId=previous?.projectId||previous?.id||id
     const history=conversation(workspace)
     const {revision,revisionDir}=nextRevision(workspace)
+    atomicWrite(path.join(revisionDir,'pending'),'1')
     state.revision=revision
     const recent=history.slice(-8).map(t=>t.role+' '+t.content.slice(0,1000)).join('\n')
     const append=(role,content)=>appendConversation(workspace,{role,content,revision,taskId:id},clean)
@@ -75,6 +93,15 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     jobs.set(id,job)
     function emit(type,patch={}) {
       if (signal.aborted && type!=='end') return
+      if(type==='frame'){
+        const frame={type,...clean(patch),serial:randomUUID()}
+        frames.delete(id)
+        frames.set(id,frame)
+        if(frames.size>12)frames.delete(frames.keys().next().value)
+        for(const fn of job.listeners)fn(frame)
+        return
+      }
+      if(type==='replan'||type==='end'&&state.status==='completed')frames.delete(id)
       const safe = clean(patch)
       if (type==='delta') state.output += safe.text
       else Object.assign(state,safe)
@@ -83,6 +110,16 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       job.events.push(event)
       for(const fn of job.listeners) fn(event)
     }
+    // Persist a non-executable recovery card. A restart must never retry a
+    // model call, approve a plan or publish a pending board on its own.
+    function recoverable(){
+      if(!state.canSteer||!request)return
+      const {id,title,mode,workspaceDir,projectId,revision,created}=state
+      store.saveTask(clean({id,title,mode,workspaceDir,projectId,revision,created,ended:Date.now(),
+        progress:state.progress,status:'failed',steps:[],output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
+        checkpoint:state.checkpoint,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
+    }
+    recoverable()
     const trace=[]
     function save(name,value){
       const data=clean(value)
@@ -95,6 +132,35 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     }
     const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
       images:files.flatMap(a=>a.visionInputs??[]),withEdaLock:fn=>withEdaLock(fn,signal)}
+    const replan=Error('按补充要求更新方案')
+    const addNote=note=>{
+      if(!note)return
+      append('user',note)
+      context.note=state.note=[context.note,clean(note)].filter(Boolean).join('\n')
+      recoverable()
+    }
+    job.pause=()=>emit('pause-request',{pauseRequested:true})
+    context.checkpoint=async (stage,{final=false}={})=>{
+      signal.throwIfAborted()
+      if(final)state.canPause=false
+      if(!state.pauseRequested)return
+      const gate=Promise.withResolvers()
+      job.resume=gate.resolve
+      signal.addEventListener('abort',gate.resolve,{once:true})
+      const note=await context.yieldSlot(async()=>{
+        emit('paused',{status:'paused',pauseRequested:false,checkpoint:stage})
+        recoverable()
+        trace.push({node:'pause',status:'done',summary:stage})
+        persist()
+        const answer=await gate.promise
+        signal.removeEventListener('abort',gate.resolve)
+        signal.throwIfAborted()
+        emit('queued',{status:'queued',checkpoint:null})
+        return answer
+      })
+      emit('resume',{status:'running'})
+      if(note){addNote(note);throw replan}
+    }
     const graph=createStateGraph({initialState:'plan',onTransition:event=>trace.push(event),nodes:{
       async plan(){
         context.plan=state.plan=clean(buildPlan(state,metrics,request))
@@ -108,7 +174,23 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         return {summary:state.plan.summary,next:'execute',pause:true}
       },
       async execute(){
-        context.result=await worker(context)
+        for(;;){
+          try{
+            await context.checkpoint('方案就绪')
+            context.result=await worker(context)
+            break
+          }catch(e){
+            if(e!==replan)throw e
+            // Preserve the abandoned draft without publishing it or reusing its files.
+            const dir=path.join(revisionDir,'draft-'+randomUUID())
+            fs.mkdirSync(dir)
+            for(const name of ['board','agent']){
+              const src=path.join(revisionDir,name)
+              if(fs.existsSync(src))fs.renameSync(src,path.join(dir,name))
+            }
+            emit('replan',{canPause:true,progress:0,steps:[],replans:(state.replans||0)+1})
+          }
+        }
         return {next:'verify',summary:context.result?.summary||'执行完成'}
       },
       verify(){
@@ -122,6 +204,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         return {next:'archive',summary:'复核完成'}
       },
       archive(){
+        save('plan.md',planMarkdown(state.plan))
         save('report.md',['# '+state.title,context.note&&'补充说明 · '+context.note,
           context.result?.summary||'任务完成',JSON.stringify(context.result?.artifact)].filter(Boolean).join('\n\n'))
         return {summary:'报告已归档'}
@@ -136,6 +219,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       state.status=gate?'awaiting_approval':'queued'
       persist()
       if(gate){
+        state.pauseRequested=false
         job.resume=gate.resolve
         signal.addEventListener('abort',gate.resolve,{once:true})
       }
@@ -144,11 +228,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         const note=await gate.promise
         signal.removeEventListener('abort',gate.resolve)
         signal.throwIfAborted()
-        context.note=state.note=clean(note)
-        if(context.note)append('user',context.note)
+        addNote(note)
         emit('queued',{status:'queued'})
       }
-      await acquire(async()=>{
+      await acquire(async yieldSlot=>{
+        context.yieldSlot=yieldSlot
         emit('resume',{status:'running'})
         await graph.run(context,{signal,resumeAt})
       },signal)
@@ -160,6 +244,9 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       .then(out=>{
         const steps = state.steps.map(s=>['active','retry'].includes(s.status)? {...s,status:'stopped'}:s)
         Object.assign(state,clean({...out,steps,output:state.output,ended:Date.now()}))
+        if(state.status==='failed'&&state.canSteer&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
+        state.canPause=state.pauseRequested=false
+        job.pause=null
         job.controller=null
         job.resume=null
         try{
@@ -178,13 +265,20 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       })
     return {id,done:job.done,workspaceDir:workspace}
   }
-  return {start,withEdaLock,isBusy,list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
+  return {start,withEdaLock,isBusy,frame:id=>frames.get(id),list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
     workspaceDirs:()=>Array.from(jobs.values(),j=>j.state.workspaceDir),
     get:id=>jobs.has(id)?snapshot(jobs.get(id)):null,
+    pause(id){
+      const j=jobs.get(id)
+      if(!j?.controller||j.controller.signal.aborted||!j.state.canPause||j.state.pauseRequested||j.state.status!=='running')return false
+      j.pause()
+      return true
+    },
     approve(id,{note=''}={}){
       const j=jobs.get(id)
       if(!j?.resume||j.controller.signal.aborted)return false
       if(typeof note!=='string'||note.length>4000)throw Error('补充说明最多 4000 字')
+      if(j.state.status==='paused'&&note.trim()&&(!j.state.canSteer|| (j.state.replans||0)>=3))throw Error('当前仅支持继续原方案')
       j.resume(note.trim())
       j.resume=null
       return true

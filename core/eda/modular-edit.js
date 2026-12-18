@@ -131,7 +131,7 @@ export function applyComponentMove(input,{ref,dxMm=0,dyMm=0,rotateDeg=0},opts={}
     if(![dxMm,dyMm,rotateDeg].every(Number.isFinite))throw Error('位移或角度无效')
     const x=c.x+b.origin.x+dxMm,y=c.y+b.origin.y+dyMm,angle=-c.angle+rotateDeg
     let i=0
-    const updated=kicad?forms(text,(s,key)=>{
+    let updated=kicad?forms(text,(s,key)=>{
       if(!['footprint','module'].includes(key)||b.components[i++]!==c)return s
       return forms(s,(raw,type)=>{
         if(type==='at')return '(at '+[x,y,angle].map(num).join(' ')+')'
@@ -145,6 +145,34 @@ export function applyComponentMove(input,{ref,dxMm=0,dyMm=0,rotateDeg=0},opts={}
         return {...d,x:x/.0254+u*Math.cos(a)-v*Math.sin(a),y:-y/.0254+u*Math.sin(a)+v*Math.cos(a),angle:(d.angle||0)+rotateDeg}
       }
     })
+    if(opts.follow){
+      const next=parseBoardText(updated,opts.name||'revision.epcb2')
+      const moves=b.pads.filter(p=>p.ref===ref&&p.net).flatMap(p=>{
+        const q=next.pads.find(q=>q.ref===ref&&q.num===p.num&&q.net===p.net)
+        return q?[{p,q}]:[]
+      })
+      const replacements=new Map()
+      for(const t of b.tracks){
+        const hit=i=>moves.find(({p})=>p.net===t.net&&(p.layer==='ALL'||p.layer===t.layer)&&Math.hypot(p.x-t['x'+i],p.y-t['y'+i])<.001)
+        const a=hit(1),z=hit(2)
+        if(!a&&!z)continue
+        if(t.locked||!['TOP','BOTTOM'].includes(t.layer))throw Error('跟线涉及锁定或内层走线')
+        const x1=a?.q.x??t.x1,y1=a?.q.y??t.y1,x2=z?.q.x??t.x2,y2=z?.q.y??t.y2
+        const d=Math.min(Math.abs(x2-x1),Math.abs(y2-y1))
+        const u=x1+Math.sign(x2-x1)*d,v=y1+Math.sign(y2-y1)*d
+        const paths=[{...t,x1,y1,x2:u,y2:v},{...t,x1:u,y1:v,x2,y2}].filter(p=>Math.hypot(p.x2-p.x1,p.y2-p.y1)>.001)
+        if(!paths.length)throw Error('跟线后端点重合')
+        replacements.set(t.index,paths)
+      }
+      const ids=new Set(replacements.keys()),paths=[...replacements.values()].flat()
+      const obs=[...b.tracks.filter(p=>!ids.has(p.index)),...next.pads,...next.holes,...next.vias,...paths]
+      for(const p of paths)if(obs.some(o=>o.net!==p.net&&(!o.layer||o.layer==='ALL'||o.layer===p.layer)&&clearance(p,o)<.18))
+        throw Error('跟线路径与相邻铜箔冲突，请先调整走线')
+      for(const net of new Set(paths.map(p=>p.net))){
+        updated=serializeRoute(updated,kicad,b,ids,paths.filter(p=>p.net===net),[],net)
+        ids.clear()
+      }
+    }
     return {updated,changed:1,validate(post){
       const moved=post.components.find(p=>p.ref===ref),gap=opts.clearanceMm??.15
       if(!moved||Math.hypot(moved.x+post.origin.x-x,moved.y+post.origin.y-y)>1e-5||Math.abs(moved.angle+angle)>1e-5)return false
@@ -232,6 +260,29 @@ export function applyScopedReroute(input,{net,widthMm,layer},opts={}){
       const gap=opts.clearanceMm??.15
       return paths.every(t=>include(t.x1,t.y1)&&include(t.x2,t.y2)&&obs.every(p=>p.layer!==t.layer&&p.layer!=='ALL'||clearance(t,p)>=gap-1e-6))&&
         vias.every(v=>obs.every(p=>clearance({x1:v.x,y1:v.y,x2:v.x,y2:v.y,width:v.diam},p)>=gap))
+    }}
+  })
+}
+
+import {planCopper} from '../../web/js/copper.js'
+export function applyCopper(input,action,opts){
+  return isolated(input,opts,(b,text,kicad)=>{
+    const {paths,vias,ids,via}=planCopper(b,action)
+    const deleted=new Set(ids)
+    if(via!==null){
+      let i=0
+      if(kicad)text=forms(text,(s,k)=>k==='via'&&i++===via?'':s)
+      else deleted.add(b.vias[via].index)
+    }
+    const nets=new Set(paths.map(t=>t.net))
+    if(!nets.size)throw Error('没有有效走线')
+    for(const net of nets){
+      text=serializeRoute(text,kicad,b,deleted,paths.filter(t=>t.net===net),vias.filter(v=>v.net===net),net)
+      deleted.clear()
+    }
+    return {updated:text,changed:paths.length,validate(post){
+      return post.tracks.length===b.tracks.length-ids.length+paths.length&&post.vias.length===b.vias.length+vias.length-Number(via!==null)&&
+        paths.every(t=>post.tracks.some(q=>q.layer===t.layer&&q.net===t.net&&['x1','y1','x2','y2','width'].every(k=>Math.abs(q[k]-t[k])<.0001)))
     }}
   })
 }

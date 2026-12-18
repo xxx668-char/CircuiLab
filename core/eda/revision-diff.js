@@ -89,7 +89,7 @@ export function listProjectRevisions(workspace){
       continue
     }
     const task=JSON.parse(read(dir,'project.circuilab.json')??'{}')
-    if(task.status&&task.status!=='completed')continue
+    if(task.status&&task.status!=='completed'||!task.status&&!metadata&&read(dir,'pending'))continue
     add(id,file,JSON.parse(metadata??'{}'),task)
   }
   return result.sort((a,b)=>a.revision-b.revision)

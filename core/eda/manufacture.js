@@ -9,14 +9,14 @@ import {box,clearance,edges} from '../../web/js/geometry.js'
 
 // Offline shortlist, in 0402 / 0603 / 0805 order. A suggestion never changes a BOM assignment.
 const sizes=['0402','0603','0805']
-const passives={
+export const passives={
   '1k':['C11702','C21190','C17513'],'4.7k':['C25900','C23162','C17673'],
   '5.1k':['C25905','C23186','C27834'],'10k':['C25744','C25804','C17414'],
   '100k':['C25741','C25803','C149504'],'100nf':['C1525','C14663','C49678'],
   '10uf':['C15525','C19702','C15850'],'22pf':['C1555','C1653','C1804'],
   '1uf':['C52923','C15849','C28323']
 }
-const devices=new Map([
+export const devices=new Map([
   ['AMS1117-3.3','C6186'],['STM32F103C8T6','C8734'],['TYPE-C-16P','C165948'],
   ['CH340C','C84681'],['1N5819','C110032'],['SS34','C8678'],['LED0603','C2286 / C965799']
 ])
@@ -237,7 +237,7 @@ export async function exportManufacturingPack({workspace,board,text,name=board.n
       const bytes=fs.readFileSync(file(name))
       return {name,size:bytes.length,sha256:sha256(bytes)}
     })
-    const manifest={packId,createdAt,boardName:path.basename(name),...native,dfmSummary:dfm.summary,files}
+    const manifest={packId,createdAt,revision:board.revision,pcbHash:text?sha256(text):null,verified:!!text&&board.proof?.verified===true&&board.proof.hash===sha256(text),boardName:path.basename(name),...native,dfmSummary:dfm.summary,files}
     const serialized=JSON.stringify(manifest,null,2),manifestSha256=sha256(serialized)
     atomicWrite(file('manifest.json'),serialized)
     if(sha256(fs.readFileSync(file('manifest.json')))!==manifestSha256)throw Error('制造包清单校验失败')

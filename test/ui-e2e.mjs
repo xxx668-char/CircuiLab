@@ -81,9 +81,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.7.6')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.7.6')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.7.6'})
+  assert.equal(await $('.brand small').innerText(),'v0.7.7')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.7.7')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.7.7'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)

@@ -1,4 +1,4 @@
-# CircuiLab v0.7.6
+# CircuiLab v0.7.7
 
 [![Windows CI](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml/badge.svg)](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml)
 
@@ -11,7 +11,7 @@ CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.
 
 ## Quick start
 
-**Windows x64 portable (no Node.js needed):** download and extract the [v0.7.6 portable ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6), then double-click `CircuiLab.exe` inside the extracted folder. Keep the folder intact. That published ZIP does not bundle the demos: download the [normal board](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-ok.kicad_pcb) and [narrow board](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-narrow.kicad_pcb) separately. Portable builds made from this source include both under `examples/circuilab-kicad-demo/` next to the executable.
+**Windows x64 portable (no Node.js needed):** download and extract the [v0.7.7 portable ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7), then double-click `CircuiLab.exe` inside the extracted folder. Keep the folder intact. The two no-key KiCad demo boards and their guide are included in `examples/circuilab-kicad-demo/` next to the executable.
 
 **From source:** install Node.js 22.18 or later and run these commands from the repository root.
 
@@ -32,7 +32,7 @@ Generated design preview of a four-layer USB-C 5 V to 3.3 V power board. The 3D 
 
 ## Status
 
-CircuiLab is under active development. The current release (v0.7.6) covers
+CircuiLab is under active development. The current release (v0.7.7) covers
 module design, schematic and PCB generation for JLCEDA Pro and KiCad,
 manual-edit diff and rollback, 3D enclosure fit checks, and DFM delivery packs.
 
@@ -62,13 +62,13 @@ See the [full benchmark report](benchmarks/RESULTS.md) for per-pin distances, va
 
 [从命令行启动 AI 画板、观看进度与检查交付](CLI.md)
 
-## 试用 0.7.6
+## 试用 0.7.7
 
 DeepSeek 官方配置只保留最新 Flash，使用官方模型 ID `deepseek-flash`。已保存的官方配置在读取时自动更新。拉取模型只查询列表，测试连接会发送一条简短请求。
 
 [原理图操作与 0.7.2 验证报告](V072_VERIFICATION.md)
 
-- **Windows x64 便携版**：解压完整的 [v0.7.6 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6)，双击解压目录内的 `CircuiLab.exe`，不需要安装 Node.js。已发布的 v0.7.6 需要另存[正常示例板](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-ok.kicad_pcb)和[偏细示例板](https://raw.githubusercontent.com/xxx668-char/CircuiLab/v0.7.6/examples/circuilab-kicad-demo/circuilab-demo-narrow.kicad_pcb)；用本源码新打的便携包在 EXE 旁的 `examples/circuilab-kicad-demo/` 内自带这两份板图。
+- **Windows x64 便携版**：解压完整的 [v0.7.7 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7)，双击解压目录内的 `CircuiLab.exe`，不需要安装 Node.js。EXE 旁的 `examples/circuilab-kicad-demo/` 自带两份免密钥示例板和操作说明。
 - **源码版**：先安装 Node.js 22.18 或更高版本，在仓库根目录运行 `npm.cmd ci`，再双击 `start-circuilab.bat` 启动桌面版。
 - **免密钥试跑**：分别打开两份示例板，在「交付与 DFM」中检查线宽：正常板 0.20 mm 通过，偏细板 0.10 mm 不通过。关闭原生 Gerber 和 STEP 选项后可以导出本地报告。详见[示例说明](examples/circuilab-kicad-demo/)。
 

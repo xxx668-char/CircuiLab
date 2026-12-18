@@ -1,6 +1,8 @@
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
 import {applyCopper} from '../core/eda/modular-edit.js'
 import {checkEdit,snapshot,evidence,revisionPath} from '../core/eda/revision-proof.js'
+import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
+import {errorResult} from '../core/agent/contracts.js'
 import http from 'node:http'
 import {once} from 'node:events'
 import path from 'node:path'
@@ -82,7 +84,8 @@ function enclosureFit(workspace,board,body,bom){
   return {shell:{...report.shell,previewPositions},fit:report.fit}
 }
 
-export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,projectsRoot,smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
+export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,verifyNative,projectsRoot,
+  pcbHarness={token:process.env.CIRCUILAB_HARNESS_TOKEN,projectId:process.env.CIRCUILAB_HARNESS_PROJECT_ID},smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
   const providerStore=createProviderStore(dataDir)
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
@@ -264,9 +267,23 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
-        const limitMiB=url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
+        const limitMiB=url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
         for await(const part of req){if((size+=part.length)>limitMiB*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
+      }
+      if(req.method==='POST'&&url==='/api/pcb/run-task'){
+        if(!isHarnessAuthorized(req.headers.authorization,pcbHarness.token)||!pcbHarness.projectId)
+          return send(errorResult('HARNESS_UNAUTHORIZED','input','Harness 本地授权无效'),403)
+        if(!body||Object.keys(body).some(key=>key!=='operation')||!['inspect','verify'].includes(body.operation))
+          return send(errorResult('INVALID_PCB_TASK','input','仅接受 inspect 或 verify'),400)
+        try{
+          const prior=project(pcbHarness.projectId)
+          const result=await runPcbTask({operation:body.operation,source:latest(prior),workspace:prior.workspace,
+            signal:AbortSignal.timeout(120000),withEdaLock:tasks.withEdaLock,verifyNative})
+          return send(result)
+        }catch{
+          return send(errorResult('PCB_TASK_FAILED','environment','检查绑定的工程和本机 EDA 状态'),400)
+        }
       }
       const skill=url.match(/^\/api\/skills\/([^/]+)$/)
       if(req.method==='GET'&&skill)return send(skills.get(decodeURIComponent(skill[1])))
@@ -410,7 +427,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:saved})
+              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:saved,verifyNative})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },sensitive)

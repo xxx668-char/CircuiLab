@@ -306,7 +306,7 @@ test('built-in tools calculate over both real stdio transports and reject invali
   }
 })
 
-test('preset installation discovers persisted tools and ReAct uses the read-only thermal check',async t=>{
+test('preset installation retains direct thermal checks outside the PCB tool interface',async t=>{
   const dataDir=temp(t),registry=createMcpRegistry({dataDir})
   const [preset]=registry.listPresets()
   assert.equal(preset.installed,false)
@@ -322,10 +322,12 @@ test('preset installation discovers persisted tools and ReAct uses the read-only
   assert.equal(mcpRegistry.listPresets()[0].installed,true)
   const tool='mcp:'+id+':ldo_thermal_check'
   const result=await runReActAgent({mcpRegistry,prompt:'检查温升',client:({prompt,observations})=>{
-    assert.ok(prompt.includes(tool))
+    assert.ok(!prompt.includes(tool))
     return observations.length?{summary:'完成'}:{tool,args:{vin:12,vout:3.3,currentMa:300},summary:'估算温升'}
   }})
-  assert.equal(JSON.parse(result.observations[0].detail).structuredContent.status,'overheat')
+  assert.equal(JSON.parse(result.observations[0].detail).code,'TOOL_NOT_AUTHORIZED')
+  const direct=await mcpRegistry.callTool(id,'ldo_thermal_check',{vin:12,vout:3.3,currentMa:300})
+  assert.equal(direct.structuredContent.status,'overheat')
 })
 test('MCP preset routes report installed state and return public discovery results',async t=>{
   const {api}=await serverFor(t)

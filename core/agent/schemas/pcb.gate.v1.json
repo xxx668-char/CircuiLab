@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuilab.org/schemas/pcb.gate.v1.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcb.gate.v1"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "enum": [
+              "format",
+              "geometry",
+              "native"
+            ]
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 3,
+      "minItems": 3
+    },
+    "violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "actual": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "required": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "hint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 220
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "target",
+          "actual",
+          "required",
+          "hint"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 10
+    },
+    "violation_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "snapshot_ref": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "plan_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "maxItems": 10
+    }
+  },
+  "required": [
+    "schema",
+    "passed",
+    "checks",
+    "violations",
+    "violation_total",
+    "snapshot_ref",
+    "artifact_refs"
+  ],
+  "additionalProperties": false
+}

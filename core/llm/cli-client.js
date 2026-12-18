@@ -62,7 +62,7 @@ export function cliInvoke({id,model,reasoningEffort='medium',signal,workspace,pr
   if(!cli)throw Error('未检测到所选命令行工具')
   return new Promise((resolve,reject)=>{
     const env={...process.env,TMP:workspace,TEMP:workspace}
-    for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','DEEPSEEK_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY'])delete env[key]
+    for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','DEEPSEEK_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY','CIRCUILAB_HARNESS_TOKEN'])delete env[key]
     if(cli.exe===process.execPath)env.ELECTRON_RUN_AS_NODE='1'
     else delete env.ELECTRON_RUN_AS_NODE
     let args,tmpFile

@@ -106,9 +106,9 @@ export async function listModels(opts){
 }
 
 const system='仅分析所给数据，不调用外部命令。用中文回复。'
-async function complete(c,{prompt,signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch},tier){
+async function complete(c,{prompt,signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch,responseSchema=schema},tier){
   if(!c.model)throw Error('请先设置模型名称')
-  const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(schema):'')
+  const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(responseSchema):'')
   const text=instruction+'\n'+prompt
   if(c.id)return cliInvoke({...c,prompt:text+(tier&&tier!=='tools'?'\n上次响应无效。仅输出单个完整 JSON 对象，必须提供字符串 summary，不使用 Markdown。':''),signal,workspace,onDelta})
   const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?prompt:text}]}
@@ -126,13 +126,13 @@ async function complete(c,{prompt,signal,workspace,onDelta,images=[],fetchImpl=g
     body.system=instruction
     body.max_tokens=tier?8192:64
     if(tier==='tools'){
-      body.tools=[{name:'engineering_result',input_schema:schema}]
+      body.tools=[{name:'engineering_result',input_schema:responseSchema}]
       body.tool_choice={type:'tool',name:'engineering_result'}
     }
   }else{
     if(tier&&c.reasoningEffort)body.reasoning_effort=c.reasoningEffort
     if(tier==='tools'){
-      body.tools=[{type:'function',function:{name:'engineering_result',parameters:schema}}]
+      body.tools=[{type:'function',function:{name:'engineering_result',parameters:responseSchema}}]
       body.tool_choice='required'
     }
     if(tier==='json')body.response_format={type:'json_object'}

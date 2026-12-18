@@ -1,5 +1,5 @@
 import path from 'node:path'
-import {checkEdit,snapshot} from '../core/eda/revision-proof.js'
+import {snapshot} from '../core/eda/revision-proof.js'
 import {Worker} from 'node:worker_threads'
 export function inspect(board,scope,signal){
   signal?.throwIfAborted()
@@ -21,14 +21,23 @@ function failoverNotice(ctx,{to}){
 }
 
 export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promptContext='',providerStore}={}){
-  const request=ctx.clean([opts.prompt,ctx.recent,JSON.stringify(ctx.plan.attachments),promptContext].join('\n'))
+  const attachments=(ctx.plan.attachments??[]).filter(a=>/\.(?:md|txt|pdf)$/i.test(a.name)&&
+    !/\(kicad_pcb|DOCHEAD|"tracks"\s*:|"pads"\s*:/.test(a.excerpt||'')).map(({detectedParts,excerpt})=>({
+    detectedParts:detectedParts?.slice(0,12),text:excerpt?.slice(0,400)})).slice(0,8)
+  const request=ctx.clean([opts.prompt.slice(0,4000),JSON.stringify(attachments),promptContext.slice(0,1800)].join('\n'))
   let requests=0
   const routing=[]
   const prepared=await prepareDesign({...ctx,lookup,userRequest:opts.prompt,prompt:request,target:opts.target&&opts.target!=='auto'?opts.target:(/kicad/i.test(opts.prompt)?'kicad':'auto'),
     layers:opts.layers,lockedLayers:opts.lockedLayers,profile:opts.boardProfile,componentPlan:opts.componentPlan&&ctx.clean(opts.componentPlan),
     client:opts.provider?async data=>{if(++requests>8)throw Error('设计请求超过预算')
-      return ctx.clean(await ask(opts,{...data,onRoute:route=>{routing.push(route);ctx.emit('route',{modelRoute:route})},signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),images:ctx.images,workspace:ctx.workspace,
-      role:'planner',providerStore,onFailover:event=>failoverNotice(ctx,event)}))}:undefined})
+      const raw=ctx.clean(await ask(opts,{...data,prompt:data.prompt+'\n只提供器件、网络及约束规格，不输出 CAD 文件或焊盘坐标。',
+        onRoute:route=>{routing.push(route);ctx.emit('route',{modelRoute:route})},signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),
+        workspace:ctx.workspace,role:'planner',providerStore,onFailover:event=>failoverNotice(ctx,event)}))
+      const spec=raw?.design??raw
+      if(spec?.pcb||spec?.schematic)throw Error('画板模型需要返回结构化器件和网络规格')
+      if(Array.isArray(spec?.parts))spec.parts=spec.parts.map(({x,y,pads,previewPads,footprintSource,...part})=>part)
+      return raw
+    }:undefined})
   if(opts.peerReview===true&&opts.provider&&prepared.design){
     const reviewPrompt='独立审图。仅输出 JSON summary，逐项检查电源、接口、必需引脚和需求遗漏。禁止执行操作。需求 '+opts.prompt+
       '\n设计 '+JSON.stringify(prepared.design.parts.map(({ref,part,pins,pinNames})=>({ref,part,pins,pinNames})))
@@ -42,7 +51,7 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
   prepared.plan.matchedSkills=matchedSkills
   return prepared
 }
-export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore}={}){
+export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore,verifyNative}={}){
   const {signal,emit,plan}=ctx
   const onFailover=event=>failoverNotice(ctx,event)
   if(opts.mode==='design'){
@@ -64,10 +73,9 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRe
     emit('step',{steps:[{node:'geometry',label:'计算铜箔间距与连通性',status:'done',detail:analysis,matchedSkills:plan.matchedSkills}]})
   }
   if(opts.provider){
-    const result=await runReActAgent({...ctx,options:opts,source,prompt:ctx.clean(opts.prompt),scope:opts.scope||{},mode:opts.mode,analysis,
-    skillContext:ctx.clean(promptContext),mcpRegistry,providerStore,onFailover})
+    const {check,...result}=await runReActAgent({...ctx,options:opts,source,prompt:ctx.clean(opts.prompt),scope:opts.scope||{},mode:opts.mode,
+      providerStore,onFailover,verifyNative})
     if(result.artifact){
-      const check=await checkEdit({root:ctx.workspace,file:result.artifact.file,dir:ctx.revisionDir,project:source.board.proof?.project,signal,withEdaLock:ctx.withEdaLock})
       result.verified=snapshot(ctx.workspace,ctx.revisionDir,result.artifact.file,{parent:source.board,check}).verified
       if(!result.verified)result.summary='未验证草稿 · '+result.summary
     }

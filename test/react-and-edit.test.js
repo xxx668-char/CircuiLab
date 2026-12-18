@@ -24,15 +24,15 @@ test('ReAct 三层降级、真实工具观察、只读边界和轮数上限',asy
   const result=await runReActAgent({source,client:({tier,observations})=>{
     tiers.push(tier)
     if(tier!=='json')return 'invalid'
-    if(!observations.length)return {summary:'检查',tool:'inspect_net_or_component',args:{ref:'R1'}}
+    if(!observations.length)return {summary:'检查',tool:'pcb_inspect'}
     if(observations.length===1)return {summary:'尝试写入',tool:'move_component_scoped',args:{ref:'R1',dxMm:2}}
     return {summary:'完成'}
   }})
-  assert.equal(JSON.parse(result.observations[0].detail).length,22)
+  assert.equal(JSON.parse(result.observations[0].detail).schema,'pcb.task.v1')
   assert.match(result.observations[1].error,/授权/)
   assert.deepEqual(tiers.slice(0,3),['tools','content','json'])
   let n=0
-  await assert.rejects(runReActAgent({source,maxTurns:12,client:()=>({summary:String(++n),tool:'inspect_board_scope'})}),/上限/)
+  await assert.rejects(runReActAgent({source,maxTurns:12,client:()=>({summary:String(++n),tool:'pcb_inspect'})}),/上限/)
   assert.equal(n,8)
 })
 test('移动和旋转的哈希、范围、锁定与原子回滚',async()=>{
@@ -151,18 +151,25 @@ test('离线结构化 KiCad 合成后回读网络与封装',async()=>{
 
 test('同一修订内移动、重布、回读和模型修复使用上一步的板图',async()=>{
   const workspace=temp(),source={text,name:'a.kicad_pcb',board:parseKicad(text)}
-  const actions=[
-    {tool:'move_component_scoped',args:{ref:'R1',dxMm:10}},
-    {tool:'move_component_scoped',args:{ref:'R1',dyMm:-3}},
-    {tool:'route_net_scoped',args:{net:'N',widthMm:.2}},
-    {tool:'inspect_net_or_component',args:{net:'N'}},{}
-  ]
-  const result=await runReActAgent({workspace,source,mode:'edit',prompt:'移动 R1 并重布 N',
-    client:({observations})=>({summary:'检查',...actions[observations.length]})})
-  assert.match(result.observations[0].error,/回滚/)
-  const inspection=JSON.parse(result.observations.at(-1).detail)
-  assert.equal(inspection.pads.find(p=>p.ref==='R1').y,7)
-  assert.ok(inspection.tracks.some(t=>t.y1===7||t.y2===7))
+  let turn=0
+  const result=await runReActAgent({workspace,source,mode:'edit',prompt:'检查并调整 N 线宽',
+    verifyNative:async()=>({passed:true,drcCount:0,ratlineCount:0}),
+    client:({observations})=>{
+      turn++
+      if(turn===1)return {summary:'检查',tool:'pcb_inspect'}
+      if(turn===2){
+        const inspected=JSON.parse(observations[0].detail)
+        return {summary:'调整线宽',tool:'pcb_apply_plan',args:{snapshot_ref:inspected.snapshot_ref,
+          plan:[{op:'set_width',target_ref:inspected.targets.find(t=>t.label==='N').ref,width_mm:.18}]}}
+      }
+      if(turn===3){
+        const applied=JSON.parse(observations.at(-1).detail)
+        return {summary:'复核',tool:'pcb_verify',args:{snapshot_ref:applied.gate.snapshot_ref}}
+      }
+      return {summary:'完成'}
+    }})
+  assert.equal(JSON.parse(result.observations.at(-1).detail).passed,true)
+  assert.equal(parseKicad(fs.readFileSync(result.artifact.file,'utf8')).tracks[0].width,.18)
   assert.equal(result.artifact.before,sha256(text))
   assert.equal(result.artifact.sha256,sha256(fs.readFileSync(result.artifact.file)))
 })

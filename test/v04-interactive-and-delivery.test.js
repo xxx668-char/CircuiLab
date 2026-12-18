@@ -10,6 +10,7 @@ import {diffBoards,listProjectRevisions,resolveRevisionFile} from '../core/eda/r
 import {runDfmCheck,renderAssemblySvg} from '../core/eda/manufacture.js'
 import {decodeJlcText,readManufactureData,exportJlcManufactureFiles} from '../core/eda/jlc-bridge.js'
 import {safeCleanup} from '../core/runtime/project-store.js'
+import {pcbTestReply} from './fixtures/pcb-agent-model.mjs'
 
 const chip=(ref,x)=>'(footprint "R_0603" (at '+x+' 6)(layer "F.Cu")(property "Reference" "'+ref+'")(property "Value" "1k")'+
   '(pad "1" smd rect (at 0 0)(size 1 1)(layers "F.Cu")(net 1)))'
@@ -21,8 +22,8 @@ const temp=t=>{
   t.after(()=>safeCleanup(dir))
   return dir
 }
-async function client(t,dataDir=temp(t)){
-  const {server,url}=await startServer({dataDir,projectsRoot:path.join(dataDir,'projects'),headless:true})
+async function client(t,dataDir=temp(t),extra={}){
+  const {server,url}=await startServer({dataDir,projectsRoot:path.join(dataDir,'projects'),headless:true,...extra})
   t.after(()=>{server.closeAllConnections();server.close()})
   const api=async(route,body,status=200)=>{
     const res=await fetch(url+'/api/'+route,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
@@ -109,11 +110,10 @@ test('Copilot uses the newest manual edit and reserves another revision after a 
   assert.equal((await api('boards/open',{projectId})).components[0].x,6)
 })
 test('Copilot edits start from the SHA-256 of the last manual edit or rollback',async t=>{
-  const {api,url}=await client(t)
+  const {api,url}=await client(t,temp(t),{verifyNative:async()=>({passed:true,drcCount:0,ratlineCount:0})})
   const {projectId}=await open(api),route='projects/'+projectId+'/'
-  const peer=http.createServer((req,res)=>{
-    req.resume()
-    const result={summary:'调整线宽',net:'N',widthMm:.3}
+  const peer=http.createServer(async(req,res)=>{
+    const result=await pcbTestReply(req,'N',.3)
     res.setHeader('Content-Type','application/json')
     res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{arguments:JSON.stringify(result)}}]}}]}))
   })

@@ -5,19 +5,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {startServer} from '../server/index.js'
 import {parseKicad} from '../core/eda/board-loader.js'
+import {pcbTestReply} from './fixtures/pcb-agent-model.mjs'
 const pcb='(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 1 "3V3") (gr_rect (start 0 0)(end 45 35)(layer "Edge.Cuts")) (footprint "R" (layer "F.Cu")(at 7 9)(property "Reference" "R1") (pad "1" smd rect (at 0 0)(size 1 1)(layers "F.Cu")(net 1 "3V3"))) (segment (start 7 9)(end 28 9)(width 0.2)(layer "F.Cu")(net 1)))'
 test('回环服务集成 · 范围检查、模型修复、隔离改板与模块输出',async t=>{
   fs.mkdirSync('tmp/verify',{recursive:true})
   const dataDir=fs.mkdtempSync(path.resolve('tmp/verify/service-'))
   const projectsRoot=path.join(dataDir,'projects')
-  const {server,url}=await startServer({dataDir,projectsRoot,headless:true})
-  const replies=[{summary:'首次修改',net:'VIN',widthMm:.4},{summary:'已修正网络',net:'3V3',widthMm:.4},
-    {summary:'输出模块',schematic:'(kicad_sch (lib_symbols (symbol "R")) (symbol (lib_id "R") (at 7 9 0)))',pcb}]
-  const peer=http.createServer((req,res)=>{
-    req.resume()
+  const {server,url}=await startServer({dataDir,projectsRoot,headless:true,verifyNative:async()=>({passed:true,drcCount:0,ratlineCount:0})})
+  const peer=http.createServer(async(req,res)=>{
     res.setHeader('Content-Type','application/json')
     if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'integration'}]}))
-    const reply=replies.shift()||{summary:'连接成功'}
+    const reply=await pcbTestReply(req,'3V3',.4,{summary:'输出模块',design:{parts:[
+      {ref:'R1',footprint:'R_0603',pins:{1:'',2:'LINK'}},{ref:'R2',footprint:'R_0603',pins:{1:'LINK',2:''}}
+    ]}},true)
     res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{arguments:JSON.stringify(reply)}}]}}]}))
   })
   await new Promise(resolve=>peer.listen(0,'127.0.0.1',resolve))
@@ -33,7 +33,7 @@ test('回环服务集成 · 范围检查、模型修复、隔离改板与模块�
   const options={provider:'relay',baseUrl:'http://127.0.0.1:'+peer.address().port+'/v1',model:'integration',apiKey:'sk-integration'}
   assert.deepEqual(await api('llm/models',options),['integration'])
   async function job(mode){
-    const {id}=await api('tasks',{...options,prompt:'电源',mode,boardId:b.id,scope:{nets:['3V3']}})
+    const {id}=await api('tasks',{...options,prompt:'电源',mode,target:'kicad',boardId:b.id,scope:{nets:['3V3']}})
     const stream=await (await fetch(url+'/api/tasks/'+id+'/stream',{signal:AbortSignal.timeout(10000)})).text()
     assert.match(stream,/"type":"end"/)
     const task=await api('tasks/'+id)
@@ -41,7 +41,8 @@ test('回环服务集成 · 范围检查、模型修复、隔离改板与模块�
     return task
   }
   const edit=await job('edit')
-  assert.equal(edit.steps.filter(s=>s.node==='verify_gate').length,2)
+  assert.equal(edit.steps.filter(s=>s.label==='pcb_apply_plan').length,2)
+  assert.equal(edit.result.observations.filter(o=>o.tool==='pcb_apply_plan').map(o=>JSON.parse(o.detail).gate.passed).join(','),'false,true')
   const copy=edit.result.artifact.file
   assert.equal(path.dirname(edit.workspaceDir),projectsRoot)
   assert.equal(path.dirname(copy),path.join(edit.workspaceDir,'revisions','rev-001'))

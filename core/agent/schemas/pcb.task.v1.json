@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuilab.org/schemas/pcb.task.v1.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcb.task.v1"
+    },
+    "mode": {
+      "enum": [
+        "inspect",
+        "apply",
+        "verify",
+        "rollback"
+      ]
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "snapshot_ref": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "maxItems": 10
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parts",
+        "nets",
+        "pads",
+        "layers"
+      ],
+      "properties": {
+        "parts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "nets": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pads": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "layers": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "kind": {
+            "enum": [
+              "component",
+              "net",
+              "pad"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "next_offset": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "schema",
+    "mode",
+    "transaction_id",
+    "snapshot_ref",
+    "summary",
+    "artifact_refs"
+  ],
+  "additionalProperties": false
+}

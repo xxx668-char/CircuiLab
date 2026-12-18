@@ -1,0 +1,3 @@
+- insert:
+    - id: circuilab-pcb
+      name: /absolute/path/to/CircuiLab/adapters/harness/index.ts

@@ -116,10 +116,10 @@ test('stdio 发现、调用、凭据脱敏与 ReAct 模式授权',async()=>{
   const tool='mcp:mock:calc_trace_width'
   const skillRegistry=createSkillRegistry({dataDir,builtinDir:path.resolve('skills'),projectsRoot:temp()})
   const result=await runReActAgent({mcpRegistry,skillRegistry,prompt:'STM32',client:({prompt,observations})=>{
-    assert.ok(prompt.includes(tool)&&prompt.includes('BOOT0'))
+    assert.ok(!prompt.includes(tool))
     return observations.length?{summary:'完成'}:{summary:'计算',tool,args}
   }})
-  assert.ok(JSON.parse(result.observations[0].detail).structuredContent.widthMm>0)
+  assert.equal(JSON.parse(result.observations[0].detail).code,'TOOL_NOT_AUTHORIZED')
   assert.ok(!JSON.stringify(result).includes(secret))
   assert.equal(result.matchedSkills[0].id,'stm32-minsys')
   mcpRegistry.upsert({...config,allowWrite:true})

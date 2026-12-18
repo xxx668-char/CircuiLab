@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuilab.org/schemas/pcb.rollback.v1.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcb.rollback.v1"
+    },
+    "transaction_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "snapshot_ref": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "restored": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "snapshot_ref"
+  ],
+  "additionalProperties": false
+}

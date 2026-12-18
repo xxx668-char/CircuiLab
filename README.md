@@ -32,6 +32,30 @@ Generated design preview of a four-layer USB-C 5 V to 3.3 V power board. The 3D 
 
 ![Generated board in CircuiLab: isometric 3D preview of the four-layer USB-C power PCB](docs/images/usb-c-generated-board-3d.png)
 
+## Agent architecture
+
+The model emits a specification and scoped repair instructions. CircuiLab computes geometry and checks the result before accepting a revision.
+
+```mermaid
+flowchart LR
+  W[CircuiLab workbench] --> A[PCB Agent]
+  M[Model] -->|Specification and opaque references| A
+  A -->|Four PCB tools| B[Existing edit and routing backend]
+  B --> G[Format, geometry and native EDA checks]
+  G --> S[Verified revision or retained snapshot]
+  S -->|Bounded evidence and diff| A
+  H[Harness scaffold] -->|pcb_run_task on loopback| A
+```
+
+| PCB tool | Contract |
+| --- | --- |
+| `pcb_inspect` | Returns a `pcb.task.v1` summary, snapshot reference, counts and paged target references. |
+| `pcb_apply_plan` | Applies a scoped JSON instruction array as a batch and returns `pcb.gate.v1` plus a compact diff. |
+| `pcb_verify` | Checks a snapshot and returns `pcb.gate.v1`, with up to 10 findings and the total count. |
+| `pcb_rollback` | Restores an earlier snapshot in the current task and returns `pcb.rollback.v1`. |
+
+See the [v1 schemas and examples](docs/PCB_AGENT_CONTRACT.md) and [Harness scaffold](adapters/harness/README.md).
+
 ## Status
 
 CircuiLab is under active development. The current release (v0.7.7) covers
@@ -42,6 +66,11 @@ manual-edit diff and rollback, 3D enclosure fit checks, and DFM delivery packs.
 fabrication. 3D package shapes are approximate, and some geometry checks use
 estimates. The [verification report](V07_VERIFICATION.md) records the tests
 that ran and lists what remains unverified.
+
+The current development branch uses the four-tool PCB Agent contract and
+a maximum of three local repair rounds after the initial attempt. The
+Harness scaffold has loopback tests. Loading it in a real Harness host
+remains unverified.
 
 **Roadmap.** Broader component library coverage, more routing strategies,
 first-run testing by new users on clean Windows machines, and a demo video.

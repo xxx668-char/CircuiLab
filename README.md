@@ -13,6 +13,8 @@ CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.
 
 **Windows x64 portable (no Node.js needed):** download and extract the [v0.7.7 portable ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7), then double-click `CircuiLab.exe` inside the extracted folder. Keep the folder intact. The two no-key KiCad demo boards and their guide are included in `examples/circuilab-kicad-demo/` next to the executable.
 
+See the [v0.7.7 clean Windows verification](docs/V077_CLEAN_WINDOWS_VERIFICATION.md) for the anonymous download, checksum, and offline demo results.
+
 **From source:** install Node.js 22.18 or later and run these commands from the repository root.
 
 ~~~powershell
@@ -71,6 +73,8 @@ DeepSeek 官方配置只保留最新 Flash，使用官方模型 ID `deepseek-fla
 - **Windows x64 便携版**：解压完整的 [v0.7.7 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7)，双击解压目录内的 `CircuiLab.exe`，不需要安装 Node.js。EXE 旁的 `examples/circuilab-kicad-demo/` 自带两份免密钥示例板和操作说明。
 - **源码版**：先安装 Node.js 22.18 或更高版本，在仓库根目录运行 `npm.cmd ci`，再双击 `start-circuilab.bat` 启动桌面版。
 - **免密钥试跑**：分别打开两份示例板，在「交付与 DFM」中检查线宽：正常板 0.20 mm 通过，偏细板 0.10 mm 不通过。关闭原生 Gerber 和 STEP 选项后可以导出本地报告。详见[示例说明](examples/circuilab-kicad-demo/)。
+
+[v0.7.7 干净 Windows 验收报告](docs/V077_CLEAN_WINDOWS_VERIFICATION.md)记录公开 ZIP 的下载和校验、两块示例板的 DFM 结果与免密钥报告导出。
 
 从启动台发起「模块设计」会自动切换到工作台。任务中按「暂停画板」，等当前安全步骤结束后可留空继续，或输入补充要求重新规划。重画保留草稿，新增模型调用可能消耗额度。若进程中断，请从失败任务「取回需求并修改」后核对附件及设置再提交。
 

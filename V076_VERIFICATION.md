@@ -35,4 +35,4 @@ STM32F103C8T6，LQFP48，56 × 21 mm 双层模块，DIP40 指两排 1×20 通孔
 | npm.cmd run test:desktop -- --packed | 通过，页面错误 0 |
 | CIRCUILAB_PACKED_WEB=1 下运行 test:ui | 13/13 |
 
-两套 Chromium 测试均检查 1024、1440、1600 px，横向溢出 0。验证日志位于本机 tmp/final76-*.log。实际工程重新打开后的本地截图为 [原理图](tmp/verify76-sheet.png)、[PCB](tmp/verify76-pcb.png)、[3D](tmp/verify76-3d.png)。截图验证用独立配置，右侧模型选择器不代表原设计调用记录。
+两套 Chromium 测试均检查 1024、1440、1600 px，横向溢出 0。验证日志位于本机 tmp/final76-*.log。工程在独立配置中重新打开，并复核了原理图、PCB 和 3D 预览。

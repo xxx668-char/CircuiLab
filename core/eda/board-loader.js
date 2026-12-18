@@ -162,8 +162,11 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
       const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
       c.footprint=a['Supplier Footprint']||a['Footprint Name']||a.Footprint
       c.part=a['Supplier Part']||a.LCSC
+      const footprintRows=library.get(a.Footprint)??[]
+      const title=footprintRows.find(row=>row.type==='META')?.data?.title
+      if(typeof title==='string'&&title.trim())c.footprintLabel=title.trim()
       b.components.push(c)
-      for(const r of library.get(a.Footprint)||[])if(r.type==='PAD'){
+      for(const r of footprintRows)if(r.type==='PAD'){
         pad(r.data,c)
         c.w=Math.max(c.w,2*Math.abs(mm(r.data.centerX)));c.h=Math.max(c.h,2*Math.abs(mm(r.data.centerY)))
       }

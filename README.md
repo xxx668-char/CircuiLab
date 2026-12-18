@@ -16,9 +16,15 @@ npm.cmd ci
 npm.cmd start
 ~~~
 
-Open [http://127.0.0.1:4317](http://127.0.0.1:4317). To try board inspection without an API key, open a sample from the [KiCad demo](examples/circuilab-kicad-demo/) and select the local geometry check.
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317). You can also use the [Windows x64 portable release](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.6).
 
-![CircuiLab PCB workbench with the bundled KiCad demo board and the DEMO_NET trace selected](docs/images/kicad-demo-workbench.png)
+To try it without an API key, open the [KiCad demo](examples/circuilab-kicad-demo/) in the workbench. Open AI Copilot (AI 副驾), select Local Geometry Check (本地几何检查) and read-only diagnosis (只读诊断), then enter a request such as “Inspect the DEMO_NET trace” and run it.
+
+Generated design preview of a four-layer USB-C 5 V to 3.3 V power board. The 3D view uses approximate package shapes.
+
+![Generated board in CircuiLab: four-layer USB-C 5 V to 3.3 V PCB with component designators and routed traces](docs/images/usb-c-generated-board-2d.png)
+
+![Generated board in CircuiLab: isometric 3D preview of the four-layer USB-C power PCB](docs/images/usb-c-generated-board-3d.png)
 
 ---
 

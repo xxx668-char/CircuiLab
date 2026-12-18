@@ -387,3 +387,24 @@ test('scene and enclosure endpoints use the same saved BOM',async t=>{
   const {fit}=await api('projects/'+projectId+'/enclosure-fit',{name:'box.step',base64:Buffer.from(step).toString('base64')})
   assert.equal(fit.collisions[0].heightMm,9)
 })
+
+test('native footprint titles select USB-C and diode shapes without changing footprint identifiers',()=>{
+  const record=(type,id,data)=>JSON.stringify({type,id})+'||'+JSON.stringify(data)
+  const board=parseEpcb2([
+    record('DOCHEAD','usb',{docType:'FOOTPRINT',uuid:'a7f'}),
+    record('META','usb-meta',{title:' USB-C_SMD-TYPE-C-31-M-12 '}),
+    record('DOCHEAD','diode',{docType:'FOOTPRINT',uuid:'d4e'}),
+    record('META','diode-meta',{title:'SOD-123_L2.8-W1.8'}),
+    record('DOCHEAD','board',{docType:'PCB',uuid:'pcb'}),
+    record('COMPONENT','connector',{x:0,y:0,angle:0,layerId:1}),
+    record('ATTR','conn-ref',{parentId:'connector',key:'Designator',value:'J1'}),
+    record('ATTR','conn-footprint',{parentId:'connector',key:'Footprint',value:'a7f'}),
+    record('COMPONENT','diode-part',{x:200,y:0,angle:0,layerId:1}),
+    record('ATTR','diode-ref',{parentId:'diode-part',key:'Designator',value:'D1'}),
+    record('ATTR','diode-footprint',{parentId:'diode-part',key:'Footprint',value:'d4e'}),
+    record('COMPONENT','unknown',{x:400,y:0,angle:0,layerId:1,designator:'J2'}),
+  ].join('\n'))
+  assert.deepEqual(board.components.map(c=>c.footprint),['a7f','d4e',undefined])
+  assert.equal(board.components[0].footprintLabel,'USB-C_SMD-TYPE-C-31-M-12')
+  assert.deepEqual(buildBoard3DScene(board).components.map(c=>c.kind),['usb-c','sot23','header'])
+})

@@ -2,7 +2,8 @@ const maxBytes=20*1024*1024,maxTriangles=250000
 const profile=(kind,heightMm,color)=>({kind,heightMm,color})
 
 export function estimateComponent3D(comp){
-  const {footprint,value,ref='',name,w=0,h=0}=comp,text=[footprint,value,ref,name].join(' ')
+  const {footprint,footprintLabel,value,ref='',name,w=0,h=0}=comp
+  const text=[footprint,footprintLabel,value,ref,name].join(' ')
   if(/TYPE[-_ ]?C|USB[-_ ]?C/i.test(text))return profile('usb-c',3.2,'#9BA5B4')
   if(/HDR|PIN|HEADER|PH2|XH|(?<![\d.])[12]X\d|SWD/i.test(text)||/^[JH]\d/i.test(ref))return profile('header',8.5,'#1F242D')
   if(/QFP/i.test(text))return profile('qfp',1.6,'#1D222B')

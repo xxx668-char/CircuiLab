@@ -18,6 +18,8 @@ npm.cmd start
 
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317). To try board inspection without an API key, open a sample from the [KiCad demo](examples/circuilab-kicad-demo/) and select the local geometry check.
 
+![CircuiLab PCB workbench with the bundled KiCad demo board and the DEMO_NET trace selected](docs/images/kicad-demo-workbench.png)
+
 ---
 
 ## 中文说明

@@ -70,7 +70,7 @@ export async function synthesizeKicad(design,catalog,signal){
     for(const net of Object.values(c.pins))if(!nets.includes(net))nets.push(net)
     shapes.set(c.ref,item.previewPads)
     raw.pads[c.ref]=item.previewPads.map(p=>({num:String(p.num),centerX:m(p.x),centerY:m(-p.y),layerId:p.drill?12:1,
-      hole:p.drill?{width:m(p.drill)}:null,padAngle:-(p.angle||0),defaultPad:{padType:'RECT',width:m(p.w),height:m(p.h)}}))
+      hole:p.drill?{width:m(p.drill)}:null,plated:p.plated,padAngle:-(p.angle||0),defaultPad:{padType:'RECT',width:m(p.w),height:m(p.h)}}))
   }
   let layout,geometry
   const four=design.layers===4

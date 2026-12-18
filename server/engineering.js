@@ -14,6 +14,8 @@ import {runReActAgent} from '../core/agent/react-loop.js'
 import {prepareDesign,designBoardOnJlc} from '../core/eda/auto-board/index.js'
 import {ask} from '../core/llm/client.js'
 import {partEvidence} from '../core/eda/auto-board/part-evidence.js'
+import {requirements,verifyDip40Dimensions} from '../core/eda/auto-board/circuit-ir.js'
+import {inspectDip40Board} from '../core/eda/auto-board/package-fit.js'
 
 function failoverNotice(ctx,{to}){
   const step={node:'failover',label:'已自动切换至备选模型 · '+to.model,status:'done'}
@@ -65,6 +67,21 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRe
     const {summary,artifact,backend,report}=result
     const proof=snapshot(ctx.workspace,ctx.revisionDir,artifact.file||artifact[0],{design:true,check:report,project:artifact.project&&path.relative(ctx.workspace,path.dirname(artifact.project))})
     return {summary,artifact,backend,report,modelRoutingSummary:ctx.prepared.plan.routes?.[0],verified:proof.verified,schematicUrl:'/api/projects/'+ctx.projectId+'/schematic'}
+  }
+  const physicalRequest=opts.mode==='read'&&source?.board?requirements(opts.prompt||''):null
+  if(physicalRequest?.dip40){
+    let physicalFit,summary
+    try{
+      verifyDip40Dimensions(physicalRequest)
+      physicalFit=inspectDip40Board(source.board)
+      summary='封装与孔位核对通过。'+physicalFit.mcu+' 为 LQFP-48，两排各 20 个金属化通孔，模块排距 '+physicalFit.rowSpacingMm+' mm。'+
+        physicalFit.rows.map(row=>row.ref+' 脚距 '+row.pitchMm+' mm，孔径 '+[...new Set(row.pins.map(p=>p.drillMm))].join(' / ')+' mm').join('。')
+    }catch(error){
+      summary='封装与孔位未通过。'+error.message
+      physicalFit={ok:false,issue:error.message}
+    }
+    emit('step',{steps:[{node:'physical',label:'核对封装与孔位',status:'done',summary}]})
+    return {summary,physicalFit}
   }
   let analysis
   if(source?.board){

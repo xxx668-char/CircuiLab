@@ -1,5 +1,6 @@
 import { mm } from './format.js';
 import { LayoutConflict } from './router.js';
+import {checkDip40Pads} from './package-fit.js';
 const snap = (n) => Math.round(4 * n) / 4;
 const clean = (n) => +n.toFixed(4);
 const rect = (x, y, w, h) => ({ x, y, w, h });
@@ -120,6 +121,7 @@ export function extents(raw, c) {
       net: c.pins[p.num],
       pinName: c.pinNames?.[p.num],
       through: p.layerId === 12,
+      plated: p.plated,
       layer: p.layerId === 2 ? 2 : 1,
       hole,
       holeHeight,
@@ -234,7 +236,7 @@ function targetFor(c, pads, usage) {
 // For a DIP40 module the generated 1x20 headers are a single mechanical
 // interface. Their 15.24 mm separation must survive grid snap and retries.
 export function dualRowPlan(design){
-  const rows=design.parts.filter(c=>Object.keys(c.pins||{}).length===20&&/HDR|HEADER|排针/i.test(c.footprint||''))
+  const rows=design.parts.filter(c=>design.moduleFit?design.moduleFit.rows.includes(c.ref):Object.keys(c.pins||{}).length===20&&/HDR|HEADER|排针/i.test(c.footprint||''))
   if(rows.length!==2||!design.dip40&&!/DIP[ -]?40/i.test([design.name,...rows.map(c=>c.role)].join(' ')))return null
   if(rows.some(c=>c.locked||c.fixed||c.edge)||design.width<50.8||design.height<17.8)return null
   const pair=rows.slice().sort((a,b)=>a.ref.localeCompare(b.ref,undefined,{numeric:true}))
@@ -418,6 +420,12 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     }
   }
   if(dual)verifyRows(dual.rows,pads)
+  if(design.moduleFit){
+    checkDip40Pads(design.moduleFit,Object.values(pads).map(p=>({
+      ...p,x:p.anchorX+p.holeOffset[0],y:-(p.anchorY+p.holeOffset[1]),drill:p.hole,
+      layer:p.through?'ALL':p.layer===1?'TOP':'BOTTOM',slot:p.holeType==='SLOT'
+    })))
+  }
   const occupied = boxes.slice();
   for (const b of boxes.filter((b) => b.ref)) {
     const n = b.ref;

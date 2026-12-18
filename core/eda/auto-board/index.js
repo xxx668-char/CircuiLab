@@ -18,6 +18,7 @@ import {checkLayout} from './measure.js'
 import {localCatalog,synthesizeKicad} from './kicad.js'
 import {signoff} from './accept.js'
 import {parseDrcFeedback,buildRepairAttempt} from './drc-repair.js'
+import {checkDip40Pads,dip40Pitch,dip40Spacing,stm32PackageSource} from './package-fit.js'
 
 const save=(workspace,name,value)=>atomicWrite(path.join(workspace,'agent',name),
   typeof value==='string'?value:JSON.stringify(redact(value),null,2))
@@ -52,7 +53,7 @@ function normalize(input,catalog,layers){
   const {width=40,height=30}=input
   if(![2,4].includes(input.layers??2))throw Error('板层数仅支持 2 或 4')
   if(![width,height].every(n=>Number.isFinite(n)&&n>=6&&n<=200))throw Error('板框尺寸无效')
-  return {...input,layers:layers===4||input.layers===4?4:2,name:String(input.name||'Circuit'),width,height,parts,pinCount,netCount:nets.size}
+  return {...input,moduleFit:undefined,layers:layers===4||input.layers===4?4:2,name:String(input.name||'Circuit'),width,height,parts,pinCount,netCount:nets.size}
 }
 function kicadPlan(source){
   validateSchematic(source.schematic||'')
@@ -74,7 +75,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
   const constraints=requirements(userRequest??(typeof prompt==='string'?prompt:''))
   const rule=Object.hasOwn(profiles,profile)?profiles[profile]:null
   const request=(typeof prompt==='string'?prompt:JSON.stringify(prompt))+(rule?'\n四层设计策略 '+rule.title+' · '+rule.hint:'')+
-    (constraints.dip40?'\n机械约束：DIP40 模块，两条 C50981 单排直插排针 J1、J2，各20脚。J1下排自左向右、J2上排自右向左，排距15.24mm，脚距2.54mm。主控U1居中，第1脚在左上角，引脚逆时针排列。未指定引出顺序时按主控物理脚序就近扇出，减少交叉。禁止改用四条10脚或双排座。':'')
+    (constraints.dip40?'\n机械约束：DIP40 模块，两条 C50981 单排直插排针 J1、J2，各20脚。J1下排自左向右、J2上排自右向左，排距15.24mm，脚距2.54mm。主控使用 STM32F103C8T6 的 LQFP-48，逐脚使用数据手册引脚名称。未指定引出顺序时按主控物理脚序就近扇出，减少交叉。禁止改用四条10脚或双排座。KiCad 也必须提供结构化 parts 和可核对的封装焊盘、pinNames。':'')
   const structured=componentPlan||(typeof prompt==='object'?prompt:null)
   if(target==='jlc'&&lookup===cli.lookupCatalog&&!cli.edaStatus().available)throw Error('指定嘉立创不可用，请检查后台服务')
   const offline=target.toLowerCase()==='kicad'||lookup===cli.lookupCatalog&&!cli.edaStatus().available
@@ -88,11 +89,12 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     const catalog=localCatalog(parts)
     const design=normalize({...initial,parts},catalog,layers)
     if(lockedLayers)design.layers=layers
-    if(!structured)verifyRequest(design,catalog,constraints)
+    if(!structured||constraints.dip40)verifyRequest(design,catalog,constraints)
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error('ERC 未通过 '+erc.errors.join('，'))
     prepared={design,catalog,backend:'KiCad',catalogPreview:design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))}
   }else if(offline||target==='auto'&&initial.pcb&&initial.schematic){
+    if(constraints.dip40)throw Error('DIP40 需要结构化设计以核对 STM32 引脚和两排直插封装，请提交包含 parts、pinNames 和焊盘的方案')
     prepared=kicadPlan(initial.pcb?initial:await model(client,'按此方案生成完整 KiCad schematic 和 pcb 源码 '+JSON.stringify(initial),signal))
   }else{
     let catalog=[]
@@ -145,7 +147,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
             throw Error(part.ref+' 引脚数量不匹配，所有未接脚也须明确填空串')
         }
         design=normalize(input,catalog,layers)
-      if(lockedLayers)design.layers=layers
+        if(lockedLayers)design.layers=layers
         if(rule&&design.layers===4)design.profile=profile
         if(!structured||constraints.dip40)verifyRequest(design,catalog,constraints)
         const erc=runSchematicErc(design,catalog)
@@ -167,7 +169,9 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     throw Error('生成板层数与指定层数不一致')
   const {catalogPreview,backend}=prepared
   const plan={title:request.split('\n')[0].slice(0,100),summary:backend+' · '+catalogPreview.length+' 个器件',
-    catalogPreview,backend,layers:prepared.design?.layers??prepared.board?.layers.length}
+    catalogPreview,backend,layers:prepared.design?.layers??prepared.board?.layers.length,
+    ...(prepared.design?.moduleFit?{physicalTarget:{...prepared.design.moduleFit,pitchMm:dip40Pitch,
+      rowSpacingMm:dip40Spacing,source:stm32PackageSource}}:{})}
   if(!revisionDir)save(workspace,'bom.json',catalogPreview)
   save(workspace,'plan.md','# '+redact(plan.title)+'\n\n'+plan.summary+'\n\n'+catalogPreview.map(p=>[p.ref,p.role,p.part,p.footprint,p.pins.length+' 引脚'].join(' · ')).join('\n'))
   return {...prepared,plan}
@@ -219,6 +223,7 @@ export async function designBoardOnJlc(options){
       Object.assign(prepared,kicadPlan(synthesized))
     }
     board=prepared.board
+    const physicalFit=design?.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
     artifact=['pcb','schematic'].map((k,i)=>{
       const file=path.join(dir,i?'module.kicad_sch':'module.kicad_pcb')
       atomicWrite(file,prepared.source[k])
@@ -227,6 +232,7 @@ export async function designBoardOnJlc(options){
     svg=kicadSvg(board)
     report=await withEdaLock(()=>runKicadDrc(artifact[0],{signal}),signal)
     if(geometry)report.geometry=geometry
+    if(physicalFit)report.physicalFit=physicalFit
   }else{
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error(erc.errors.join('，'))
@@ -293,6 +299,7 @@ export async function designBoardOnJlc(options){
         const drc=await cli.runNativeJlcDrc(trial,{withEdaLock,signal,dataDir:path.dirname(trial)})
         if(!drc.passed)throw new LayoutConflict('原生 DRC 复核失败',drc)
         board=parseBoardText(proof.text,member)
+        const physicalFit=design.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
         if(layout.layers===4&&!['TOP','BOTTOM','INNER_1','INNER_2'].every(layer=>board.layers.includes(layer)))
           throw Error('四层铜箔读回不完整')
         if(board.components.length!==design.parts.length||board.tracks.length!==layout.paths.length||board.vias.length!==layout.vias.length)
@@ -303,7 +310,7 @@ export async function designBoardOnJlc(options){
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
         repairHistory.push({attempt,repair,passed:true})
         save(output,'drc-repair-log.json',repairHistory)
-        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,innerPowerNet:layout.innerPowerNet}
+        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
         break
       }catch(e){
         if(!(e instanceof LayoutConflict))throw e

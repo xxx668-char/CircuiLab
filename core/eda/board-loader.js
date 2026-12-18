@@ -77,7 +77,8 @@ export function parseKicad(text,name='板图.kicad_pcb'){
       for(const p of children(o,'pad')){
         const [dx,dy]=xy(p,'at'),[w,h]=xy(p,'size'),drill=+child(p,'drill').find((v,i)=>i>0&&Number.isFinite(+v))||0
         const pad={...place(c,dx,dy),w,h,ref,num:p[1],angle:-(+child(p,'at')[3]||0),net:net(p),drill,
-          layer:drill?'ALL':layerName(val(p,'layers'))||layer,round:p[3]==='circle'}
+          layer:drill?'ALL':layerName(val(p,'layers'))||layer,round:p[3]==='circle',
+          ...(drill?{plated:p[2]==='thru_hole',slot:child(p,'drill')[1]==='oval'}:{})}
         ;(p[2]==='np_thru_hole'?b.holes:b.pads).push(pad)
         c.w=Math.max(c.w,2*Math.abs(dx)+w);c.h=Math.max(c.h,2*Math.abs(dy)+h)
       }
@@ -110,12 +111,15 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
   const b=empty(name),all=records(text),mm=v=>+v*.0254
   const start=all.findLastIndex(r=>r.type==='DOCHEAD'&&r.data?.docType==='PCB')
   const rows=all.slice(Math.max(0,start))
-  let fp
+  const devices=new Map()
+  let fp,deviceId
   for(const row of all.slice(0,Math.max(0,start))){
     if(row.type==='DOCHEAD'){
       fp=row.data.docType==='FOOTPRINT'?[]:null
+      deviceId=row.data.docType==='DEVICE'?row.data.uuid:undefined
       if(fp)library.set(row.data.uuid,fp)
     }else if(fp)fp.push(row)
+    else if(deviceId&&row.type==='META')devices.set(deviceId,row.data.attributes||{})
   }
   const attrs=new Map(),pinNets=new Map()
   for(const {type,id,data:d} of rows){
@@ -143,7 +147,8 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     }
     b.pads.push({...c?place(c,x,y):{x,y},w,h,drill,round:p.padType==='ELLIPSE',num:d.num,ref:c?.ref,
       angle:-angle-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
-      net:pinNets.get(c?.id+':'+d.num)||d.netName})
+      net:pinNets.get(c?.id+':'+d.num)||d.netName,
+      ...(drill?{plated:d.layerId===12&&d.plated!==false,slot:d.hole?.holeType==='SLOT'}:{})})
   }
   for(const {type,id,data:d,index} of rows){
     const layer=copper(d.layerId),net=d.netName
@@ -161,7 +166,10 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
       const a=attrs.get(id)||d.attrs||{}
       const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
       c.footprint=a['Supplier Footprint']||a['Footprint Name']||a.Footprint
-      c.part=a['Supplier Part']||a.LCSC
+      const device=devices.get(a.Device)
+      c.part=a['Supplier Part']||a.LCSC||device?.['Supplier Part']
+      const manufacturerPart=a['Manufacturer Part']||device?.['Manufacturer Part']
+      if(typeof manufacturerPart==='string'&&manufacturerPart.trim())c.manufacturerPart=manufacturerPart.trim()
       const footprintRows=library.get(a.Footprint)??[]
       const title=footprintRows.find(row=>row.type==='META')?.data?.title
       if(typeof title==='string'&&title.trim())c.footprintLabel=title.trim()

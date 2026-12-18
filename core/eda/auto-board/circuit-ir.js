@@ -1,3 +1,5 @@
+import {dip40Contract,dip40Pitch,dip40Spacing,stm32Model} from './package-fit.js'
+
 // Serializable connectivity shared by the schematic inspector and revision checks.
 export function circuitGraph(design,catalog){
   const devices=new Map(catalog.map(d=>[d.part,d]))
@@ -19,8 +21,17 @@ export function circuitGraph(design,catalog){
 }
 export function requirements(prompt){
   const dims=prompt.match(/(\d+(?:\.\d+)?)\s*(?:mm)?\s*[×x*]\s*(\d+(?:\.\d+)?)\s*mm/i)
-  const dip40=/DIP[ -]?40(?!\d)/i.test(prompt)&&/STM32F103C8T6/i.test(prompt)
-  return {...(dip40?{dip40:true}:{}),model:prompt.match(/STM32[A-Z]\d{3}[A-Z]\w{2,4}/i)?.[0],...(dims?{width:+dims[1],height:+dims[2],fixedSize:true}:{})}
+  const dip40=/(?:\bDIP\s*[-－]?\s*40(?!\d)|(?:2\s*[×x*]\s*20|[双兩两]排[^。\n]{0,8}40\s*[针脚]))/i.test(prompt)&&stm32Model.test(prompt)
+  const dipSpacing=prompt.match(/(?:排距|row\s+spacing)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)|(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*排距/i)
+  const dipPitch=prompt.match(/(?:脚距|pin\s+pitch)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)|(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*脚距/i)
+  return {...(dip40?{dip40:true,dipSpacing:dipSpacing?+(dipSpacing[1]??dipSpacing[2]):undefined,
+    dipPitch:dipPitch?+(dipPitch[1]??dipPitch[2]):undefined}:{}),model:prompt.match(/STM32[A-Z]\d{3}[A-Z]\w{2,4}/i)?.[0],...(dims?{width:+dims[1],height:+dims[2],fixedSize:true}:{})}
+}
+export function verifyDip40Dimensions(input){
+  if(input.dipSpacing!==undefined&&input.dipSpacing!==dip40Spacing)
+    throw Error('当前 DIP40 流程按 '+dip40Spacing+' mm 排距设计，需求为 '+input.dipSpacing+' mm')
+  if(input.dipPitch!==undefined&&input.dipPitch!==dip40Pitch)
+    throw Error('当前 DIP40 流程按 '+dip40Pitch+' mm 脚距设计，需求为 '+input.dipPitch+' mm')
 }
 export function verifyRequest(design,catalog,input){
   if(input.model&&!design.parts.some(p=>{
@@ -30,9 +41,8 @@ export function verifyRequest(design,catalog,input){
   if(input.fixedSize&&[input.width,input.height].some(n=>n<6||n>200))throw Error('固定板框超出支持范围')
   if(input.fixedSize)Object.assign(design,{width:input.width,height:input.height,fixedSize:true})
   if(input.dip40){
-    const rows=design.parts.filter(c=>/HDR-TH/i.test(c.footprint)&&Object.keys(c.pins).length===20)
-    if(rows.length!==2||rows.some(c=>!/2[._]54/.test(c.footprint)||c.fixed||c.locked||c.edge))
-      throw Error('DIP40 需要两条独立的 2.54 mm 单排直插排针（如 C50981），每条20脚，拒绝四条10脚或一只双排座。')
+    verifyDip40Dimensions(input)
+    design.moduleFit=dip40Contract(design.parts,catalog)
     if(input.fixedSize&&(input.width<52||input.height<18))throw Error('指定板框放不下 DIP40 接口')
     design.dip40=true
     design.width=Math.max(design.width,52)

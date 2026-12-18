@@ -35,7 +35,7 @@ export function parseKicadFootprint(source){
   const pads=root.filter(o=>o[0]==='pad').map(o=>{
     const [x,y,angle=0]=values(o,'at').map(Number),[w,h]=values(o,'size').map(Number)
     if(!Number.isFinite(x+y+w+h)||w<=0||h<=0)throw Error('KiCad 焊盘尺寸异常')
-    return {num:o[1],shape:o[3],x,y,w,h,angle:-angle,drill:+values(o,'drill')[0]||0,layers:values(o,'layers')}
+    return {num:o[1],shape:o[3],x,y,w,h,angle:-angle,drill:+values(o,'drill')[0]||0,plated:o[2]==='thru_hole',layers:values(o,'layers')}
   })
   const outlines=root.filter(o=>/^fp_(line|rect|arc|circle|poly)$/.test(o[0])).map(o=>({
     type:o[0],layer:values(o,'layer')[0],points:[...['start','center','mid','end'].map(k=>values(o,k)),

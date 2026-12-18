@@ -1,4 +1,4 @@
-import {tidyRoutes,layoutReview} from './layout-review.js'
+import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
 import {searchTerms,requirements,verifyRequest,circuitGraph} from './circuit-ir.js'
 import fs from 'node:fs'
@@ -278,11 +278,13 @@ export async function designBoardOnJlc(options){
           },
           onNet:({net,lines})=>progress(7,'布线 '+net,lines+' 段')})
         const tidy=tidyRoutes(layout)
+        // If native DRC rejects the first result, retry without the optional widening.
+        const widened=attempt===0?widenPowerRoutes(layout):[]
         paint('复核几何与网络')
         await options.checkpoint?.('布线完成')
         geometry=checkLayout(layout)
         geometry.routing=layout.routing
-        geometry.review={...layoutReview(layout,design,geometry,prepared.catalogPreview),tidy}
+        geometry.review={...layoutReview(layout,design,geometry,prepared.catalogPreview),tidy,widened}
         geometry.signal=signalReview(layout,geometry,design.signalRules||{})
         if(!layout.paths.length||geometry.errors.length)throw new LayoutConflict('几何预检失败 '+JSON.stringify(geometry.errors.slice(0,3)),{errors:geometry.errors.slice(0,12)})
         fs.cpSync(dir,trial,{recursive:true})

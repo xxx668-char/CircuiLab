@@ -55,6 +55,35 @@ export function tidyRoutes(model){
   return {removed:0,savedMm:0}
 }
 
+const powerNet = /^(?:GND|VBUS|VIN|VOUT|VCC|VDD|VDDA|AVDD|PVDD|\+?(?:1V8|2V5|3V3|5V|9V|12V|24V))$/i;
+
+// Try a wider minimum on each supply only where the existing routed
+// geometry permits it. The route, topology and vias remain intact.
+export function widenPowerRoutes(model) {
+  if (model.traceWidth || model.onlyNet) return [];
+  const paired = new Set((model.diffPairs ?? []).flatMap(({pos, neg}) => [pos, neg]));
+  const rails = [...new Set(model.paths.map(path => path.net))]
+    .filter(net => powerNet.test(net) && !paired.has(net));
+  if (!rails.length || checkLayout(model).errors.length) return [];
+  const changes = [];
+  for (const net of rails) {
+    const tracks = model.paths.filter(path => path.net === net);
+    if (tracks.some(track => track.locked)) continue;
+    const minimum = Math.min(...tracks.map(track => track.width));
+    const maximum = Math.max(...tracks.map(track => track.width));
+    for (const width of [0.25, 0.22, 0.20, 0.18]) {
+      if (width <= minimum + 1e-8 || width > maximum + 1e-8) continue;
+      const paths = model.paths.map(path => path.net === net && path.width < width
+        ? {...path, width} : path);
+      if (checkLayout({...model, paths}).errors.length) continue;
+      model.paths = paths;
+      changes.push({net, fromMm: round(minimum), toMm: width});
+      break;
+    }
+  }
+  return changes;
+}
+
 export function layoutReview(layout,design,geometry,bom=[]){
   const pads=Object.values(layout.pads)
   const caps=new Set(pads.filter(p=>/^C\d/.test(p.ref)&&p.net==='GND').map(p=>p.ref))

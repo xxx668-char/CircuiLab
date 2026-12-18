@@ -26,6 +26,20 @@ Generated design preview of a four-layer USB-C 5 V to 3.3 V power board. The 3D 
 
 ![Generated board in CircuiLab: isometric 3D preview of the four-layer USB-C power PCB](docs/images/usb-c-generated-board-3d.png)
 
+## Status
+
+CircuiLab is under active development. The current release (v0.7.6) covers
+module design, schematic and PCB generation for JLCEDA Pro and KiCad,
+manual-edit diff and rollback, 3D enclosure fit checks, and DFM delivery packs.
+
+**Known limits.** Generated boards still need native ERC and DRC review before
+fabrication. 3D package shapes are approximate, and some geometry checks use
+estimates. The [verification report](V07_VERIFICATION.md) records the tests
+that ran and lists what remains unverified.
+
+**Roadmap.** Broader component library coverage, more routing strategies,
+first-run testing by new users on clean Windows machines, and a demo video.
+
 ---
 
 ## 中文说明

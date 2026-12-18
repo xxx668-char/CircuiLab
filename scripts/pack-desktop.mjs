@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import electron from 'electron'
+import {stagePortableDemo} from './stage-portable-demo.mjs'
 const pkg=JSON.parse(fs.readFileSync('package.json'))
 const dir='CircuiLab-win32-x64-v'+pkg.version
 const dest=path.resolve('dist',dir),app=path.join(dest,'resources','app')
@@ -12,6 +13,7 @@ for(const f of fs.readdirSync(path.dirname(electron))){
   fs.cpSync(source,path.join(dest,f==='electron.exe'?'CircuiLab.exe':f),{recursive:true})
 }
 for(const dir of ['package.json','desktop','web','server','core','skills'])fs.cpSync(dir,path.join(app,dir),{recursive:true})
+stagePortableDemo(process.cwd(),dest)
 const lock=JSON.parse(fs.readFileSync('package-lock.json'))
 for(const [p,meta] of Object.entries(lock.packages)){
   if(!p.startsWith('node_modules/')||meta.dev)continue

@@ -1,0 +1,82 @@
+{
+  "source": "d56613a001eb41476b2c9fb8a0dd80a49b1a7aea",
+  "rows": [
+    {
+      "id": "usb-c-power",
+      "ercErrors": 0,
+      "ercWarnings": 0,
+      "drcViolations": 0,
+      "nativeRatlines": 0,
+      "unconnectedNetworks": 0,
+      "readback": true,
+      "stitchVias": 4,
+      "attempts": 1,
+      "trackLengthMm": 145.053,
+      "vias": 9,
+      "powerWidthsMm": {
+        "VBUS": 0.25,
+        "3V3": 0.36,
+        "GND": 0.25
+      },
+      "pinMismatches": [],
+      "decouplingMm": {
+        "U1.1": 2.666,
+        "U1.5": 2.666
+      },
+      "connectorPullDownMm": {
+        "J1.A5–R1.1": 8.154,
+        "J1.B5–R2.1": 8.154
+      },
+      "passed": true
+    },
+    {
+      "id": "stm32-minsys",
+      "ercErrors": 0,
+      "ercWarnings": 0,
+      "drcViolations": 0,
+      "nativeRatlines": 0,
+      "unconnectedNetworks": 0,
+      "readback": true,
+      "stitchVias": 4,
+      "attempts": 1,
+      "trackLengthMm": 275.469,
+      "vias": 20,
+      "powerWidthsMm": {
+        "3V3": 0.2,
+        "GND": 0.25
+      },
+      "pinMismatches": [],
+      "decouplingMm": {
+        "U1.9": 5.314,
+        "U1.24": 2.3,
+        "U1.36": 3.33,
+        "U1.48": 3.7
+      },
+      "connectorPullDownMm": {},
+      "passed": true
+    },
+    {
+      "id": "opamp-acquisition",
+      "ercErrors": 0,
+      "ercWarnings": 0,
+      "drcViolations": 0,
+      "nativeRatlines": 0,
+      "unconnectedNetworks": 0,
+      "readback": true,
+      "stitchVias": 0,
+      "attempts": 1,
+      "trackLengthMm": 107.145,
+      "vias": 7,
+      "powerWidthsMm": {
+        "3V3": 0.36,
+        "GND": 0.36
+      },
+      "pinMismatches": [],
+      "decouplingMm": {
+        "U1.5": 2.151
+      },
+      "connectorPullDownMm": {},
+      "passed": true
+    }
+  ]
+}

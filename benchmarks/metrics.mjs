@@ -17,7 +17,7 @@ export function boardMetrics(fixture, design, board) {
   const pinMismatches = design.parts.flatMap(part => Object.entries(part.pins).flatMap(([num, net]) => {
     const key = part.ref + '.' + num;
     const pads = findPads(board, key);
-    return net && (!pads.length || pads.some(p => p.net !== net)) ? [{pin: key, expected: net}] : [];
+    return !pads.length || pads.some(p => (p.net || '') !== net) ? [{pin: key, expected: net}] : [];
   }));
   return {
     trackLengthMm, vias: board.vias.length, powerWidthsMm: rails, pinMismatches,

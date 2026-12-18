@@ -42,6 +42,18 @@ that ran and lists what remains unverified.
 **Roadmap.** Broader component library coverage, more routing strategies,
 first-run testing by new users on clean Windows machines, and a demo video.
 
+### PCB quality benchmarks
+
+Baseline to current main on Windows with JLCEDA Pro 4.1.126. The ERC column reports the application check. DRC is native. These measurements track development after the v0.7.6 tag.
+
+| Board | ERC / DRC / opens | Track length (mm) | Vias | Minimum rail widths (mm) | Max bypass distance (mm) |
+| --- | --- | ---: | ---: | --- | ---: |
+| USB-C 5 V → 3.3 V | 0 / 0 / 0 → 0 / 0 / 0 | 154.952 → 145.053 | 9 → 9 | VBUS 0.160 → 0.250<br>3V3 0.360 → 0.360<br>GND 0.160 → 0.250 | 2.666 → 2.666 |
+| STM32F103C8T6 | 0 / 0 / 0 → 0 / 0 / 0 | 275.469 → 275.469 | 20 → 20 | 3V3 0.160 → 0.200<br>GND 0.160 → 0.250 | 5.314 → 5.314 |
+| TLV9001 acquisition | 0 / 0 / 0 → 0 / 0 / 0 | 107.145 → 107.145 | 7 → 7 | 3V3 0.360 → 0.360<br>GND 0.360 → 0.360 | 2.151 → 2.151 |
+
+See the [full benchmark report](benchmarks/RESULTS.md) for per-pin distances, validation details, and limits.
+
 ---
 
 ## 中文说明

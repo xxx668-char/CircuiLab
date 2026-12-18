@@ -186,6 +186,18 @@ export function extents(raw, c) {
   return { pins, slots, w: body.w, h: body.h, body, copper, minPitchMm, center: [body.x, body.y], isEdgeConnector };
 }
 
+export function ccPullDownPad(component, pads) {
+  if (!/^R\d/.test(component.ref) || component.near || component.edge || component.locked || component.fixed)
+    return undefined;
+  const nets = Object.values(component.pins);
+  if (nets.length !== 2 || nets.filter(net => net === 'GND').length !== 1) return undefined;
+  const signal = nets.find(net => net && net !== 'GND');
+  if (!signal) return undefined;
+  const anchors = Object.values(pads).filter(pad => pad.isEdgeConnector && pad.net === signal &&
+    /^CC[12]$/i.test(String(pad.pinName ?? '').trim()));
+  return anchors.length === 1 ? anchors[0] : undefined;
+}
+
 const oscillator = /HSE|OSC|XTAL/i;
 function priority({ c, pins, isEdgeConnector }) {
   if (isEdgeConnector) return 0;
@@ -289,7 +301,12 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     let best,
       score = Infinity;
     const target = dual && c.bulk ? null : targetFor(c, pads, usage);
-    let [sx, sy] = target ?? [snap((c.x * width) / design.width), snap((c.y * height) / design.height)];
+    let [sx, sy] = [(c.x * width) / design.width, (c.y * height) / design.height];
+    const ccPad = ccPullDownPad(c, pads);
+    // Share the space with power fan-out. Preserve part of the requested placement
+    // instead of packing the two CC resistors against the connector body.
+    if (ccPad) [sx, sy] = [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
+    [sx, sy] = target ?? [snap(sx), snap(sy)];
     const anchor=dual?.rows.includes(c.ref)
     if(anchor){sx=c.x;sy=c.y}
     const edge =

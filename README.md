@@ -1,5 +1,7 @@
 # CircuiLab v0.7.6
 
+[![Windows CI](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml/badge.svg)](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml)
+
 CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.
 
 - Generate schematics and 2-layer or 4-layer PCB layouts from a design brief.

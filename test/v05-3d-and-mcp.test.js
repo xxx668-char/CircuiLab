@@ -60,6 +60,12 @@ test('3D profiles prioritize explicit packages, connectors and passive heights',
     assert.equal(p.kind,kind,ref)
     near(p.heightMm,heightMm)
   }
+  for(const [component,kind] of [
+    [{ref:'J4',footprintLabel:'MICRO-USB-SMD_105017-0001'},'micro-b'],
+    [{ref:'J3',manufacturerPart:'KH-2.54PH90-1X4P-L13.8'},'right-angle-header'],
+    [{ref:'SW1',footprintLabel:'SW-SMD_L3.9-W3.0_TS-1088-AR02026'},'tactile-switch'],
+    [{ref:'J1',footprintLabel:'HDR-TH_20P-P2.54-V-M-1'},'header']
+  ])assert.equal(estimateComponent3D(component).kind,kind)
   assert.equal(estimateComponent3D({ref:'C2'}).color,'#B88958')
   assert.equal(estimateComponent3D({ref:'U1'}).kind,'ic')
 })

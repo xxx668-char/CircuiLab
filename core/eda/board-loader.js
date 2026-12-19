@@ -3,7 +3,7 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import {convertAltium} from './jlc-bridge.js'
 export {createSyntheticLargeBoard} from './fixture.js'
-const empty = name=>({name,layers:[],nets:[],outline:[],components:[],pads:[],vias:[],tracks:[],holes:[]})
+const empty = name=>({name,layers:[],nets:[],outline:[],components:[],pads:[],vias:[],tracks:[],holes:[],silkscreen:[]})
 const layerName = name => name==='B.Cu'?'BOTTOM':name==='F.Cu'?'TOP':name==='*.Cu'?'ALL':name?.replace(/^In(\d+)\.Cu$/,'INNER_$1')
 const unique=a=>[...new Set(a.filter(Boolean))]
 function finish(b) {
@@ -23,7 +23,7 @@ function finish(b) {
   b.origin={x:left,y:top}
   for(const p of b.outline.flat()){p[0]-=left;p[1]-=top}
   if(!b.outline.length)b.outline=[[[0,0],[b.width,0],[b.width,b.height],[0,b.height],[0,0]]]
-  for(const o of [...b.components,...b.pads,...b.vias,...b.holes]){o.x-=left;o.y-=top}
+  for(const o of [...b.components,...b.pads,...b.vias,...b.holes,...b.silkscreen]){o.x-=left;o.y-=top}
   for(const t of b.tracks){t.x1-=left;t.y1-=top;t.x2-=left;t.y2-=top}
   b.layers=unique([...b.layers,...b.tracks.map(t=>t.layer),...b.pads.map(p=>p.layer)]).filter(l=>l!=='ALL')
   if(!b.layers.length)b.layers=['TOP','BOTTOM']
@@ -48,6 +48,7 @@ const children=(o,k)=>o.filter(i=>Array.isArray(i)&&i[0]===k)
 const child=(o,k)=>children(o,k)[0]||[]
 const val=(o,k)=>child(o,k)[1]
 const xy=(o,k)=>child(o,k).slice(1,3).map(Number)
+const silkLayer=name=>name==='F.SilkS'?'TOP':name==='B.SilkS'?'BOTTOM':null
 const rect=([x,y],[u,v])=>[[x,y],[u,y],[u,v],[x,v],[x,y]]
 function place(c,x,y){
   const a=-(c.angle||0)*Math.PI/180
@@ -81,6 +82,18 @@ export function parseKicad(text,name='板图.kicad_pcb'){
           ...(drill?{plated:p[2]==='thru_hole',slot:child(p,'drill')[1]==='oval'}:{})}
         ;(p[2]==='np_thru_hole'?b.holes:b.pads).push(pad)
         c.w=Math.max(c.w,2*Math.abs(dx)+w);c.h=Math.max(c.h,2*Math.abs(dy)+h)
+      }
+      const marking=[...children(o,'property').filter(p=>p[1]==='Reference'),
+        ...children(o,'fp_text').filter(p=>p[1]==='reference')].find(p=>silkLayer(val(p,'layer'))&&
+          !p.includes('hide')&&!child(p,'effects').includes('hide')&&!child(p,'hide').length&&!child(child(p,'effects'),'hide').length)
+      if(marking){
+        const [dx,dy]=xy(marking,'at'),effects=child(marking,'effects'),[width,height]=xy(child(effects,'font'),'size')
+        const justify=child(effects,'justify')
+        if(Number.isFinite(dx+dy)&&height>0)b.silkscreen.push({
+          ...place(c,dx,dy),text:ref,layer:silkLayer(val(marking,'layer')),angle:-(+child(marking,'at')[3]||0),
+          width,height,mirror:justify.includes('mirror'),align:justify.includes('left')?'left':justify.includes('right')?'right':'center',
+          vertical:justify.includes('top')?'top':justify.includes('bottom')?'bottom':'middle'
+        })
       }
       c.angle=-angle
       b.components.push(c)
@@ -145,8 +158,10 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
       if(Math.hypot(u-x,v+y)<Math.hypot(u,v)){x=u;y=-v;angle=0}
       else ({x,y}=place({x,y,angle},u,-v))
     }
-    b.pads.push({...c?place(c,x,y):{x,y},w,h,drill,round:p.padType==='ELLIPSE',num:d.num,ref:c?.ref,
-      angle:-angle-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
+    // Native backside components mirror footprint Y before applying board rotation.
+    const bottom=c?.layer==='BOTTOM'
+    b.pads.push({...c?place(c,x,bottom?-y:y):{x,y},w,h,drill,round:p.padType==='ELLIPSE',num:d.num,ref:c?.ref,
+      angle:(bottom?angle:-angle)-(c?.angle||0),layer:drill?'ALL':c?.layer||copper(d.layerId)||'TOP',
       net:pinNets.get(c?.id+':'+d.num)||d.netName,
       ...(drill?{plated:d.layerId===12&&d.plated!==false,slot:d.hole?.holeType==='SLOT'}:{})})
   }
@@ -202,6 +217,18 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
         if(line.length)b.outline.push(line)
       }
     }
+  }
+  const componentIds=new Set(b.components.map(c=>c.id))
+  for(const {type,data:d} of rows){
+    const designator=type==='ATTR'&&d.key==='Designator'&&d.valueVisible&&componentIds.has(d.parentId)
+    if(!designator&&type!=='STRING')continue
+    const layer=+d.layerId===3?'TOP':+d.layerId===4?'BOTTOM':null
+    const text=designator?d.value:d.text,height=mm(d.fontSize)
+    if(!layer||typeof text!=='string'||!text.trim()||![d.x,d.y,height].every(Number.isFinite)||!(height>0))continue
+    const origin=d.origin||'CENTER_MIDDLE'
+    b.silkscreen.push({text,x:mm(d.x),y:-mm(d.y),angle:-(+d.angle||0),layer,height,width:height,mirror:!!d.mirror,
+      align:origin.startsWith('LEFT')?'left':origin.startsWith('RIGHT')?'right':'center',
+      vertical:origin.endsWith('TOP')?'top':origin.endsWith('BOTTOM')?'bottom':'middle'})
   }
   for(const c of b.components)c.angle=-c.angle
   if(!b.layers.filter(Boolean).length)b.layers=['TOP','BOTTOM']

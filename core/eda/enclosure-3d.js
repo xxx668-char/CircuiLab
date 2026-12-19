@@ -2,9 +2,25 @@ const maxBytes=20*1024*1024,maxTriangles=250000
 const profile=(kind,heightMm,color)=>({kind,heightMm,color})
 
 export function estimateComponent3D(comp){
-  const {footprint,footprintLabel,value,ref='',name,w=0,h=0}=comp
-  const text=[footprint,footprintLabel,value,ref,name].join(' ')
+  const {footprint,footprintLabel,value,manufacturerPart,ref='',name,w=0,h=0}=comp
+  const text=[footprint,footprintLabel,value,manufacturerPart,ref,name].join(' ')
+  // Named footprints identify the mating direction in their local coordinates.
+  // 105017 and PH90 footprints open along the positive preview Z axis.
+  if(/(?<![A-Z0-9])105017[- ]?0001(?![A-Z0-9])/i.test(text))
+    return {...profile('micro-b',2.6,'#9BA5B4'),visualWidthMm:7.5,visualDepthMm:5}
+  if(/(?<![A-Z0-9])KH-2\.54PH90-1X4P-L13\.8(?![A-Z0-9])/i.test(text))
+    return {...profile('right-angle-header',2.5,'#1F242D'),visualWidthMm:10.16,visualDepthMm:2.5}
+  if(/(?<![A-Z0-9])TS-1088-AR02026(?![A-Z0-9])/i.test(text))
+    return {...profile('tactile-switch',2,'#30343B'),visualWidthMm:3.9,visualDepthMm:3}
   if(/TYPE[-_ ]?C|USB[-_ ]?C/i.test(text))return profile('usb-c',3.2,'#9BA5B4')
+  if(/(?<![A-Z0-9])S1C80000NWGAC(?![A-Z0-9])|HC-49S_L11[.]0-W4[.]4/i.test(text))
+    return {...profile('hc49s',3.5,'#B5BDC5'),visualWidthMm:11,visualDepthMm:4.4}
+  if(/(?<![A-Z0-9])MC-306(?![A-Z0-9])|Q13MC3061001800/i.test(text))
+    return {...profile('mc306',2.54,'#242832'),visualWidthMm:8,visualDepthMm:3.8}
+  if(/XL-1608SURC-06/i.test(text))
+    return {...profile('chip-led',.6,'#CF493D'),visualWidthMm:1.6,visualDepthMm:.8}
+  if(/LED-0603G-FZ_GREEN/i.test(text))
+    return {...profile('chip-led',.65,'#58A564'),visualWidthMm:1.6,visualDepthMm:.8}
   if(/HDR|PIN|HEADER|PH2|XH|(?<![\d.])[12]X\d|SWD/i.test(text)||/^[JH]\d/i.test(ref))return profile('header',8.5,'#1F242D')
   if(/QFP/i.test(text))return profile('qfp',1.6,'#1D222B')
   if(/QFN|DFN/i.test(text))return profile('qfn',.9,'#1D222B')
@@ -35,7 +51,7 @@ function boardFrame({outline=[],width,height}){
 // Same millimetre XY coordinates as board-loader and pcb-canvas (Y down).
 // Scene Z=0 is the copper top. Add boardTopZ to convert scene Z to shell Z.
 export function buildBoard3DScene(board,bom=[]){
-  const {name,width,height,outline=[],pads=[],tracks=[],vias=[],holes=[],layers=[]}=board
+  const {name,width,height,outline=[],pads=[],tracks=[],vias=[],holes=[],layers=[],silkscreen=[]}=board
   const thicknessMm=1.6
   const layerCount=layers.length>=4||layers.some(l=>/^INNER_/i.test(l))?4:Math.max(2,layers.length)
   const upper=value=>String(value??'').toUpperCase()
@@ -52,7 +68,7 @@ export function buildBoard3DScene(board,bom=[]){
       ...(positive(w)&&positive(h)?{bodyWidthMm:w,bodyHeightMm:h,w,h}:{}),
       isBottom,zBaseMm:isBottom?-thicknessMm:0,zTopMm:isBottom?-(thicknessMm+heightMm):heightMm}
   })
-  return {name,width,height,...boardFrame(board),thicknessMm,outline,pads,tracks,vias,holes,layers,layerCount,components}
+  return {name,width,height,...boardFrame(board),thicknessMm,outline,pads,tracks,vias,holes,layers,layerCount,components,silkscreen}
 }
 
 function extents(){

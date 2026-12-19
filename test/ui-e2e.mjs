@@ -1001,7 +1001,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
 function controllerBoard(){
   const pad=(x,y,w,h,i,drill=0)=>`(pad "${i}" ${drill?'thru_hole circle':'smd rect'} (at ${x} ${y})(size ${w} ${h})
     ${drill?'(drill '+drill+')':''}(layers "${drill?'*':'F'}.Cu")(net 1))`
-  const footprint=(ref,name,x,y,pads)=>`(footprint "${name}" (at ${x} ${y})(layer "F.Cu")(property "Reference" "${ref}") ${pads.join(' ')})`
+  const footprint=(ref,name,x,y,pads)=>`(footprint "${name}" (at ${x} ${y})(layer "F.Cu")
+    (property "Reference" "${ref}" (at 0 -1.5)(layer "F.SilkS")(effects (font (size 1 1)))) ${pads.join(' ')})`
   const pair=(x,w,h)=>[pad(-x,0,w,h,1),pad(x,0,w,h,2)]
   const pins=[],parts=[],paths=[]
   function route(x,y,u,v,width=.28){
@@ -1125,7 +1126,12 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   await click('#closeDelivery')
   const loading=response('/boards/scene3d')
   await click('#view3dTab')
-  assert.deepEqual((await loading).request().postDataJSON(),{projectId:board.projectId,boardId:board.id})
+  const sceneResponse=await loading
+  assert.deepEqual(sceneResponse.request().postDataJSON(),{projectId:board.projectId,boardId:board.id})
+  const scene=await sceneResponse.json()
+  assert.deepEqual(scene.silkscreen.find(mark=>mark.text==='U1'),{
+    x:28,y:16.5,text:'U1',layer:'TOP',angle:0,width:1,height:1,mirror:false,align:'center',vertical:'middle'
+  })
   const canvas=$('#viewer3dHost canvas')
   await canvas.waitFor();await frame()
   const renderer=await canvas.getAttribute('data-renderer')

@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import JSZip from 'jszip'
 import {loadBoard,parseEpcb2,parseKicad,createSyntheticLargeBoard} from '../core/eda/board-loader.js'
 import {analyzeBoardScope} from '../core/eda/erc-drc.js'
+import {buildBoard3DScene} from '../core/eda/enclosure-3d.js'
 import {applyScopedPatch,sha256} from '../core/eda/modular-edit.js'
 import {selectBox} from '../web/js/geometry.js'
 const epcb=[
@@ -35,6 +36,40 @@ test('KiCad 原生语法、旋转焊盘和间距',()=>{
   const b=parseKicad(kicad)
   assert.deepEqual([b.width,b.height,b.paper,b.pads[0].y,b.vias[0].net,b.components[0].ref],[40,30,'A4',4,'3V3','U12'])
   assert.ok(Math.abs(analyzeBoardScope(b).minClearance-.5)<1e-6)
+})
+test('三维视图保留两种格式的可见位号、位置与面别',()=>{
+  const kicadWithRefs=kicad.replace('(fp_text reference "U12")',
+    '(property "Reference" "U12" (at 2 -1 90)(layer "B.SilkS")(effects (font (size 1 .8))(justify left mirror)))')
+    .replace('(via (at', '(footprint "SOT23" (at 18 18)(layer "F.Cu")'+
+      '(fp_text reference "Q1" (at 0 0)(layer "F.SilkS") hide (effects (font (size 1 1))))) (via (at')
+  const visible=buildBoard3DScene(parseKicad(kicadWithRefs)).silkscreen
+  assert.deepEqual(visible,[{text:'U12',x:4,y:3,angle:-90,width:1,height:.8,layer:'BOTTOM',
+    mirror:true,align:'left',vertical:'middle'}])
+
+  const nativeWithRefs=epcb.replace('"key":"Designator","value":"U1"',
+    '"key":"Designator","value":"U1","valueVisible":true,"layerId":3,"x":110,"y":-120,'+
+    '"fontSize":40,"origin":"LEFT_TOP","angle":90')
+  const native=buildBoard3DScene(parseEpcb2(nativeWithRefs)).silkscreen
+  assert.equal(native.length,1)
+  assert.deepEqual({text:native[0].text,layer:native[0].layer,angle:native[0].angle,
+    align:native[0].align,vertical:native[0].vertical},{text:'U1',layer:'TOP',angle:-90,align:'left',vertical:'top'})
+  assert.ok(Math.abs(native[0].x-2.54)<1e-10)
+  assert.ok(Math.abs(native[0].y-3.556)<1e-10)
+  assert.equal(native[0].height,1.016)
+  assert.equal(buildBoard3DScene(parseEpcb2(epcb)).silkscreen.length,0)
+
+  const line=(id,data)=>JSON.stringify({type:'STRING',id})+'||'+JSON.stringify(data)+'|'
+  const dimensions={x:110,y:-120,fontSize:40}
+  const marked=parseEpcb2([nativeWithRefs,
+    line('top',{...dimensions,text:'SWD',layerId:3,angle:90}),
+    line('bottom',{...dimensions,text:'GND',layerId:4,mirror:true}),
+    line('copper',{...dimensions,text:'DO NOT RENDER',layerId:1}),
+    line('invalid',{...dimensions,x:null,text:'DO NOT RENDER',layerId:3})
+  ].join('\n')).silkscreen
+  assert.deepEqual(marked.map(({text,layer,angle,mirror})=>[text,layer,angle||0,mirror]),
+    [['U1','TOP',-90,false],['SWD','TOP',-90,false],['GND','BOTTOM',0,true]])
+  assert.ok(Math.abs(marked[1].x-2.54)<1e-10)
+  assert.ok(Math.abs(marked[1].y-3.556)<1e-10)
 })
 test('限域调整间距且不改变其他网络',async()=>{
   const scope={nets:['3V3']}

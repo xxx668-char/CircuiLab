@@ -106,12 +106,12 @@ export async function listModels(opts){
 }
 
 const system='仅分析所给数据，不调用外部命令。用中文回复。'
-async function complete(c,{prompt,signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch,responseSchema=schema},tier){
+async function complete(c,{prompt,promptPrefix='',signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch,responseSchema=schema},tier){
   if(!c.model)throw Error('请先设置模型名称')
   const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(responseSchema):'')
-  const text=instruction+'\n'+prompt
+  const text=promptPrefix+instruction+'\n'+prompt
   if(c.id)return cliInvoke({...c,prompt:text+(tier&&tier!=='tools'?'\n上次响应无效。仅输出单个完整 JSON 对象，必须提供字符串 summary，不使用 Markdown。':''),signal,workspace,onDelta})
-  const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?prompt:text}]}
+  const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?promptPrefix+prompt:text}]}
   if(images.length){
     const user=body.messages[0]
     user.content=[{type:'text',text:user.content},...images.map(({mime,base64})=>{

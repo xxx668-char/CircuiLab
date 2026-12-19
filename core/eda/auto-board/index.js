@@ -1,3 +1,4 @@
+import {designAttemptSummary,DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
 import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
 import {searchTerms,requirements,verifyRequest,circuitGraph} from './circuit-ir.js'
@@ -257,7 +258,7 @@ export async function designBoardOnJlc(options){
     const pcb=path.join(dir,member),input=fs.readFileSync(pcb,'utf8'),original=importedBoard(input,design)
     const attempts=[],tried=new Set()
     let prevFeedback
-    for(let attempt=0;attempt<4;attempt++){
+    for(let attempt=0;attempt<DESIGN_ATTEMPTS;attempt++){
       signal.throwIfAborted()
       const repair=buildRepairAttempt(prevFeedback,attempt)
       let layout,geometry
@@ -319,8 +320,8 @@ export async function designBoardOnJlc(options){
         repairHistory.push({attempt,repair,passed:false,feedback:prevFeedback})
         save(output,'drc-repair-log.json',repairHistory)
         save(output,'drc-report.json',{backend,passed:false,attempts,repairHistory,layers:design.layers||2,
-          geometry,diffPairs:geometry?.diffPairs||[]})
-        if(attempt===3)throw e
+          geometry,diffPairs:geometry?.diffPairs||[],taskSummary:designAttemptSummary(design,{attempts,repairHistory})})
+        if(attempt===DESIGN_ATTEMPTS-1)throw e
         progress(5,'第 '+(attempt+1)+'/3 次重试 · '+(prevFeedback.priorityNets?.slice(0,2).join('、')||'局部间距'),prevFeedback.summary)
       }finally{safeCleanup(path.dirname(trial))}
     }

@@ -7,11 +7,14 @@ import {refreshDerivedCopper} from './native-repour.js'
 import {diffBoards} from '../eda/revision-diff.js'
 import {atomicWrite,workspaceFile} from '../runtime/project-store.js'
 import {assertContract,digestPlan,errorResult,reference,rollbackResult,taskResult,violation} from './contracts.js'
+import {makeTaskSummary,taskConstraints} from './task-summary.js'
 import {bypassMeasurements,checkPcbArtifact,projectGate,readDesignEvidence} from './pcb-gate.js'
 
 export const PCB_TOOLS=['pcb_inspect','pcb_apply_plan','pcb_verify','pcb_rollback']
 const readOnly=['pcb_inspect','pcb_verify']
 const MAX_TARGETS=24
+const APPLY_LIMIT=1+MAX_REPAIR_ROUNDS
+const repairOps=new Set(['move','set_width','add_via','reroute_net'])
 const noDiff=()=>({changed:0,decoupling:[]})
 
 function summarizeDiff(before,after,design,changed){
@@ -26,7 +29,8 @@ export function createPcbTools({source,workspace,revisionDir,scope={},mode='read
   verifyNative,design=readDesignEvidence(workspace,source)}){
   const transactionId=reference(),initialRef=reference()
   const states=new Map([[initialRef,{source,changed:0}]])
-  let head=initialRef,attempts=0
+  const evidence=new Map(),plans=[]
+  let head=initialRef,lastVerified=null,attempts=0,targets=[]
   const tokens=new Map(),issued=new Map()
   function ref(kind,value,label=value){
     const key=JSON.stringify([kind,value])
@@ -58,15 +62,26 @@ export function createPcbTools({source,workspace,revisionDir,scope={},mode='read
       ...(offset+MAX_TARGETS<candidates.length?{next_offset:offset+MAX_TARGETS}:{})})
   }
   const verify=state=>checkPcbArtifact({source:state.source,workspace,revisionDir,scope,design,signal,withEdaLock,verifyNative})
-  function blocked(code,target,hint,hash){
-    return {gate:projectGate({checks:[{id:'format',status:'passed'},{id:'geometry',status:'failed'},
-      {id:'native',status:'unavailable'}],violations:[violation(code,'error',target,null,null,hint)],total:1},head,hash),diff:noDiff()}
+  function remember(report,kind,hash){
+    const row=evidence.get(head)??{rejected:[]}
+    const {violations,total}=report
+    if(kind==='verify')row.verification={violations,total}
+    else row.rejected.push({violations,total})
+    evidence.set(head,row)
+    return projectGate(report,head,hash)
+  }
+  function blocked(code,target,hint,hash,record=false){
+    const report={checks:[{id:'format',status:'passed'},{id:'geometry',status:'failed'},
+      {id:'native',status:'unavailable'}],violations:[violation(code,'error',target,null,null,hint)],total:1}
+    const gate=record?remember(report,'apply',hash):projectGate(report,head,hash)
+    return {gate,diff:noDiff()}
   }
   async function apply(args){
     if(exhausted())return blocked('REPAIR_BUDGET_EXHAUSTED','PCB','已用完三轮局部修复，保留当前通过门禁的快照')
     attempts++
-    if(args.snapshot_ref!==head)return blocked('STALE_SNAPSHOT','PCB','请使用本任务最近返回的快照引用')
-    if(!workspace||!revisionDir||!input().text)return blocked('BOARD_REQUIRED','PCB','需要独立工程和可编辑板图')
+    const reject=(code,target,hint,hash)=>blocked(code,target,hint,hash,true)
+    if(args.snapshot_ref!==head)return reject('STALE_SNAPSHOT','PCB','请使用本任务最近返回的快照引用')
+    if(!workspace||!revisionDir||!input().text)return reject('BOARD_REQUIRED','PCB','需要独立工程和可编辑板图')
     const before=input()
     let hash,text,changed
     try{
@@ -77,23 +92,26 @@ export function createPcbTools({source,workspace,revisionDir,scope={},mode='read
       changed=revised.changed
     }catch(error){
       if(!(error instanceof RejectedPlan))throw error
-      return blocked(error.code,error.target,error.message,hash)
+      return reject(error.code,error.target,error.message,hash)
     }
     try{
       text=await refreshDerivedCopper(text,{source:before,scope,workspace,revisionDir,withEdaLock,signal})
     }catch{
       signal?.throwIfAborted()
-      return blocked('COPPER_REBUILD_REJECTED','PCB','嘉立创铺铜读回失败，已保留原快照',hash)
+      return reject('COPPER_REBUILD_REJECTED','PCB','嘉立创铺铜读回失败，已保留原快照',hash)
     }
     const candidate={...before,file:undefined,text,sha256:sha256(text)}
     const check=await verify({source:candidate})
-    if(!check.checks.every(row=>row.status==='passed'))return {gate:projectGate(check,head,hash),diff:noDiff()}
+    if(!check.checks.every(row=>row.status==='passed')){
+      return {gate:remember(check,'apply',hash),diff:noDiff()}
+    }
     if(before.file&&sha256(fs.readFileSync(before.file))!==sha256(before.text))
-      return blocked('SOURCE_CHANGED','PCB','源文件发生变化，请重新检查当前快照',hash)
+      return reject('SOURCE_CHANGED','PCB','源文件发生变化，请重新检查当前快照',hash)
     candidate.board={...check.board,proof:before.board.proof,revision:before.board.revision}
     const diff=summarizeDiff(before.board,candidate.board,design,changed)
     const totalChanged=current().changed+changed
     head=reference()
+    lastVerified=head
     states.set(head,{source:candidate,check,changed:totalChanged,planHash:hash})
     return {gate:projectGate(check,head,hash),diff}
   }
@@ -110,10 +128,27 @@ export function createPcbTools({source,workspace,revisionDir,scope={},mode='read
       return errorResult('INVALID_ARGS','input','工具参数必须是对象',head)
     }
     if(tool==='pcb_inspect')return inspect(args)
-    if(tool==='pcb_apply_plan')return apply(args)
+    if(tool==='pcb_apply_plan'){
+      if(exhausted())return apply(args)
+      const actions=Array.isArray(args.plan)?args.plan.slice(0,16):[]
+      const ops=[...new Set(actions.map(action=>action?.op).filter(op=>repairOps.has(op)))]
+      const labels=actions.flatMap(action=>[action?.target_ref,action?.toward_ref,action?.to_ref])
+        .map(id=>tokens.get(id)).filter(Boolean)
+      const relatedNets=(input().board?.pads??[]).filter(p=>labels.some(item=>item.kind==='component'?p.ref===item.value:
+        item.kind==='pad'&&p.ref===item.value[0]&&String(p.num)===item.value[1])).map(p=>p.net).filter(Boolean)
+      targets=[...new Set([...labels.map(item=>item.label),...relatedNets])]
+      const result=await apply(args)
+      const action=ops.join('+')||'invalid_plan'
+      const first=labels[0]?.label?.slice(0,32)
+      const outcome=result.gate.passed?'PASS':result.gate.violations[0]?.code||'FAIL'
+      plans.push(action+(first?' '+first:'')+' → '+outcome)
+      return result
+    }
     if(tool==='pcb_rollback')return rollback(args)
     if(args.snapshot_ref!==head)return stale()
-    return projectGate(await verify(current()),head)
+    const result=remember(await verify(current()),'verify')
+    if(result.passed)lastVerified=head
+    return result
   }
   function publish(){
     if(head===initialRef)return {}
@@ -124,6 +159,13 @@ export function createPcbTools({source,workspace,revisionDir,scope={},mode='read
     atomicWrite(file,accepted.text)
     return {artifact:{before:sha256(source.text),sha256:accepted.sha256,file,changed},check:check.native,gate:projectGate(check,head,planHash)}
   }
-  const exhausted=()=>attempts>=1+MAX_REPAIR_ROUNDS
-  return {tools,call,publish,exhausted}
+  const exhausted=()=>attempts>=APPLY_LIMIT
+  function summary(){
+    const row=evidence.get(head)
+    return makeTaskSummary({constraints:taskConstraints({board:input().board,design,scope}),
+      current:input().board?head:null,lastVerified,used:attempts,cap:mode==='edit'?APPLY_LIMIT:0,
+      reports:[row?.verification,...(row?.rejected??[])].filter(Boolean),plans:[...plans],
+      targets:targets.length?targets:Array.isArray(scope.nets)?scope.nets:[]})
+  }
+  return {tools,call,publish,exhausted,summary}
 }

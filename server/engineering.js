@@ -1,4 +1,7 @@
+import fs from 'node:fs'
 import path from 'node:path'
+import {workspaceFile} from '../core/runtime/project-store.js'
+import {DESIGN_ATTEMPTS,designAttemptSummary,makeTaskSummary,taskConstraints,taskSummaryPrefix} from '../core/agent/task-summary.js'
 import {snapshot} from '../core/eda/revision-proof.js'
 import {Worker} from 'node:worker_threads'
 export function inspect(board,scope,signal){
@@ -22,17 +25,44 @@ function failoverNotice(ctx,{to}){
   ctx.emit('step',{steps:[step]})
 }
 
+function designPromptSummary(ctx,opts){
+  const constraints=taskConstraints({design:{...requirements(opts.prompt),
+    layers:opts.layers??null}})
+  const fresh=makeTaskSummary({constraints,cap:DESIGN_ATTEMPTS})
+  if(!(ctx.revision>1))return fresh
+  try{
+    const dir='rev-'+String(ctx.revision-1).padStart(3,'0')
+    const read=name=>{
+      const file=workspaceFile(ctx.workspace,'revisions',dir,'agent',name+'.json')
+      if(fs.statSync(file).size>512*1024)throw Error('设计记录超出读取上限')
+      return JSON.parse(fs.readFileSync(file,'utf8'))
+    }
+    const report=read('drc-report')
+    if(report.passed!==false||!report.attempts?.length)return fresh
+    const previous=designAttemptSummary(read('design'),report)
+    return {...fresh,constraints:{...previous.constraints,
+      layers:constraints.layers??previous.constraints.layers,
+      width_mm:constraints.width_mm??previous.constraints.width_mm,height_mm:constraints.height_mm??previous.constraints.height_mm},
+      previous_repair_budget:previous.repair_budget,blockers:previous.blockers,tried_plans:previous.tried_plans,
+      ...(previous.failed_pins?{failed_pins:previous.failed_pins}:{})}
+  }catch{
+    // An absent or unreadable prior revision does not block a new request.
+    return fresh
+  }
+}
+
 export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promptContext='',providerStore}={}){
   const attachments=(ctx.plan.attachments??[]).filter(a=>/\.(?:md|txt|pdf)$/i.test(a.name)&&
     !/\(kicad_pcb|DOCHEAD|"tracks"\s*:|"pads"\s*:/.test(a.excerpt||'')).map(({detectedParts,excerpt})=>({
     detectedParts:detectedParts?.slice(0,12),text:excerpt?.slice(0,400)})).slice(0,8)
+  const prefix=taskSummaryPrefix(designPromptSummary(ctx,opts),ctx.clean)
   const request=ctx.clean([opts.prompt.slice(0,4000),JSON.stringify(attachments),promptContext.slice(0,1800)].join('\n'))
   let requests=0
   const routing=[]
   const prepared=await prepareDesign({...ctx,lookup,userRequest:opts.prompt,prompt:request,target:opts.target&&opts.target!=='auto'?opts.target:(/kicad/i.test(opts.prompt)?'kicad':'auto'),
     layers:opts.layers,lockedLayers:opts.lockedLayers,profile:opts.boardProfile,componentPlan:opts.componentPlan&&ctx.clean(opts.componentPlan),
     client:opts.provider?async data=>{if(++requests>8)throw Error('设计请求超过预算')
-      const raw=ctx.clean(await ask(opts,{...data,prompt:data.prompt+'\n只提供器件、网络及约束规格，不输出 CAD 文件或焊盘坐标。',
+      const raw=ctx.clean(await ask(opts,{...data,promptPrefix:prefix,prompt:data.prompt+'\n只提供器件、网络及约束规格，不输出 CAD 文件或焊盘坐标。',
         onRoute:route=>{routing.push(route);ctx.emit('route',{modelRoute:route})},signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),
         workspace:ctx.workspace,role:'planner',providerStore,onFailover:event=>failoverNotice(ctx,event)}))
       const spec=raw?.design??raw
@@ -43,7 +73,7 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
   if(opts.peerReview===true&&opts.provider&&prepared.design){
     const reviewPrompt='独立审图。仅输出 JSON summary，逐项检查电源、接口、必需引脚和需求遗漏。禁止执行操作。需求 '+opts.prompt+
       '\n设计 '+JSON.stringify(prepared.design.parts.map(({ref,part,pins,pinNames})=>({ref,part,pins,pinNames})))
-    const review=await ask(opts,{prompt:ctx.clean(reviewPrompt),workspace:ctx.workspace,role:'fast',providerStore,
+    const review=await ask(opts,{promptPrefix:prefix,prompt:ctx.clean(reviewPrompt),workspace:ctx.workspace,role:'fast',providerStore,
       signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),
       onRoute:route=>routing.push(route),onFailover:event=>failoverNotice(ctx,event)})
     prepared.plan.peerReview=ctx.clean(review.summary)

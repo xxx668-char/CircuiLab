@@ -121,3 +121,143 @@ test('native copper rebuild transfers only existing fill records into the isolat
   assert.equal(out,before.replace('"pourFill":[1]','"pourFill":[2]'))
   assert.throws(()=>transferCopperFill(before,rebuilt.replace('POURED\\",\\"pour','POURED\\",\\"other')),/不一致/)
 })
+import {runReActAgent} from '../core/agent/react-loop.js'
+import {makeTaskSummary,pcbPrompt,taskSummaryPrefix,PCB_PROMPT_BYTES,TASK_SUMMARY_BYTES,designAttemptSummary} from '../core/agent/task-summary.js'
+
+test('bounded task summary deduplicates 12 blockers and keeps the candidate, target and budget',()=>{
+  const snapshot=reference(),passed=reference()
+  const violations=Array.from({length:12},(_,i)=>violation('TRACK_CLEARANCE','error',i===11?'PA8':'NET'+i,0.12,0.18,'复核走线'))
+  const report={total:13,violations:[...violations,violations[11]]}
+  const summary=makeTaskSummary({constraints:{layers:2,width_mm:70,height_mm:24,key_nets:['PA8']},
+    current:snapshot,lastVerified:passed,reports:[report],plans:['reroute_net PA8 → TRACK_CLEARANCE'],targets:['PA8'],used:1,cap:4})
+  const audit={...summary.blockers,items:undefined}
+  assert.deepEqual(audit,{total:12,reported_findings:13,truncated:true,items:undefined})
+  assert.equal(summary.blockers.items.length,10)
+  assert.deepEqual(summary.blockers.items[0],{code:'TRACK_CLEARANCE',target:'PA8',actual:.12,required:.18})
+  const prefix=taskSummaryPrefix(summary)
+  assert.ok(Buffer.byteLength(prefix)<=TASK_SUMMARY_BYTES)
+  const composed=pcbPrompt({summary,instructions:'instructions',required:{request:'保留双层板'},clean:value=>structuredClone(value),
+    optional:{notes:['字'.repeat(20000)],observations:[{tool:'pcb_inspect',detail:'摘要'}]}})
+  const prompt=composed.prefix+composed.prompt
+  assert.ok(Buffer.byteLength(prompt)<=PCB_PROMPT_BYTES)
+  assert.equal(JSON.parse(prompt.split('\n')[1]).last_verified_snapshot_ref,passed)
+  assert.deepEqual(JSON.parse(prompt.split('\n')[1]).repair_budget,{used:1,limit:4,remaining:3})
+  assert.doesNotMatch(prompt,/字{10}/)
+  const mixed=[{tool:'pcb_apply_plan'}, {tool:'pcb_verify'}, {tool:'pcb_inspect',page:0}, {tool:'pcb_inspect',page:24}]
+  const replay=pcbPrompt({summary,instructions:'instructions',required:{request:'保留双层板'},clean:value=>structuredClone(value),
+    optional:{observations:mixed.slice(-2)}})
+  const [,retained,,turnInput]=(replay.prefix+replay.prompt).split('\n')
+  assert.deepEqual(JSON.parse(turnInput).observations,mixed.slice(-2))
+  const state=JSON.parse(retained)
+  assert.equal(state.current_snapshot_ref,snapshot)
+  assert.equal(state.blockers.items[0].target,'PA8')
+  assert.equal(state.blockers.total,12)
+  assert.equal(state.repair_budget.remaining,3)
+})
+
+test('model receives an earlier rejected batch after unrelated inspections and re-verification',async t=>{
+  fs.mkdirSync('tmp',{recursive:true})
+  const workspace=fs.mkdtempSync(path.resolve('tmp/task-summary-'))
+  t.after(()=>safeCleanup(workspace))
+  const name='fixture.kicad_pcb',file=path.join(workspace,name)
+  fs.writeFileSync(file,fixture)
+  const source={file,name,text:fixture,board:parseBoardText(fixture,name),sha256:sha256(fixture)}
+  const snapshots=[]
+  const gateResult={passed:true,drcCount:0,ratlineCount:0}
+  let checks=0,initial,cap,cpuPin
+  const response=(tool,args)=>({summary:'工程任务',tool,args})
+  const result=await runReActAgent({source,workspace,mode:'edit',scope:{nets:['3V3']},
+    verifyNative:async()=>++checks===2?{passed:false,drcCount:3,ratlineCount:0}:gateResult,
+    client:({prompt,observations})=>{
+      assert.ok(Buffer.byteLength(prompt)<=PCB_PROMPT_BYTES)
+      assert.match(prompt,/^后端任务摘要\n/)
+      snapshots.push(JSON.parse(prompt.split('\n')[1]))
+      const recent=observations.at(-1)&&JSON.parse(observations.at(-1).detail)
+      switch(snapshots.length){
+        case 1:return response('pcb_inspect',{kind:'component'})
+        case 2:
+          initial=recent.snapshot_ref
+          cap=recent.targets.find(target=>target.label==='C1').ref
+          return response('pcb_inspect',{kind:'pad'})
+        case 3:
+          cpuPin=recent.targets.find(target=>target.label==='U1.1').ref
+          return response('pcb_verify',{snapshot_ref:initial})
+        case 4:return response('pcb_apply_plan',{snapshot_ref:initial,
+          plan:[{op:'move',target_ref:cap,toward_ref:cpuPin,distance_mm:1}]})
+        case 5:return response('pcb_inspect',{kind:'net'})
+        case 6:return response('pcb_inspect',{kind:'component'})
+        case 7:
+          assert.deepEqual(observations.map(o=>o.tool),['pcb_inspect','pcb_inspect'])
+          return response('pcb_verify',{snapshot_ref:initial})
+        default:return {summary:'完成'}
+      }
+    }})
+  assert.equal(result.observations.length,7)
+  assert.equal(checks,3)
+  for(const summary of snapshots.slice(4)){
+    assert.equal(summary.current_snapshot_ref,initial)
+    assert.equal(summary.last_verified_snapshot_ref,initial)
+    assert.deepEqual(summary.repair_budget,{used:1,limit:4,remaining:3})
+    assert.deepEqual(summary.blockers.items,[{code:'NATIVE_DRC',target:'PCB',actual:3,required:0}])
+    assert.deepEqual(summary.tried_plans,['move C1 → NATIVE_DRC'])
+  }
+  assert.equal(sha256(fs.readFileSync(file)),source.sha256)
+})
+
+test('routing summary labels PA8 search failure without treating an unverified draft as a snapshot',()=>{
+  const failures=[
+    ...Array.from({length:3},()=>({error:'空间不足，无法保证 J1 与其他器件、固定孔和板边的间距'})),
+    {error:'PA8 搜索空间过大',sampleViolations:[{net:'PA8',pins:['J4.2','U1.29']}]}
+  ]
+  const summary=designAttemptSummary({width:70,height:24,layers:2},
+    {attempts:failures,repairHistory:failures.map((_,attempt)=>({attempt,repair:{widenBoard:attempt===3},passed:false}))})
+  assert.equal(summary.current_snapshot_ref,null)
+  assert.equal(summary.last_verified_snapshot_ref,null)
+  assert.equal(summary.blockers.total,1)
+  assert.equal(summary.blockers.reported_findings,1)
+  assert.deepEqual(summary.blockers.items[0],{code:'ROUTING_SEARCH_LIMIT',target:'PA8',actual:null,required:null})
+  assert.deepEqual(summary.failed_pins,['J4.2','U1.29'])
+  assert.deepEqual(summary.repair_budget,{used:4,limit:4,remaining:0})
+  assert.equal(summary.tried_plans.length,4)
+})
+
+import http from 'node:http'
+import {prepareEngineering} from '../server/engineering.js'
+import {redact} from '../core/runtime/project-store.js'
+
+test('continued design passes the previous PA8 failure and both budgets to the model',async t=>{
+  fs.mkdirSync('tmp',{recursive:true})
+  const workspace=fs.mkdtempSync(path.resolve('tmp/task-summary-retry-'))
+  const agent=path.join(workspace,'revisions','rev-001','agent')
+  fs.mkdirSync(agent,{recursive:true})
+  fs.writeFileSync(path.join(agent,'design.json'),JSON.stringify({width:70,height:24,layers:2}))
+  const attempts=[...Array.from({length:3},()=>({error:'无法保证 J1 与其他器件'})),
+    {error:'PA8 搜索空间过大',sampleViolations:[{net:'PA8',pins:['J4.2','U1.29']}]}]
+  const repairHistory=attempts.map((_,attempt)=>({attempt,passed:false}))
+  fs.writeFileSync(path.join(agent,'drc-report.json'),JSON.stringify({passed:false,attempts,repairHistory}))
+  let input
+  const model=http.createServer(async(req,res)=>{
+    let body=''
+    for await(const chunk of req)body+=chunk
+    input=JSON.parse(body).messages.at(-1).content
+    res.setHeader('content-type','application/json')
+    const plan={summary:'验证后端摘要',design:{parts:[
+      {ref:'R1',footprint:'R_0603',pins:{1:'',2:'LINK'}},
+      {ref:'R2',footprint:'R_0603',pins:{1:'LINK',2:''}}
+    ]}}
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}))
+  })
+  t.after(()=>{model.closeAllConnections();model.close();safeCleanup(workspace)})
+  await new Promise(resolve=>model.listen(0,'127.0.0.1',resolve))
+  const ctx={workspace,revision:2,plan:{attachments:[]},clean:value=>redact(value),emit:()=>{},signal:AbortSignal.timeout(10000)}
+  await prepareEngineering(ctx,{prompt:'继续先前设计',target:'kicad',layers:2,provider:'relay',
+    baseUrl:'http://127.0.0.1:'+model.address().port+'/v1',model:'integration'})
+  assert.match(input,/^后端任务摘要\n/)
+  const summary=JSON.parse(input.split('\n')[1])
+  assert.equal(summary.current_snapshot_ref,null)
+  assert.equal(summary.blockers.items[0].code,'ROUTING_SEARCH_LIMIT')
+  assert.equal(summary.blockers.items[0].target,'PA8')
+  assert.deepEqual(summary.failed_pins,['J4.2','U1.29'])
+  assert.deepEqual(summary.previous_repair_budget,{used:4,limit:4,remaining:0})
+  assert.deepEqual(summary.repair_budget,{used:0,limit:4,remaining:4})
+})

@@ -3,6 +3,7 @@ import {ask,collectSensitiveKeys} from '../llm/client.js'
 import {invokeStructuredStep} from '../llm/protocol.js'
 import {redact} from '../runtime/project-store.js'
 import {createPcbTools} from './pcb-tools.js'
+import {pcbPrompt} from './task-summary.js'
 
 const toolHelp={
   pcb_inspect:'{kind?: component|net|pad,offset?} → 当前快照、摘要和可用引用',
@@ -48,13 +49,14 @@ export async function runReActAgent({prompt='',source={},workspace,revisionDir=w
   for(let turn=0;turn<Math.min(8,maxTurns);turn++){
     signal?.throwIfAborted()
     const step=start('model','分析工程请求')
-    const instruction='仅返回 {summary,tool?,args?}。只使用下列工具和当前任务签发的引用。门禁拒绝不得称为成功。\n'+
-      instructions+'\n'+JSON.stringify(redact({request:String(prompt).slice(0,1500),note:String(note||'').slice(0,400),
-        skills:matchedSkills.map(s=>s.id),notes:attachmentNotes,observations:observations.slice(-2)},sensitive))
+    const {prefix,prompt:instruction}=pcbPrompt({summary:session.summary(),clean:value=>redact(value,sensitive),
+      instructions:'仅返回 {summary,tool?,args?}。只使用下列工具和当前任务签发的引用。门禁拒绝不得称为成功。\n'+instructions,
+      required:{request:String(prompt).slice(0,1500),note:String(note||'').slice(0,400)},
+      optional:{observations:observations.slice(-2),skills:matchedSkills.map(s=>s.id),notes:attachmentNotes}})
     const onRetry=()=>{step.status='retry';publish()}
-    const result=client?await invokeStructuredStep(params=>client({...params,schema:responseSchema,prompt:instruction,
+    const result=client?await invokeStructuredStep(params=>client({...params,schema:responseSchema,prompt:prefix+instruction,
       observations:observations.slice(-2)}),{signal,onRetry,reasoningEffort:options.reasoningEffort}):
-      await ask(options,{prompt:instruction,responseSchema,workspace,signal,onRetry,role,providerStore,onRoute:route=>{routed=route},
+      await ask(options,{promptPrefix:prefix,prompt:instruction,responseSchema,workspace,signal,onRetry,role,providerStore,onRoute:route=>{routed=route},
         onDelta:text=>emit('delta',{text}),
         onFailover:event=>{
           routed=event.to

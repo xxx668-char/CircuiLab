@@ -1,3 +1,4 @@
+import {restoreLayoutBoard} from './transfer-checkpoint.js'
 import {designAttemptSummary,DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
 import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
@@ -237,7 +238,8 @@ export async function designBoardOnJlc(options){
   }else{
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error(erc.errors.join('，'))
-    const ids=makeBlank(dir)
+    const transfer=options.layoutTransfer
+    const ids=transfer?.ids??makeBlank(dir)
     const ctx={cli,ids,dir,signal,progress,frame:({stage,title,detail,sheet,count,total})=>{
       progress(stage,title,detail,Math.round(8+27*count/total))
       if(sheet?.svg){
@@ -249,13 +251,25 @@ export async function designBoardOnJlc(options){
         emit('frame',{svg:sheet.svg,caption:sheet.caption,focus:a&&{width:sheet.width,height:sheet.height,x:a.x,y:a.y,w:a.w,h:a.h,bounds}})
       }
     }}
-    const {finalSheet,schHash}=await withEdaLock(async()=>{
-      const layout=await createSheet(ctx,design,catalog)
-      return importSheet(ctx,design,layout)
-    },signal)
-    svg=finalSheet.svg
-    await options.checkpoint?.('原理图转板完成')
+    let schHash
+    if(transfer){
+      restoreLayoutBoard(workspace,dir,transfer)
+      schHash=transfer.schHash
+      svg=transfer.svg
+      progress(4,'已恢复转板检查点','正在从已校验的原理图和封装继续布局布线。')
+      emit('frame',{svg,caption:'已校验的原理图'})
+    }else{
+      const checked=await withEdaLock(async()=>{
+        const layout=await createSheet(ctx,design,catalog)
+        return importSheet(ctx,design,layout)
+      },signal)
+      schHash=checked.schHash
+      svg=checked.finalSheet.svg
+    }
     const pcb=path.join(dir,member),input=fs.readFileSync(pcb,'utf8'),original=importedBoard(input,design)
+    signal.throwIfAborted()
+    if(!transfer)await options.onTransferReady?.({dir,ids,prepared,schHash,svg})
+    await options.checkpoint?.('原理图转板完成')
     const attempts=[],tried=new Set()
     let prevFeedback
     for(let attempt=0;attempt<DESIGN_ATTEMPTS;attempt++){
@@ -311,7 +325,8 @@ export async function designBoardOnJlc(options){
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
         repairHistory.push({attempt,repair,passed:true})
         save(output,'drc-repair-log.json',repairHistory)
-        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
+        report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,
+          ...(transfer?{resumedFromRevision:transfer.revision}:{}),innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
         break
       }catch(e){
         if(!(e instanceof LayoutConflict))throw e

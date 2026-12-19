@@ -1,6 +1,7 @@
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
 import {applyCopper} from '../core/eda/modular-edit.js'
 import {checkEdit,snapshot,evidence,revisionPath} from '../core/eda/revision-proof.js'
+import {readLayoutCheckpoint} from '../core/eda/auto-board/transfer-checkpoint.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
 import {errorResult} from '../core/agent/contracts.js'
 import http from 'node:http'
@@ -441,10 +442,38 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"})
         return res.end(svg)
       }
-      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame))?$/)
+      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|resume-layout))?$/)
       if(match&&tasks.get(match[1])){
         const [,id,op]=match
         if(!op)return send(tasks.get(id))
+        if(req.method==='POST'&&op==='resume-layout'){
+          const job=tasks.get(id)
+          const fallback=error=>send({error,code:'LAYOUT_CHECKPOINT_UNAVAILABLE',task:tasks.get(id)},409)
+          if(job.mode!=='design'||job.status!=='failed'||!job.layoutSeal||!job.retryPrompt)
+            return fallback('没有可用的转板检查点，请取回原需求重新提交。')
+          const {workspace}=project(job.projectId,job.workspaceDir)
+          if(revising.has(workspace)||tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
+          let transfer
+          try{
+            const newest=Math.max(0,...fs.readdirSync(workspaceFile(workspace,'revisions'))
+              .filter(name=>/^rev-\d+$/.test(name)).map(name=>Number(name.slice(4))))
+            if(newest!==job.revision)throw Error('已有更新的修订')
+            transfer=readLayoutCheckpoint({workspace,revisionDir:revisionPath(workspace,job.revision),sealHash:job.layoutSeal,
+              identity:{taskId:id,projectId:job.projectId,revision:job.revision}})
+          }catch(error){
+            tasks.discardLayoutCheckpoint(id)
+            const reason=error.message.includes('SHA-256')?'转板检查点 SHA-256 校验失败':'转板检查点与原修订不匹配'
+            return fallback(reason+'，请取回原需求重新提交。')
+          }
+          if(!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
+          const resumed=tasks.start({continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
+            mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,
+            prepare:()=>transfer.prepared},async ctx=>{
+            const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer:transfer})
+            return {...result,projectId:ctx.projectId}
+          })
+          return send(tasks.get(resumed.id),202)
+        }
         if(req.method==='GET'&&op==='frame')return send(publicFrame(id,tasks.frame(id))||{})
         if(req.method==='POST'&&op==='pause')return tasks.pause(id)?send({ok:true}):send({error:'当前步骤已结束或不支持暂停'},409)
         if(req.method==='POST'&&op==='approve'){

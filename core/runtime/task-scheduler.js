@@ -113,11 +113,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     // Persist a non-executable recovery card. A restart must never retry a
     // model call, approve a plan or publish a pending board on its own.
     function recoverable(){
-      if(!state.canSteer||!request)return
+      if((!state.canSteer&&!state.layoutSeal&&!meta.layoutRecovery)||!request)return
       const {id,title,mode,workspaceDir,projectId,revision,created}=state
       store.saveTask(clean({id,title,mode,workspaceDir,projectId,revision,created,ended:Date.now(),
         progress:state.progress,status:'failed',steps:[],output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
-        checkpoint:state.checkpoint,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
+        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
     }
     recoverable()
     const trace=[]
@@ -132,6 +132,13 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     }
     const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
       images:files.flatMap(a=>a.visionInputs??[]),withEdaLock:fn=>withEdaLock(fn,signal)}
+    context.recordLayoutCheckpoint=seal=>{
+      signal.throwIfAborted()
+      state.layoutSeal=seal
+      state.checkpoint='原理图转板完成'
+      recoverable()
+      emit('step')
+    }
     const replan=Error('按补充要求更新方案')
     const addNote=note=>{
       if(!note)return
@@ -188,7 +195,8 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
               const src=path.join(revisionDir,name)
               if(fs.existsSync(src))fs.renameSync(src,path.join(dir,name))
             }
-            emit('replan',{canPause:true,progress:0,steps:[],replans:(state.replans||0)+1})
+            emit('replan',{canPause:true,progress:0,steps:[],layoutSeal:null,replans:(state.replans||0)+1})
+            recoverable()
           }
         }
         return {next:'verify',summary:context.result?.summary||'执行完成'}
@@ -244,7 +252,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       .then(out=>{
         const steps = state.steps.map(s=>['active','retry'].includes(s.status)? {...s,status:'stopped'}:s)
         Object.assign(state,clean({...out,steps,output:state.output,ended:Date.now()}))
-        if(state.status==='failed'&&state.canSteer&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
+        if(state.status==='failed'&&(state.canSteer||state.layoutSeal||meta.layoutRecovery)&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
         state.canPause=state.pauseRequested=false
         job.pause=null
         job.controller=null
@@ -268,6 +276,12 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
   return {start,withEdaLock,isBusy,frame:id=>frames.get(id),list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
     workspaceDirs:()=>Array.from(jobs.values(),j=>j.state.workspaceDir),
     get:id=>jobs.has(id)?snapshot(jobs.get(id)):null,
+    discardLayoutCheckpoint(id){
+      const job=jobs.get(id)
+      if(job?.state.status!=='failed')return
+      delete job.state.layoutSeal
+      store.saveTask(job.state)
+    },
     pause(id){
       const j=jobs.get(id)
       if(!j?.controller||j.controller.signal.aborted||!j.state.canPause||j.state.pauseRequested||j.state.status!=='running')return false

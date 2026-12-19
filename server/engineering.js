@@ -14,6 +14,7 @@ export function inspect(board,scope,signal){
   })
 }
 import {runReActAgent} from '../core/agent/react-loop.js'
+import {sealLayoutCheckpoint} from '../core/eda/auto-board/transfer-checkpoint.js'
 import {prepareDesign,designBoardOnJlc} from '../core/eda/auto-board/index.js'
 import {ask} from '../core/llm/client.js'
 import {partEvidence} from '../core/eda/auto-board/part-evidence.js'
@@ -83,7 +84,7 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
   prepared.plan.matchedSkills=matchedSkills
   return prepared
 }
-export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore,verifyNative}={}){
+export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore,verifyNative,layoutTransfer}={}){
   const {signal,emit,plan}=ctx
   const onFailover=event=>failoverNotice(ctx,event)
   if(opts.mode==='design'){
@@ -93,7 +94,11 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRe
       Object.assign(ctx.plan,ctx.prepared.plan)
       ctx.emit('revised',{plan:ctx.plan})
     }
-    const result=await designBoardOnJlc({...ctx,providerStore,onFailover,requireApproval:false})
+    const onTransferReady=ctx.recordLayoutCheckpoint&&((transfer)=>{
+      const identity={taskId:ctx.id,projectId:ctx.projectId,revision:ctx.revision}
+      ctx.recordLayoutCheckpoint(sealLayoutCheckpoint({...transfer,workspace:ctx.workspace,revisionDir:ctx.revisionDir,identity}))
+    })
+    const result=await designBoardOnJlc({...ctx,providerStore,onFailover,requireApproval:false,layoutTransfer,onTransferReady})
     const {summary,artifact,backend,report}=result
     const proof=snapshot(ctx.workspace,ctx.revisionDir,artifact.file||artifact[0],{design:true,check:report,project:artifact.project&&path.relative(ctx.workspace,path.dirname(artifact.project))})
     return {summary,artifact,backend,report,modelRoutingSummary:ctx.prepared.plan.routes?.[0],verified:proof.verified,schematicUrl:'/api/projects/'+ctx.projectId+'/schematic'}

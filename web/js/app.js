@@ -558,6 +558,7 @@ function recovery(t){
     [/401|403|鉴权/,'请在模型设置里核对账号及权限。']
   ].find(([pattern])=>pattern.test(t.error))
   return '<p>'+esc(hint?.[1]||'请检查最后一个步骤的输出。')+'</p>'+
+    (t.layoutSeal?'<button data-resume-layout="'+t.id+'">继续布局布线</button> ':'')+
     (t.retryPrompt?'<button data-retry="'+t.id+'">取回需求并修改</button>':'')
 }
 function engineeringBadges(t){
@@ -719,6 +720,18 @@ document.addEventListener('click',safe(async e=>{
   const d=el.dataset
   if(d.nav){$('#toast').hidden=true;navigate(d.nav)}
   if(d.folder)await openFolder(d.folder)
+  if(d.resumeLayout){
+    el.disabled=true
+    let job
+    try{job=await api('tasks/'+d.resumeLayout+'/resume-layout',{})}
+    catch(error){
+      jobs.set(d.resumeLayout,await api('tasks/'+d.resumeLayout))
+      renderTasks()
+      throw error
+    }finally{el.disabled=false}
+    active=job.id;jobs.set(active,job);watch(active)
+    navigate('workbench');drawer('aiBtn',true);renderTasks()
+  }
   if(d.retry){
     const task=jobs.get(d.retry)
     const input=$('#launchInput')

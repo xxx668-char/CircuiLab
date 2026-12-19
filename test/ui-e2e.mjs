@@ -628,7 +628,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#stream .paused [data-cancel]')
   await $('#stream .cancelled').waitFor()
   await t.test('failed task retains the last frame and supports zoom and follow',async()=>{
-    const task={id:'hold-frame',title:'器件校验',mode:'design',status:'failed',progress:28,steps:[],created:1,ended:2,error:'失败'}
+    const task={id:'hold-frame',title:'器件校验',mode:'design',status:'failed',progress:28,steps:[],created:1,ended:2,error:'失败',
+      layoutSeal:'a'.repeat(64),retryPrompt:'继续当前设计'}
     await page.route('**/api/tasks',route=>route.fulfill({json:[task]}),{times:1})
     await page.route('**/api/tasks/hold-frame/frame',route=>route.fulfill({json:{type:'frame',caption:'U1 · 1/3',
       svg:'/api/drawing/hold-frame',focus:{width:1600,height:1900,x:900,y:450,w:280,h:220}}}),{times:1})
@@ -647,6 +648,15 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.waitForFunction(()=>document.querySelector('#liveDesign [data-fit]').textContent==='100%')
     await follow.click()
     assert.equal(await follow.getAttribute('aria-pressed'),'true')
+    await page.route('**/api/tasks/hold-frame/resume-layout',route=>{
+      assert.equal(route.request().method(),'POST')
+      return route.fulfill({status:409,json:{error:'转板检查点 SHA-256 校验失败'}})
+    },{times:1})
+    const fallback={...task,layoutSeal:undefined}
+    await page.route('**/api/tasks/hold-frame',route=>route.fulfill({json:fallback}),{times:1})
+    await $('#stream [data-resume-layout]').click()
+    await $('#stream [data-resume-layout]').waitFor({state:'detached'})
+    assert.ok(await $('#stream [data-retry]').isVisible())
     await overflow()
   })
   await t.test('adaptive schematic follows occupied bounds and preserves manual zoom across frames',async()=>{

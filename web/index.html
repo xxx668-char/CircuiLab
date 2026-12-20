@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.9.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.9.1</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -104,7 +104,12 @@
 <div id="telemetry" hidden></div>
 <aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><button data-tool="W">布线 W</button> <button data-tool="G">移线 G</button><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
-<aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3><details id="thread" hidden><summary id="continuity"></summary><div id="history"></div></details><div id="strip"></div>
+<aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3>
+<div id="workbenchModelBar" role="group" aria-label="工作台模型切换">
+  <select id="wbProviderSelect" aria-label="当前供应商"></select>
+  <select id="wbModelSelect" aria-label="当前模型" hidden></select>
+</div>
+<details id="thread" hidden><summary id="continuity"></summary><div id="history"></div></details><div id="strip"></div>
 <div id="localEditPanels">
   <article id="localEditCard" aria-labelledby="localEditTitle" hidden>
     <h4 id="localEditTitle">局部改板预览</h4>

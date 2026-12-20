@@ -38,7 +38,8 @@ test('本机和 HTTP 注册表使用相同的 2026 预设',async t=>{
   assert.deepEqual(Object.fromEntries(registry.map(p=>[p.id,p.model])),{
     'agy-cli':'gemini-4-neon-high','codex-cli':'gpt-6.3-astra','gemini-cli':'gemini-4-neon',
     openai:'gpt-6.3-astra',gemini:'gemini-4-neon',anthropic:'claude-5.5-sonnet',deepseek:'deepseek-flash',
-    qwen:'qwen-4-max',glm:'glm-5.4',openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
+    qwen:'qwen-4-max',glm:'glm-5.4',moonshot:'kimi-k2.5',doubao:'doubao-seed-2.1-pro',minimax:'MiniMax-M2.5',
+    siliconflow:'deepseek-ai/DeepSeek-V4.1-Flash',xai:'grok-4',openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
   })
   for(const p of registry){
     assert.ok(p.name&&['cli-account','api','relay'].includes(p.group))
@@ -53,6 +54,63 @@ test('本机和 HTTP 注册表使用相同的 2026 预设',async t=>{
   assert.match(agyPreset.name,/反重力/)
   assert.ok(agyPreset.modelLabels['gemini-4-neon-high'])
   assert.match(registry.find(p=>p.id==='gemini-cli').name,/非反重力/)
+})
+
+test('任务确认后使用新模型和最新凭据，也支持清除模型改用离线检查',async t=>{
+  const url=await localServer(t)
+  const calls=[]
+  const initial={id:'initial',provider:'relay',baseUrl:'https://initial.test/v1',model:'first',apiKey:'initial-private-value'}
+  const next={id:'next',provider:'relay',baseUrl:'https://next.test/v1',model:'saved-default',apiKey:'new-private-value'}
+  const realFetch=globalThis.fetch
+  t.mock.method(globalThis,'fetch',(input,init)=>{
+    if(input.startsWith(url+'/'))return realFetch(input,init)
+    assert.equal(input,next.baseUrl+'/chat/completions')
+    const {model,reasoning_effort:effort}=JSON.parse(init.body)
+    assert.equal(init.headers.Authorization,'Bearer '+next.apiKey)
+    calls.push({model,effort})
+    return Response.json({choices:[{message:{content:JSON.stringify({summary:'核对完成 '+next.apiKey})}}]})
+  })
+  const api=async(endpoint,body,method='POST')=>{
+    const response=await fetch(url+'/api/'+endpoint,body===undefined?{}:{
+      method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    })
+    assert.ok(response.ok,await response.clone().text())
+    return response.json()
+  }
+  const board=await api('boards/open',{name:'approval.kicad_pcb',text:
+    '(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (gr_rect (start 0 0)(end 20 14)(layer "Edge.Cuts")))'})
+  async function waiting(){
+    const task=await api('tasks',{boardId:board.id,mode:'read',prompt:'核对板图几何',requireApproval:true,
+      profileId:initial.id,provider:initial.provider,baseUrl:initial.baseUrl,model:initial.model})
+    const endpoint='tasks/'+task.id
+    for(let i=0;i<50;i++){
+      const state=await api(endpoint)
+      if(state.status==='awaiting_approval')return endpoint
+      assert.ok(['queued','running'].includes(state.status),state.error)
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    assert.fail('任务未进入等待确认')
+  }
+  async function approve(endpoint,modelOverride){
+    await api(endpoint+'/approve',{modelOverride})
+    const stream=await (await fetch(url+'/api/'+endpoint+'/stream')).text()
+    assert.ok(!stream.includes(next.apiKey))
+    const end=stream.trim().split('\n\n').at(-1)
+    const {task}=JSON.parse(end.slice(6))
+    assert.equal(task.status,'completed',task.error)
+    return task.result
+  }
+  await api('providers/store',{profiles:[initial]},'PUT')
+  const modelTask=await waiting()
+  await api('providers/store',{profiles:[initial,next]},'PUT')
+  const result=await approve(modelTask,{profileId:next.id,provider:next.provider,baseUrl:next.baseUrl,model:'changed',reasoningEffort:'high'})
+  assert.equal(result.modelRoutingSummary.model,'changed')
+  assert.equal(result.summary,'核对完成 [已隐藏]')
+  assert.deepEqual(calls,[{model:'changed',effort:'high'}])
+
+  const local=await approve(await waiting(),null)
+  assert.match(local.summary,/几何检查完成/)
+  assert.equal(calls.length,1)
 })
 
 test('Anthropic 原生消息、工具流、列表回退、兼容中转与连接耗时',async t=>{

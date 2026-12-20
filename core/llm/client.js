@@ -1,4 +1,4 @@
-import {flash,deepseekOrigin,officialDeepSeek} from './deepseek.js'
+import {flash,pro,officialModels,deepseekOrigin,officialDeepSeek,normalizeDeepSeekModel} from './deepseek.js'
 import {accountStatus,cliInvoke,listCliModels} from './cli-client.js'
 import {invokeStructuredStep,readCompletion,schema} from './protocol.js'
 import {redact} from '../runtime/project-store.js'
@@ -28,7 +28,7 @@ const gptLabels={
   'gpt-6.1-terra':'GPT-6.1 Terra · 快速',
   'gpt-6-luna':'GPT-6 Luna · 轻量'
 }
-const deepseekLabels={[flash]:'DeepSeek V4.1 Flash · 最新'}
+const deepseekLabels={[flash]:'DeepSeek V4.1 Flash · 推荐最新',[pro]:'DeepSeek V4 Pro · 深度推理'}
 function preset(id,name,group,baseUrl,models,model=models[0],extra={}){
   const cli=group==='cli-account'
   const supportsFetchModels=extra.supportsFetchModels??!cli
@@ -42,12 +42,38 @@ const registry=[
   preset('openai','OpenAI 官方','api','https://api.openai.com/v1',gpt,gpt[0],{modelLabels:gptLabels}),
   preset('gemini','Google Gemini 官方','api','https://generativelanguage.googleapis.com/v1beta/openai',gemini),
   preset('anthropic','Anthropic Claude','api','https://api.anthropic.com/v1',claude,claude[1]),
-  preset('deepseek','DeepSeek 官方','api',deepseekOrigin,[flash],flash,{modelLabels:deepseekLabels}),
-  preset('qwen','通义千问 Qwen','api','https://dashscope.aliyuncs.com/compatible-mode/v1',['qwen-4-max','qwen4-35b-a3b','qwen3.8-flash']),
-  preset('glm','智谱 GLM','api','https://open.bigmodel.cn/api/paas/v4',['glm-5.4','glm-5.3','glm-5.3-flash']),
+  preset('deepseek','DeepSeek 官方','api',deepseekOrigin,officialModels,flash,{modelLabels:deepseekLabels}),
+  preset('qwen','通义千问 Qwen · 阿里云百炼','api','https://dashscope.aliyuncs.com/compatible-mode/v1',
+    ['qwen-4-max','qwen4-35b-a3b','qwen3.8-max','qwen3.8-flash','qwen3.7-plus'],'qwen-4-max',{modelLabels:{
+      'qwen-4-max':'Qwen 4 Max · 深度推理','qwen4-35b-a3b':'Qwen 4 35B A3B · 混合专家',
+      'qwen3.8-max':'Qwen 3.8 Max · 高阶推理','qwen3.8-flash':'Qwen 3.8 Flash · 快速响应','qwen3.7-plus':'Qwen 3.7 Plus · 通用任务'
+    }}),
+  preset('glm','智谱 GLM · BigModel','api','https://open.bigmodel.cn/api/paas/v4',
+    ['glm-5.4','glm-5.3','glm-5.3-flash','glm-4.7','glm-4.7-flash'],'glm-5.4',{modelLabels:{
+      'glm-5.4':'GLM 5.4 · 深度推理','glm-5.3':'GLM 5.3 · 通用推理','glm-5.3-flash':'GLM 5.3 Flash · 快速响应',
+      'glm-4.7':'GLM 4.7 · 通用任务','glm-4.7-flash':'GLM 4.7 Flash · 轻量任务'
+    }}),
+  preset('moonshot','月之暗面 Kimi','api','https://api.moonshot.cn/v1',
+    ['kimi-k2.5','kimi-k2-thinking','kimi-k2-turbo-preview'],'kimi-k2.5',{modelLabels:{
+      'kimi-k2.5':'Kimi K2.5 · 通用推理','kimi-k2-thinking':'Kimi K2 Thinking · 深度推理',
+      'kimi-k2-turbo-preview':'Kimi K2 Turbo · 快速预览'
+    }}),
+  preset('doubao','字节豆包 · 火山方舟','api','https://ark.cn-beijing.volces.com/api/v3',
+    ['doubao-seed-2.1-pro','doubao-seed-2.1-turbo'],'doubao-seed-2.1-pro',{modelLabels:{
+      'doubao-seed-2.1-pro':'豆包 Seed 2.1 Pro · 深度推理','doubao-seed-2.1-turbo':'豆包 Seed 2.1 Turbo · 快速响应'
+    }}),
+  preset('minimax','MiniMax 开放平台','api','https://api.minimaxi.com/v1',
+    ['MiniMax-M2.5','MiniMax-M2.5-highspeed'],'MiniMax-M2.5',{modelLabels:{
+      'MiniMax-M2.5':'MiniMax M2.5 · 通用推理','MiniMax-M2.5-highspeed':'MiniMax M2.5 · 高速版'
+    }}),
+  preset('siliconflow','硅基流动 SiliconFlow','relay','https://api.siliconflow.cn/v1',
+    ['deepseek-ai/DeepSeek-V4.1-Flash','deepseek-ai/DeepSeek-V4-Pro','Qwen/Qwen4-35B-A3B','THUDM/GLM-5.3','moonshotai/Kimi-K2.5']),
+  preset('xai','xAI Grok','api','https://api.x.ai/v1',['grok-4','grok-4-fast']),
   preset('openrouter','OpenRouter 聚合','relay','https://openrouter.ai/api/v1',
-    ['openai/'+gpt[0],'google/'+gemini[0],'anthropic/'+claude[1],'deepseek/'+relayDeepSeek]),
-  preset('relay','兼容中转站（New API / One API）','relay','',[gpt[0],claude[1],gemini[0],relayDeepSeek],''),
+    ['openai/'+gpt[0],'google/'+gemini[0],'anthropic/'+claude[1],'deepseek/'+relayDeepSeek,
+      'deepseek/'+flash,'qwen/qwen-4-max','z-ai/glm-5.3','moonshotai/kimi-k2.5']),
+  preset('relay','兼容中转站（New API / One API）','relay','',
+    [gpt[0],claude[1],gemini[0],relayDeepSeek,flash,'qwen-4-max','glm-5.3','kimi-k2.5'],''),
   preset('custom','自定义 OpenAI 兼容接口','relay','',[],'')
 ]
 export const providers=()=>registry.map(p=>({...p,models:[...p.models],...(p.group==='cli-account'&&accountStatus(p.id))}))
@@ -75,7 +101,8 @@ function config(opts){
   }else if(opts.apiKey)headers.Authorization='Bearer '+opts.apiKey
   if(officialDeepSeek(opts)){
     // The general UI's medium tier isn't accepted here. Use the API default.
-    return {p,base,model:flash,reasoningEffort:reasoningEffort==='medium'?undefined:reasoningEffort,headers,native,latestFlash:true}
+    return {p,base,model:normalizeDeepSeekModel(opts.model),reasoningEffort:reasoningEffort==='medium'?undefined:reasoningEffort,
+      headers,native,officialDeepSeek:true}
   }
   return {p,base,model,reasoningEffort,headers,native}
 }
@@ -94,9 +121,10 @@ export async function listModels(opts){
   if(!r.ok)throw Error('模型列表获取失败，HTTP '+r.status)
   const data=(await r.json().catch(()=>null))?.data
   const ids=Array.isArray(data)?data.map(row=>row?.id).filter(safeId).map(id=>id.trim()):[]
-  if(c.latestFlash){
-    if(!ids.includes(flash))throw Error('DeepSeek 未返回最新 Flash，请核对 API 地址和模型权限')
-    return [flash]
+  if(c.officialDeepSeek){
+    const models=officialModels.filter(id=>ids.includes(id))
+    if(!models.length)throw Error('DeepSeek 未返回可用官方模型，请核对 API 地址和模型权限')
+    return models
   }
   if(!ids.length){
     if(c.native)return fallback()
@@ -163,7 +191,7 @@ export function collectSensitiveKeys(opts,store){
 function sameTarget(a,b){
   if(a.provider!==b.provider)return false
   const preset=registry.find(p=>p.id===a.provider)
-  const model=o=>officialDeepSeek(o)?flash:String(o.model??'').trim()||preset?.model
+  const model=o=>officialDeepSeek(o)?normalizeDeepSeekModel(o.model):String(o.model??'').trim()||preset?.model
   const endpoint=o=>String(o.baseUrl||preset?.baseUrl||'').replace(/\/+$/,'').replace(/\/chat\/completions$/,'')
   return model(a)===model(b)&&(preset?.group==='cli-account'||endpoint(a)===endpoint(b)&&(a.apiKey||'')===(b.apiKey||''))
 }

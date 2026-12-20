@@ -95,6 +95,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   const providerStore=createProviderStore(dataDir)
   const config=workspaceConfig({dataDir,projectsRoot,store,smoke,taskRoots:()=>tasks.workspaceDirs()})
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
+  const taskModelUpdaters=new Map()
   const skills=createSkillRegistry({dataDir,projectsRoot:config.root,builtinDir:path.join(root,'skills')})
   const mcpRegistry=createMcpRegistry({dataDir})
   function project(id,dir){
@@ -419,7 +420,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.9.0'})
+        case 'GET /api/health':return send({ok:true,version:'0.9.1'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -491,8 +492,9 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           body.peerReview=false
         }
           if(body.mode==='design'&&body.peerReview===true)body.requireApproval=true
-        // Pin credentials and their redaction set together for the whole task, including approval pauses.
-          const saved=providerStore.load()
+          // Pin credentials and their redaction set until an explicit approval override.
+          let saved=providerStore.load()
+          const taskProviderStore={load:()=>saved}
           sensitive=collectSensitiveKeys(body,saved)
           body=taskOptions(request.localOnly?body:restoreProfile(body,saved),saved,request)
           const files=await attachments(body.attachments,sensitive)
@@ -502,16 +504,39 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(body.mode==='edit'&&!src?.text)throw Error('压力测试板仅用于检查')
           delete body.attachments
           const match=skills.match({prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
-          const {id}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
+          const {id,done}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
             canSteer:body.mode==='design'&&!!body.provider&&!body.componentPlan,
-            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,providerStore:saved}):undefined,matchedSkills:match.matchedSkills,
+            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,providerStore:taskProviderStore}):undefined,matchedSkills:match.matchedSkills,
             title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:saved,verifyNative})
+              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:taskProviderStore,verifyNative})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },sensitive)
+          if(!request.localOnly&&!body.componentPlan){
+            const modelFields=['profileId','provider','baseUrl','apiKey','model','roleRouting','roleConfigs','label']
+            taskModelUpdaters.set(id,override=>{
+              const previousStore=saved
+              const previous=Object.fromEntries([...modelFields,'reasoningEffort'].map(key=>[key,body[key]]))
+              let next={}
+              if(override!==null){
+                if(!override||typeof override!=='object'||Array.isArray(override))throw Error('模型配置格式无效')
+                const savedLatest=providerStore.load()
+                next=taskOptions({...restoreProfile(override,savedLatest),mode:body.mode},savedLatest)
+                const newSecrets=collectSensitiveKeys(override,savedLatest)
+                sensitive.push(...newSecrets.filter(key=>!sensitive.includes(key)))
+                sensitive.sort((a,b)=>b.length-a.length)
+                saved=savedLatest
+                body.reasoningEffort=next.reasoningEffort
+              }
+              for(const key of modelFields)body[key]=next[key]
+              return ()=>{Object.assign(body,previous);saved=previousStore}
+            })
+            // Completion also covers failed planning and cancellation before the worker is entered.
+            const cleanup=()=>taskModelUpdaters.delete(id)
+            void done.then(cleanup,cleanup)
+          }
           if(body.showOnCanvas===true&&!continuing&&body.mode==='design')cliFocus={id,time:Date.now()}
           return send(tasks.get(id),202)
         }
@@ -608,10 +633,20 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(req.method==='GET'&&op==='frame')return send(publicFrame(id,tasks.frame(id))||{})
         if(req.method==='POST'&&op==='pause')return tasks.pause(id)?send({ok:true}):send({error:'当前步骤已结束或不支持暂停'},409)
         if(req.method==='POST'&&op==='approve'){
-          if(!tasks.approve(id,{note:body.note}))return send({error:'当前任务不在等待确认'},409)
+          let rollback,approved=false
+          try{
+            if(Object.hasOwn(body,'modelOverride')&&['awaiting_approval','paused'].includes(tasks.get(id).status))
+              rollback=taskModelUpdaters.get(id)?.(body.modelOverride)
+            approved=tasks.approve(id,{note:body.note})
+          }finally{if(!approved)rollback?.()}
+          if(!approved)return send({error:'当前任务不在等待确认'},409)
           return send({ok:true})
         }
-        if(req.method==='POST'&&op==='cancel')return send({ok:tasks.cancel(id)})
+        if(req.method==='POST'&&op==='cancel'){
+          const ok=tasks.cancel(id)
+          if(ok)taskModelUpdaters.delete(id)
+          return send({ok})
+        }
         if(req.method==='GET'&&op==='stream'){
           res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'})
           const unsubscribe=tasks.subscribe(id,e=>{

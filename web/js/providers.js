@@ -10,10 +10,26 @@ const defaults=p=>({id:crypto.randomUUID(),provider:p.id,label:p.name,group:p.gr
 const request=({id,provider,baseUrl,apiKey,model})=> ({profileId:id,provider,baseUrl,apiKey,model})
 const sameConnection=(a,b)=>a.provider===b.provider&&a.baseUrl===b.baseUrl&&a.apiKey===b.apiKey
 
-export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}){
+export function fillModelSelectors(providerSelect,modelSelect,profiles){
+  const active=profiles.find(p=>p.active)
+  function fill(select,items,value){
+    const unchanged=select.options.length===items.length&&items.every(({id,text},i)=>
+      select.options[i].value===id&&select.options[i].text===text)
+    if(!unchanged)select.replaceChildren(...items.map(({id,text})=>new Option(text,id)))
+    if(select.value!==value)select.value=value
+    select.title=select.selectedOptions[0]?.text||''
+  }
+  fill(providerSelect,[{id:'',text:'本地几何检查'},...profiles.map(p=>({id:p.id,text:p.label}))],active?.id||'')
+  modelSelect.hidden=!active
+  const models=[...(active?.models||[])]
+  if(active?.model&&!models.some(item=>item.id===active.model))models.push({id:active.model,text:active.model})
+  if(active?.allowCustom)models.push({id:'',text:'自定义模型 ID…'})
+  fill(modelSelect,models,active?.model||'')
+}
+
+export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,onModelChange}){
   const preset=id=>presets.find(p=>p.id===id)
-  const latestOnly=p=>p.provider==='deepseek'&&(!p.baseUrl||
-    URL.canParse(p.baseUrl)&&new URL(p.baseUrl).origin===new URL(preset(p.provider).baseUrl).origin)
+  const failedTests=new Set()
   const modal=$('#addProviderModal'),form=$('#providerForm'),feedback=$('#providerFeedback')
   const label=$('#profileLabel'),url=$('#profileUrl'),secret=$('#profileKey')
   const model=$('#profileModel'),custom=$('#customModel'),fetchButton=$('#fetchModels')
@@ -49,8 +65,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   function localProfiles(saved){
     if(Array.isArray(saved))return saved.filter(row=>row?.id&&preset(row.provider)&&
       typeof row.label==='string'&&typeof row.model==='string'&&Array.isArray(row.fetchedModels??[]))
-      .map(row=>latestOnly(row)?{...row,model:preset(row.provider).model,fetchedModels:[],lastLatencyMs:null}
-        :{...row,fetchedModels:row.fetchedModels??[]})
+      .map(row=>({...row,fetchedModels:row.fetchedModels??[]}))
     if(saved!==null)return []
     const rows=presets.filter(p=>p.group==='cli-account'&&p.available)
       .map(p=>({...defaults(p),label:p.name.split('（')[0]}))
@@ -118,22 +133,42 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
     }
   })
 
-  function options(p,selected,includeCurrent=false){
+  function modelList(p){
     const vendor=preset(p.provider),labels=vendor.modelLabels||{}
-    if(latestOnly(p))return '<option value="'+esc(vendor.model)+'">'+esc(labels[vendor.model])+'</option>'
     const ids=new Set([...vendor.models,...p.fetchedModels])
-    if(includeCurrent&&selected)ids.add(selected)
-    return [...ids].map(id=>{
+    return {allowCustom:true,items:[...ids].map(id=>{
       const text=labels[id]?labels[id]+' ('+id+')':id
+      return {id,text}
+    })}
+  }
+  function options(p,selected,includeCurrent=false){
+    const {allowCustom,items}=modelList(p)
+    if(includeCurrent&&selected&&!items.some(item=>item.id===selected))items.push({id:selected,text:selected})
+    return items.map(({id,text})=>{
       return '<option value="'+esc(id)+'" '+(id===selected?'selected':'')+'>'+esc(text)+'</option>'
-    }).join('')+
-      '<option value="" '+(!ids.has(selected)?'selected':'')+'>自定义模型 ID…</option>'
+    }).join('')+(allowCustom?
+      '<option value="" '+(!items.some(item=>item.id===selected)?'selected':'')+'>自定义模型 ID…</option>':'')
+  }
+  function listProfiles(){
+    return profiles.map(p=>{
+      const {id,label,provider,model,group,active}=p
+      const {items,allowCustom}=modelList(p)
+      return {id,label,provider,model,group,active,models:items,allowCustom}
+    })
+  }
+  function setProfileModel(id,modelId){
+    if(modelId)return update(id,{model:modelId,lastLatencyMs:null})
+    const row=find(id)
+    if(row){render();openEditor(row,true)}
   }
   function card(p){
     const vendor=preset(p.provider),cli=p.group==='cli-account'
     const tested=Number.isFinite(p.lastLatencyMs)
-    const speed=!tested?'':p.lastLatencyMs<=6000?' measured':p.lastLatencyMs<=15000?' warm':' slow'
-    const speedTitle=cli&&tested?'CLI 测试含本地进程拉起与思考推理；已自动跳过全局重型 MCP':''
+    const failed=!tested&&failedTests.has(p.id+'|'+p.model)
+    const speed=tested?' measured':failed?' slow':''
+    const latencyText=tested?'良好 · '+p.lastLatencyMs+' ms':failed?'连接失败':'未测'
+    const speedTitle=tested?(cli?'连接良好（CLI 含本地进程拉起与思考推理耗时）':'连接良好'):
+      failed?'上次连接测试失败，请检查账号、网络或密钥':''
     const masked=cli?'CLI 账号免 Key':(p.apiKey||p.hasKey)?'sk-••••':'无需密钥'
     const action=(name,text,disabled=false)=>'<button data-action="'+name+'" '+(disabled?'disabled':'')+'>'+text+'</button>'
     return '<article class="provider-card'+(p.active?' is-active':'')+'" data-profile="'+esc(p.id)+'" data-provider="'+vendor.id+'">'+
@@ -142,7 +177,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       '<span class="profile-status"><b class="dot"></b>'+(p.active?'使用中':'备用')+'</span>'+
       '<span class="masked">'+masked+'</span></div>'+
       '<div class="profile-controls"><select class="model" aria-label="'+esc(p.label)+' 模型">'+options(p,p.model,true)+'</select>'+
-      '<span class="latency'+speed+'"'+(speedTitle?' title="'+esc(speedTitle)+'"':'')+'>'+icon('pulse')+(tested?p.lastLatencyMs+' ms':'未测')+'</span>'+
+      '<span class="latency'+speed+'"'+(speedTitle?' title="'+esc(speedTitle)+'"':'')+'>'+icon('pulse')+latencyText+'</span>'+
       '<div class="profile-actions">'+action('activate','启用',p.active)+action('test','测试')+
       action('fetch','拉取模型',!vendor.supportsFetchModels)+action('edit','编辑')+action('copy','复制')+action('delete','删除')+
       '</div></div></article>'
@@ -174,14 +209,13 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
     const active=profiles.find(p=>p.active)?.id||''
     for(const select of services)fill(select,'本地几何检查',active)
     for(const [name,select,placeholder] of roles)fill(select,placeholder,roleRouting[name])
+    onModelChange?.()
   }
   list.onchange=safe(e=>{
     const select=e.target.closest('.model')
     if(!select)return
     const p=find(select.closest('article').dataset.profile)
-    if(select.value)return update(p.id,{model:select.value,lastLatencyMs:null})
-    select.value=p.model
-    openEditor(p,true)
+    return setProfileModel(p.id,select.value)
   })
   list.onclick=safe(async e=>{
     const button=e.target.closest('button[data-action]')
@@ -195,17 +229,25 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       if(!confirm('删除「'+p.label+'」及其本地配置？'))return
       return commit(profiles.filter(row=>row.id!==p.id))
     }
-    const test=action==='test',original=button.textContent
+    const test=action==='test',original=button.textContent,testKey=p.id+'|'+p.model
     button.disabled=true
     button.textContent=test?'测试中…':'拉取中…'
     const current=()=>find(p.id)&&sameConnection(find(p.id),p)&&find(p.id).model===p.model
     try{
       const result=await api(test?'llm/test':'llm/models',request(p))
       if(!current())return
-      update(p.id,test?{lastLatencyMs:result.latencyMs}:{fetchedModels:result})
-      if(!test)toast('已载入 '+result.length+' 个模型')
+      if(test){
+        failedTests.delete(testKey)
+        update(p.id,{lastLatencyMs:result.latencyMs})
+      }else{
+        update(p.id,{fetchedModels:result})
+        toast('已载入 '+result.length+' 个模型')
+      }
     }catch(error){
-      if(test&&current())update(p.id,{lastLatencyMs:null})
+      if(test&&current()){
+        failedTests.add(testKey)
+        update(p.id,{lastLatencyMs:null})
+      }
       throw error
     }finally{
       button.disabled=false
@@ -240,7 +282,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   }
   model.onchange=()=>{showCustom();if(!model.value)custom.focus()}
   function fillModels(value){
-    model.innerHTML=options({...draft,baseUrl:url.value.trim()},value)
+    model.innerHTML=options(draft,value)
     custom.value=model.value?'':value
     showCustom()
   }
@@ -298,10 +340,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       fillModels(model.value||custom.value)
     }
   }
-  url.oninput=()=>{
-    resetFetch()
-    if(draft.provider==='deepseek')fillModels(model.value||custom.value)
-  }
+  url.oninput=resetFetch
   secret.oninput=resetFetch
   url.onchange=()=>{
     // A copied credential belongs to the saved origin until explicitly re-entered.
@@ -333,7 +372,10 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
       if(!row.label||!row.model)throw Error('请填写配置名称和模型 ID')
       if(row.apiKey&&(row.label.includes(row.apiKey)||row.model.includes(row.apiKey)))throw Error('配置名称和模型 ID 请勿包含密钥')
       if(editing){
-        if(!sameConnection(row,editing)||row.model!==editing.model)row.lastLatencyMs=null
+        if(!sameConnection(row,editing)){
+          for(const key of failedTests)if(key.startsWith(editing.id+'|'))failedTests.delete(key)
+          row.lastLatencyMs=null
+        }else if(row.model!==editing.model)row.lastLatencyMs=null
         update(editing.id,{...row,id:editing.id,active:find(editing.id).active})
       }else{
         row.active=!profiles.length
@@ -345,6 +387,10 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh}
   render()
   return {
     settings:id=>id?request(find(id)):{},
+    listProfiles,
+    activeProfile:()=>listProfiles().find(p=>p.active)||null,
+    activateProfile:activate,
+    setProfileModel,
     // An empty fast role follows the planner for this task, without pinning the saved choice.
     roleRouting:()=>({...roleRouting,fastProfileId:roleRouting.fastProfileId||roleRouting.plannerProfileId}),
     flush:()=>pending,

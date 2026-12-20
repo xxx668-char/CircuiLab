@@ -167,9 +167,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.9.0')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.0')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.0'})
+  assert.equal(await $('.brand small').innerText(),'v0.9.1')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.1')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.1'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
@@ -353,12 +353,39 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#presetSearch').fill('API.DEEPSEEK.COM')
   await click('[data-preset=deepseek]')
   assert.equal(await $('#profileModel').inputValue(),'deepseek-flash')
-  assert.equal(await $('#profileModel option').count(),1)
+  assert.equal(await $('#profileModel option').count(),3)
   await $('#profileLabel').fill('备用 DeepSeek')
   await $('#profileKey').fill('mock-backup')
   await click('#saveProvider')
-  assert.equal(await $(deep+' .model option').count(),1)
+  assert.equal(await $(deep+' .model option').count(),3)
+  assert.deepEqual(await $(deep+' .model option').evaluateAll(options=>options.map(o=>o.value)),['deepseek-flash','deepseek-v4-pro',''])
+  assert.equal(await $(deep+' .model option[value=""]').textContent(),'自定义模型 ID…')
   assert.equal(await $(deep+' .model').inputValue(),'deepseek-flash')
+  assert.equal(await $(deep+' .latency').innerText(),'未测')
+  let testStatus=200
+  const mockTest=route=>route.fulfill({status:testStatus,json:testStatus===200?
+    {ok:true,latencyMs:26904,model:'deepseek-flash'}:{error:'鉴权失败'}})
+  await page.route('**/api/llm/test',mockTest)
+  await click(deep+' [data-action=test]')
+  await $(deep+' .latency.measured').filter({hasText:'良好 · 26904 ms'}).waitFor()
+  assert.equal(await $(deep+' .latency:is(.warm,.slow)').count(),0)
+  const deepModels=$(deep+' .model')
+  await deepModels.evaluate(select=>select.size=3)
+  try{
+    await $(deep).scrollIntoViewIfNeeded()
+    await shot('v091-providers-good')
+  }finally{await deepModels.evaluate(select=>select.removeAttribute('size'))}
+  testStatus=401
+  await click(deep+' [data-action=test]')
+  await $(deep+' .latency.slow').filter({hasText:'连接失败'}).waitFor()
+  await $('#toast').filter({hasText:'鉴权失败'}).waitFor()
+  await deepModels.selectOption('deepseek-v4-pro')
+  assert.equal(await $(deep+' .latency').innerText(),'未测')
+  await deepModels.selectOption('deepseek-flash')
+  testStatus=200
+  await click(deep+' [data-action=test]')
+  await $(deep+' .latency.measured').filter({hasText:'良好 · 26904 ms'}).waitFor()
+  await page.unroute('**/api/llm/test',mockTest)
   await click(deep+' [data-action=activate]')
   assert.match(await $(deep+' .profile-status').innerText(),/使用中/)
   await click(relay+' [data-action=activate]')
@@ -776,7 +803,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   const design=await submit({prompt:'指示灯模块',target:'kicad',componentPlan:{
     schematic:'(kicad_sch (lib_symbols (symbol "LED")) (symbol (lib_id "LED")(property "Reference" "D1")))',
     pcb:'(kicad_pcb (gr_rect (start 0 0)(end 20 14)(layer "Edge.Cuts")) (footprint "LED-0603" (at 10 7)(layer "F.Cu")(property "Reference" "D1")(pad "1" smd rect (at -0.8 0)(size 0.8 0.9)(layers "F.Cu"))(pad "2" smd rect (at 0.8 0)(size 0.8 0.9)(layers "F.Cu"))))'}})
+  const offlineApproval=page.waitForRequest(r=>r.url().endsWith('/tasks/'+design.id+'/approve')&&r.method()==='POST')
   await plan.locator('[data-approve]').click()
+  assert.equal(Object.hasOwn((await offlineApproval).postDataJSON(),'modelOverride'),false)
   await $('#schTab').waitFor()
   for(const width of [1600,1024,1440]){
     await page.setViewportSize({width,height:900});await frame();await overflow()
@@ -1375,7 +1404,7 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
     collisions:data.fit.summary.collisionCount,overflowPx:0,widths:[1600,1440,1024],pageErrors}))
 })
 
-test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚实未接入标注',{timeout:60000},async t=>{
+test('v0.9.1 Chromium · V1.0 五阶段流程、核验树、上下文栏与工作台模型切换',{timeout:60000},async t=>{
   const dir=path.resolve('tmp/ui-screenshots')
   fs.mkdirSync(dir,{recursive:true})
   const temp=fs.mkdtempSync(path.resolve('tmp/ui-v09-'))
@@ -1393,7 +1422,8 @@ test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚�
     for(const width of [1600,1024,1440]){
       await page.setViewportSize({width,height:900});await frame()
       const overflowPx=await page.evaluate(()=>Math.max(...[...document.querySelectorAll(
-        'html,body,main,section:not([hidden]),.hud,#pipelineStepper,#reviewRail:not([hidden]),#copilotDrawer:not([hidden]),.v1-stage-overlay:not([hidden])'
+        'html,body,main,section:not([hidden]),.hud,#pipelineStepper,#reviewRail:not([hidden]),#copilotDrawer:not([hidden]),'+
+        '.v1-stage-overlay:not([hidden]),#workbenchModelBar,.v1-form,.v1-form-pair'
       )].map(el=>el.scrollWidth-el.clientWidth)))
       assert.equal(overflowPx,0,label+' width '+width)
     }
@@ -1414,6 +1444,11 @@ test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚�
     (segment (start 20 15) (end 13.2 15) (width .3) (layer "F.Cu") (net 1))
     (segment (start 28 15) (end 34 15) (width .25) (layer "B.Cu") (net 3)))`
 
+  const provider={id:'v1-deepseek',label:'DeepSeek 工作台',provider:'deepseek',group:'api',
+    model:'deepseek-flash',baseUrl:'https://api.deepseek.com',apiKey:'workbench-test-key'}
+  const seeded=await fetch(url+'/api/providers/store',{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({profiles:[provider]})})
+  assert.ok(seeded.ok)
   await page.goto(url)
   const opened=page.waitForResponse(r=>r.url().endsWith('/boards/open')&&r.request().method()==='POST')
   await $('#import').setInputFiles({name:'STM32-V10.kicad_pcb',mimeType:'application/octet-stream',buffer:Buffer.from(pcbText)})
@@ -1473,8 +1508,20 @@ test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚�
   for(const label of ['电源与地网络','主控与有源芯片','晶振与时钟器件','接插件与外部接口','未做阻抗求解','待 V1.5']){
     assert.ok((await $('#v1StageConstraints').innerText()).includes(label),label)
   }
+  assert.ok(await $('#v1Provider').isVisible()&&await $('#v1Model').isHidden())
+  assert.equal(await $('#v1Provider option:checked').textContent(),'本地几何检查')
+  await $('#v1Provider').selectOption(provider.id)
+  await $('#v1Model').waitFor({state:'visible'})
+  await $('#v1Model').selectOption('deepseek-v4-pro')
+  assert.equal(await $('#wbModelSelect').inputValue(),'deepseek-v4-pro')
   await $('#v1Prompt').fill('设计 2 层 STM32F103C8T6 最小系统')
+  await $('#wbModelSelect').evaluate(select=>{
+    select.value='deepseek-flash'
+    select.dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  assert.equal(await $('#v1Model').inputValue(),'deepseek-flash')
   assert.equal(await $('#v1Prompt').evaluate(el=>el===document.activeElement),true)
+  assert.equal(await $('#v1Prompt').inputValue(),'设计 2 层 STM32F103C8T6 最小系统')
   await checkZeroOverflow('stage2')
   await page.screenshot({path:path.join(dir,'v09-constraints-1440.png'),animations:'disabled'})
 
@@ -1497,5 +1544,35 @@ test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚�
   await $('#v1StageSignoff .v1-verify-card').filter({hasText:'制造检查'}).filter({hasText:'通过'}).waitFor()
   await checkZeroOverflow('stage5')
   assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
+
+  await page.unroute('**/api/tasks')
+  await $('#pipelineStepper [data-stage=review]').click()
+  if(await $('#copilotDrawer').isHidden())await $('#aiBtn').click()
+  await $('#copilotComposer .mode').selectOption('read')
+  await $('#copilotComposer .policy').selectOption('approve')
+  await $('#copilotInput').fill('核对工作台板图的供电连接')
+  const submitted=page.waitForResponse(r=>r.url().endsWith('/api/tasks')&&r.request().method()==='POST')
+  await $('#copilotComposer .run').click()
+  const task=await (await submitted).json()
+  const approve=$('#stream [data-approve="'+task.id+'"]')
+  await approve.waitFor()
+  assert.ok(await $('#copilotComposer').isHidden()&&await $('#workbenchModelBar').isVisible())
+  assert.ok(await $('#wbProviderSelect').isVisible()&&await $('#wbModelSelect').isVisible())
+  await $('#wbProviderSelect').selectOption('')
+  assert.ok(await $('#wbModelSelect').isHidden())
+  await $('#wbProviderSelect').selectOption(provider.id)
+  await $('#wbModelSelect').selectOption('deepseek-v4-pro')
+  await checkZeroOverflow('awaiting approval')
+  await approve.scrollIntoViewIfNeeded()
+  await page.screenshot({path:path.join(dir,'v091-workbench-modelbar-1440.png'),animations:'disabled'})
+  const approvalUrl='**/api/tasks/'+task.id+'/approve'
+  await page.route(approvalUrl,route=>route.fulfill({json:{ok:true}}),{times:1})
+  const approval=page.waitForRequest(r=>r.url().endsWith('/tasks/'+task.id+'/approve')&&r.method()==='POST')
+  await approve.click()
+  const {modelOverride}=(await approval).postDataJSON()
+  assert.deepEqual(modelOverride,{profileId:provider.id,provider:provider.provider,baseUrl:provider.baseUrl,apiKey:'',
+    model:'deepseek-v4-pro',roleRouting:{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''},reasoningEffort:'medium'})
+  const cancel=await fetch(url+'/api/tasks/'+task.id+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  assert.deepEqual(await cancel.json(),{ok:true})
   assert.deepEqual(pageErrors,[])
 })

@@ -3,13 +3,29 @@ import {bom,setupCatalog,setupSheet,planningView,showPart} from './library.js'
 import {attachFiles,encodeFile} from './attachments.js'
 import {icon,logo,artwork} from './art.js'
 import {createCanvas,colors} from './pcb-canvas.js'
-import {setupProviders} from './providers.js'
+import {fillModelSelectors,setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
 import {setupDelivery} from './delivery.js'
 import {setupWorkbenchV1} from './workbench-v1.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 let board,scope,active,toastTimer,providers=[],manager,edaStatus={},singleLayer=false,wbV1
+let wbModelSwitched=false
+function setActive(id){
+  if(active!==id)wbModelSwitched=false
+  active=id
+}
+function syncWorkbenchModelBar(){
+  fillModelSelectors($('#wbProviderSelect'),$('#wbModelSelect'),manager?.listProfiles()||[])
+}
+async function selectProvider(id){
+  wbModelSwitched=true
+  await manager.activateProfile(id)
+}
+async function selectModel(id,modelId){
+  wbModelSwitched=true
+  await manager.setProfileModel(id,modelId)
+}
 const jobs=new Map(),cache=new Map(),feeds=new Set()
 const busy=t=>['queued','running','paused','awaiting_approval'].includes(t?.status)
 function toast(message){
@@ -139,7 +155,7 @@ function showFit({shell,fit}){
   report.hidden=false
   for(const button of report.querySelectorAll('[data-hit]'))button.onclick=()=>renderer.spotlight(button.dataset.hit)
   $('#fitToCopilot').onclick=()=>{
-    if(active&&(busy(jobs.get(active))||jobs.get(active)?.projectId!==board.projectId)){active=null;renderTasks()}
+    if(active&&(busy(jobs.get(active))||jobs.get(active)?.projectId!==board.projectId)){setActive(null);renderTasks()}
     drawer('aiBtn',true)
     const input=$('#copilotInput')
     input.value=fit.aiPromptDraft
@@ -495,12 +511,12 @@ async function openBoard(args,{loaded,ref,title}={}){
   const nextView=view==='view3d'?'view3d':'pcb'
   showRevisions(list)
   if(ref&&loaded===b&&sameProject){
-    if(active&&jobs.get(active)?.projectId!==b.projectId){active=null;renderTasks()}
+    if(active&&jobs.get(active)?.projectId!==b.projectId){setActive(null);renderTasks()}
     renderer.load(b,{preserve:true,ref})
     switchView(nextView)
     return
   }
-  active=null;renderTasks()
+  setActive(null);renderTasks()
   navigate('workbench');drawer('layerBtn',false);drawer('aiBtn',false)
   $('#pcbCanvas').hidden=$('.minimap').hidden=false
   $('#boardTitle').textContent=title||b.name
@@ -639,7 +655,7 @@ function composer(launch){
       attachments.clear()
       get('textarea').value=''
     }finally{host.inert=false}
-    active=job.id;jobs.set(active,job);watch(active);renderTasks()
+    setActive(job.id);jobs.set(active,job);watch(active);renderTasks()
     if(launch&&mode==='design'){navigate('workbench');wbV1?.setStage('review')}
     if(!launch||mode==='design')drawer('aiBtn',true)
     wbV1?.refresh()
@@ -978,7 +994,7 @@ function watch(id){
           if(id!==active)return
           await openBoard({projectId:b.projectId},{loaded:b})
           if(board!==b)return
-          active=id;drawer('aiBtn',true);renderTasks()
+          setActive(id);drawer('aiBtn',true);renderTasks()
           if(msg.task.mode==='design'&&msg.task.result?.verified&&msg.task.result?.report?.readback)switchView('view3d')
           $('#copilotComposer .mode').value='read'
           $('#copilotComposer .mode').onchange()
@@ -1008,7 +1024,7 @@ document.addEventListener('click',safe(async e=>{
       renderTasks()
       throw error
     }finally{el.disabled=false}
-    active=job.id;jobs.set(active,job);watch(active)
+    setActive(job.id);jobs.set(active,job);watch(active)
     navigate('workbench');drawer('aiBtn',true);renderTasks()
   }
   if(d.previewDiff){
@@ -1051,7 +1067,7 @@ document.addEventListener('click',safe(async e=>{
       renderTasks()
       throw error
     }finally{el.disabled=false}
-    active=job.id;jobs.set(active,job);watch(active)
+    setActive(job.id);jobs.set(active,job);watch(active)
     navigate('workbench');drawer('aiBtn',true);renderTasks()
   }
   if(d.retry){
@@ -1070,8 +1086,20 @@ document.addEventListener('click',safe(async e=>{
   }
   if(d.approve){
     el.disabled=true
-    try{await api('tasks/'+d.approve+'/approve',{note:notes.get(d.approve)});notes.delete(d.approve)}
-    finally{el.disabled=false;watch(d.approve)}
+    try{
+      const approval={note:notes.get(d.approve)}
+      if(d.approve===active&&wbModelSwitched){
+        await manager.flush()
+        if(d.approve===active&&wbModelSwitched){
+          const profile=manager.activeProfile()
+          approval.modelOverride=profile?{...manager.settings(profile.id),roleRouting:manager.roleRouting(),
+            reasoningEffort:$('#copilotComposer .effort')?.value||localStorage.effort||'medium'}:null
+        }
+      }
+      await api('tasks/'+d.approve+'/approve',approval)
+      if(d.approve===active)wbModelSwitched=false
+      notes.delete(d.approve)
+    }finally{el.disabled=false;watch(d.approve)}
   }
   if(d.open!==undefined)await choose()
   if(d.themeButton!==undefined)theme(localStorage.theme!=='light')
@@ -1080,7 +1108,7 @@ document.addEventListener('click',safe(async e=>{
   if(d.tool)d.tool==='K'?renderer.fit():d.tool==='S'?renderer.toggle():renderer.tool(d.tool)
   if(d.layer){renderer.layer(d.layer);el.closest('label').querySelector('input').checked=true}
   if(el.classList.contains('scope'))renderer.spotlight('')
-  if(el.id==='newTask'){active=null;renderTasks();$('#copilotInput').focus()}
+  if(el.id==='newTask'){setActive(null);renderTasks();$('#copilotInput').focus()}
   if(d.cancel||el.classList.contains('stop')){
     const id=d.cancel||active
     await api('tasks/'+id+'/cancel',{})
@@ -1093,7 +1121,7 @@ document.addEventListener('click',safe(async e=>{
       if(t.boardId.includes('-rev-'))await openBoard({projectId:t.projectId})
       else await openBoard({id:t.boardId,cached:t.boardId})
     }
-    active=t.id;navigate('workbench');wbV1?.setStage('review');drawer('aiBtn',true);renderTasks()
+    setActive(t.id);navigate('workbench');wbV1?.setStage('review');drawer('aiBtn',true);renderTasks()
     if(t.mode==='design'&&t.result?.verified&&t.result?.report?.readback)switchView('view3d')
     $('#strip .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
   }
@@ -1105,8 +1133,10 @@ const initialStore=await api('providers/store').catch(error=>{toast('无法读�
 composer(true);composer(false)
 wbV1=setupWorkbenchV1({
   esc,safe,toast,
-  getState:()=>({board,scope,selectedRef,revisions,activeRevId:revSelect.value,revisionVerification,activeTask:jobs.get(active),jobs,edaStatus,view,singleLayer}),
+  getState:()=>({board,scope,selectedRef,revisions,activeRevId:revSelect.value,revisionVerification,activeTask:jobs.get(active),
+    jobs,edaStatus,view,singleLayer,modelProfiles:manager?.listProfiles()||[]}),
   actions:{
+    selectProvider,selectModel,
     timer,
     chooseFile:()=>choose(false),
     chooseDir:()=>choose(true),
@@ -1152,7 +1182,15 @@ wbV1=setupWorkbenchV1({
   }
 })
 const ecosystem=setupEcosystem({api,esc,safe,toast,onUpdate:()=>updateRuntime()})
-manager=setupProviders({presets:providers,initialStore,api,esc,safe,toast,refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
+const onModelChange=()=>{syncWorkbenchModelBar();wbV1?.refresh()}
+manager=setupProviders({presets:providers,initialStore,api,esc,safe,toast,onModelChange,
+  refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
+onModelChange()
+$('#wbProviderSelect').onchange=safe(e=>selectProvider(e.target.value))
+$('#wbModelSelect').onchange=safe(e=>{
+  const profile=manager.activeProfile()
+  if(profile)return selectModel(profile.id,e.target.value)
+})
 navigate('launchpad')
 for(const t of await api('tasks')){jobs.set(t.id,t);if(busy(t))watch(t.id)}
 renderTasks()
@@ -1180,7 +1218,7 @@ async function followCli(){
     if(task.mode!=='design')return
     lastFocus=id
     jobs.set(id,task)
-    active=id
+    setActive(id)
     navigate('workbench')
     drawer('aiBtn',true)
     designMode()

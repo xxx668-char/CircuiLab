@@ -156,7 +156,7 @@ test('REST skills, MCP discovery, plan metadata and attachment persistence',asyn
     assert.ok(!JSON.stringify(data).includes(secret))
     return data
   }
-  assert.equal((await api('health')).version,'0.9.0')
+  assert.equal((await api('health')).version,'0.9.1')
   assert.equal((await api('skills')).length,7)
   await api('skills',custom)
   assert.equal((await api('skills/toggle',{id:custom.id,enabled:false})).enabled,false)

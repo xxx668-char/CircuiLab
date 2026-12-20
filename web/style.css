@@ -111,6 +111,9 @@ footer{height:26px;border-top:1px solid var(--border);color:var(--muted);font-si
 #single{width:100%;margin-bottom:20px}
 #inspect{color:var(--muted);font-size:13px;overflow-wrap:anywhere;margin-top:10px}
 #copilotDrawer{width:min(380px,54vw);border-left:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;padding:10px 12px;gap:8px}
+#workbenchModelBar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;flex:none}
+#workbenchModelBar select{min-width:0;font-size:11.5px;padding:4px 6px;background:var(--shell);text-overflow:ellipsis}
+#workbenchModelBar:has(#wbModelSelect[hidden]) #wbProviderSelect{grid-column:1/-1}
 [data-close]{font-size:18px;padding:1px 8px;border:0}
 #stream{flex:1;overflow:auto}
 #localEditPanels{min-width:0;min-height:0;max-height:50%;overflow:auto}
@@ -725,6 +728,8 @@ svg.footprint{display:block;width:62px;height:54px}
 .v1-form textarea,.v1-form select{width:100%;background:var(--shell);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 9px}
 .v1-form textarea{min-height:84px;resize:vertical}
 .v1-form-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.v1-form-pair label:has(#v1Model[hidden]){display:none}
+.v1-form-pair:has(#v1Model[hidden]) label:has(#v1Provider){grid-column:1/-1}
 .v1-stackup,.v1-sanity{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--border)}
 .v1-stack-row{display:flex;align-items:center;gap:8px;font-size:11.5px;padding:4px 8px;border-radius:6px;background:var(--up)}
 .v1-layer-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}

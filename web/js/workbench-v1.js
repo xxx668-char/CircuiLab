@@ -1,3 +1,5 @@
+import {fillModelSelectors} from './providers.js'
+
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
 const STAGES=[
@@ -247,7 +249,7 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
   function renderConstraints(state){
     const el=stagePanels.constraints
     if(!el||el.hidden)return
-    const {board,activeTask,edaStatus}=state
+    const {board,activeTask,edaStatus,modelProfiles}=state
     const comp=activeComposerHost(state)
     const promptVal=comp?.querySelector('textarea')?.value||''
     const targetVal=comp?.querySelector('.target')?.value||'auto'
@@ -258,7 +260,9 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     const serviceSel=comp?.querySelector('.service')
     const serviceLabel=serviceSel?.options?.[serviceSel.selectedIndex]?.textContent||'未选择模型'
     const hasService=Boolean(serviceSel?.value)
-    if(el.contains(document.activeElement)&&document.activeElement.id==='v1Prompt'){
+    const syncModels=()=>fillModelSelectors($('#v1Provider'),$('#v1Model'),modelProfiles)
+    if(el.contains(document.activeElement)&&['v1Prompt','v1Provider','v1Model'].includes(document.activeElement.id)){
+      syncModels()
       const sanityBox=el.querySelector('.v1-sanity-body')
       if(sanityBox)sanityBox.innerHTML=sanityHtml($('#v1Prompt').value,layersVal,hasService,serviceLabel,edaStatus)
       return
@@ -291,6 +295,8 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       '</article>'+
       '<article class="v1-card"><h3>工艺、后端与执行参数</h3>'+
       '<div class="v1-form">'+
+      '<div class="v1-form-pair"><label>当前供应商<select id="v1Provider"></select></label>'+
+      '<label>当前模型<select id="v1Model" hidden></select></label></div>'+
       '<label>设计需求 / 约束指令<textarea id="v1Prompt" rows="4" placeholder="描述电路模块、供电、接口与关键约束…">'+esc(promptVal)+'</textarea></label>'+
       '<label>目标 EDA 后端<select id="v1Target">'+
       [['auto','自动选用 EDA'],['jlc','嘉立创专业版 (.eprj3)'],['altium','Altium Designer (.PrjPcb/.PcbDoc)'],['kicad','KiCad (.kicad_pcb)']].map(([v,t])=>'<option value="'+v+'"'+(v===targetVal?' selected':'')+'>'+t+'</option>').join('')+
@@ -310,6 +316,16 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       '<div class="v1-sanity"><h4>启动前预检</h4><div class="v1-sanity-body">'+checkHtml+'</div></div>'+
       '</div></article></div></div>'
 
+    syncModels()
+    $('#v1Provider').onchange=safe(async e=>{
+      await actions.selectProvider(e.target.value)
+      renderConstraints(getState())
+    })
+    $('#v1Model').onchange=safe(async e=>{
+      const activeId=getState().modelProfiles.find(p=>p.active)?.id
+      if(activeId)await actions.selectModel(activeId,e.target.value)
+      renderConstraints(getState())
+    })
     const sync=(id,selector,isText)=>{
       const node=$(id)
       if(!node)return

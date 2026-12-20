@@ -234,7 +234,119 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
   if(!b.layers.filter(Boolean).length)b.layers=['TOP','BOTTOM']
   return finish(b)
 }
-export const parseBoardText=(text,name)=>/\.kicad_pcb$/i.test(name)?parseKicad(text,name):parseEpcb2(text,name)
+function parseAltiumDim(value) {
+  const s = String(value ?? '').trim()
+  if (!s) return NaN
+  const match = s.match(/^([+-]?\d+(?:\.\d+)?)(mm|mil|in)?$/i)
+  if (!match) return NaN
+  const n = Number(match[1])
+  const unit = (match[2] || 'mil').toLowerCase()
+  return unit === 'mm' ? n : unit === 'in' ? n * 25.4 : n * 0.0254
+}
+export function parseAltiumAsciiPcb(text, name = 'PCB1.PcbDoc') {
+  if (!text || text.includes('\u0000') || !/\|RECORD=/i.test(text)) {
+    throw Error('检测到二进制 Altium .PcbDoc 文件；请在 Altium Designer 中另存为 ASCII 格式或导出 KiCad/ODB++ 后再打开')
+  }
+  const b = empty(name)
+  const mapLayer = (v) => {
+    const u = String(v || '').toUpperCase()
+    if (u === 'TOP' || u === 'TOPLAYER') return 'TOP'
+    if (u === 'BOTTOM' || u === 'BOTTOMLAYER') return 'BOTTOM'
+    if (u === 'MID1' || u === 'INNER_1' || u === 'INTERNALPLANE1') return 'INNER_1'
+    if (u === 'MID2' || u === 'INNER_2' || u === 'INTERNALPLANE2') return 'INNER_2'
+    if (u === 'MULTILAYER' || u === 'ALL') return 'ALL'
+    return null
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line.startsWith('|')) continue
+    const fields = {}
+    for (const part of line.slice(1).split('|')) {
+      const eq = part.indexOf('=')
+      if (eq > 0) fields[part.slice(0, eq).toUpperCase()] = part.slice(eq + 1)
+    }
+    const kind = String(fields.RECORD || '').toUpperCase()
+    if (kind === 'BOARD') {
+      const w = parseAltiumDim(fields.WIDTH), h = parseAltiumDim(fields.HEIGHT)
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        b.width = w; b.height = h
+      }
+      if (fields.BOARDNAME) b.name = fields.BOARDNAME
+      if (Number(fields.LAYERCOUNT) === 4) b.layers = ['TOP', 'INNER_1', 'INNER_2', 'BOTTOM']
+      else b.layers = ['TOP', 'BOTTOM']
+    } else if (kind === 'NET' && fields.NAME) {
+      if (!b.nets.includes(fields.NAME)) b.nets.push(fields.NAME)
+    } else if (kind === 'COMPONENT') {
+      const x = parseAltiumDim(fields.X), y = parseAltiumDim(fields.Y)
+      if (!Number.isFinite(x + y)) continue
+      b.components.push({
+        id: fields.ID || fields.SOURCEDESIGNATOR,
+        ref: fields.SOURCEDESIGNATOR || '',
+        footprint: fields.PATTERN || '',
+        value: fields.COMMENT || '',
+        layer: mapLayer(fields.LAYER) || 'TOP',
+        x, y,
+        angle: Number(fields.ROTATION || 0),
+        w: 0, h: 0,
+      })
+    } else if (kind === 'PAD') {
+      const x = parseAltiumDim(fields.X), y = parseAltiumDim(fields.Y)
+      const w = parseAltiumDim(fields.XSIZE), h = parseAltiumDim(fields.YSIZE)
+      if (!Number.isFinite(x + y + w + h)) continue
+      const drill = parseAltiumDim(fields.HOLESIZE)
+      const layer = mapLayer(fields.LAYER) || 'TOP'
+      const comp = b.components.find((c) => c.ref === fields.COMPONENT)
+      const padObj = {
+        ref: fields.COMPONENT || '',
+        num: fields.NAME || '',
+        net: fields.NET || '',
+        layer,
+        x, y, w, h,
+        angle: Number(fields.ROTATION || 0),
+        round: /ROUND|CIRCLE|OVAL/i.test(fields.SHAPE || ''),
+        drill: Number.isFinite(drill) && drill > 0 ? drill : 0,
+        plated: String(fields.PLATED || '').toUpperCase() !== 'FALSE',
+      }
+      if (padObj.drill && !padObj.plated && !padObj.ref && !padObj.net) {
+        b.holes.push({ x, y, w: padObj.drill, h: padObj.drill, drill: padObj.drill })
+      } else {
+        b.pads.push(padObj)
+        if (comp) {
+          comp.w = Math.max(comp.w, 2 * Math.abs(x - comp.x))
+          comp.h = Math.max(comp.h, 2 * Math.abs(y - comp.y))
+        }
+      }
+    } else if (kind === 'TRACK') {
+      const x1 = parseAltiumDim(fields.X1), y1 = parseAltiumDim(fields.Y1)
+      const x2 = parseAltiumDim(fields.X2), y2 = parseAltiumDim(fields.Y2)
+      const width = parseAltiumDim(fields.WIDTH)
+      if (!Number.isFinite(x1 + y1 + x2 + y2 + width)) continue
+      const layer = String(fields.LAYER || '').toUpperCase()
+      if (layer === 'KEEPOUT' || fields.KIND === 'OUTLINE') {
+        b.outline.push([[x1, y1], [x2, y2]])
+      } else {
+        const mapped = mapLayer(layer)
+        if (mapped && mapped !== 'ALL') {
+          b.tracks.push({ x1, y1, x2, y2, width, net: fields.NET || '', layer: mapped, index: b.tracks.length })
+        }
+      }
+    } else if (kind === 'VIA') {
+      const x = parseAltiumDim(fields.X), y = parseAltiumDim(fields.Y)
+      const diam = parseAltiumDim(fields.DIAMETER), drill = parseAltiumDim(fields.HOLESIZE)
+      if (!Number.isFinite(x + y + diam + drill)) continue
+      b.vias.push({ x, y, w: diam, h: diam, drill, net: fields.NET || '', layer: 'ALL', round: true, index: b.vias.length })
+    } else if (kind === 'TEXT') {
+      const x = parseAltiumDim(fields.X), y = parseAltiumDim(fields.Y), height = parseAltiumDim(fields.HEIGHT)
+      const layer = String(fields.LAYER || '').toUpperCase() === 'BOTTOMOVERLAY' ? 'BOTTOM' : 'TOP'
+      if (fields.TEXT && Number.isFinite(x + y + height) && height > 0) {
+        b.silkscreen.push({ text: fields.TEXT, x, y, angle: Number(fields.ROTATION || 0), layer, height, width: height, mirror: false, align: 'center', vertical: 'middle' })
+      }
+    }
+  }
+  if (!b.layers.length) b.layers = ['TOP', 'BOTTOM']
+  return finish(b)
+}
+export const parseBoardText=(text,name)=>/\.kicad_pcb$/i.test(name)?parseKicad(text,name):/\.pcbdoc$/i.test(name)?parseAltiumAsciiPcb(text,name):parseEpcb2(text,name)
 const limit=64*1024*1024
 async function project(entries){
   const files=entries.filter(e=>/\.(epcb2|kicad_pcb)$/i.test(e.name))

@@ -107,7 +107,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   }
   function readRevision(workspace,entry){
     const file=workspaceFile(workspace,entry.file),name=path.basename(file)
-    if(!/\.(epcb2|kicad_pcb)$/i.test(name)||fs.statSync(file).size>64*1024*1024)throw Error('修订文件格式或大小无效')
+    if(!/\.(epcb2|kicad_pcb|pcbdoc)$/i.test(name)||fs.statSync(file).size>64*1024*1024)throw Error('修订文件格式或大小无效')
     const bytes=fs.readFileSync(file)
     const hash=sha256(bytes),text=bytes.toString('utf8')
     if(entry.sha256&&hash!==entry.sha256||sha256(text)!==hash)throw Error('修订文件 SHA-256 校验失败')
@@ -309,7 +309,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         const prior=project(revReport[1]),{workspace}=prior
         const revNum=Number(revReport[2].slice(4))
         const dir=revNum===0?workspaceFile(workspace,'board'):revisionPath(workspace,revNum)
-        const candidates=revNum===0?['source.epcb2','source.kicad_pcb','pcb/PCB1.epcb2','module.kicad_pcb']:['revision.epcb2','revision.kicad_pcb','board/pcb/PCB1.epcb2','board/module.kicad_pcb']
+        const candidates=revNum===0?['source.epcb2','source.kicad_pcb','source.pcbdoc','pcb/PCB1.epcb2','module.kicad_pcb','PCB1.PcbDoc']:['revision.epcb2','revision.kicad_pcb','revision.pcbdoc','board/pcb/PCB1.epcb2','board/module.kicad_pcb','board/PCB1.PcbDoc']
         const file=candidates.map(c=>workspaceFile(workspace,dir,c)).find(f=>fs.existsSync(f))
         if(!file)return send({error:'未找到指定修订'},404)
         const actualSha=sha256(fs.readFileSync(file))
@@ -419,7 +419,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.7.8'})
+        case 'GET /api/health':return send({ok:true,version:'0.8.0'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))

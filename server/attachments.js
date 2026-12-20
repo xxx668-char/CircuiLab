@@ -5,7 +5,7 @@ import {sha256} from '../core/eda/modular-edit.js'
 import {extractPdfSummary,parseBomAttachment,inspectImageAttachment} from '../core/ecosystem/datasheet-parser.js'
 
 const limit=20*1024*1024
-const allowed=/^\.(eprj3|epcb2|kicad_pcb|epro2|zip|stl|step|csv|tsv|net|md|txt|json|pdf|png|jpg|jpeg)$/i
+const allowed=/^\.(eprj3|epcb2|kicad_pcb|pcbdoc|prjpcb|schdoc|epro2|zip|stl|step|csv|tsv|net|md|txt|json|pdf|png|jpg|jpeg)$/i
 export function metrics(board){
   return {name:board.name,width:board.width,height:board.height,layers:board.layers.length,
     components:board.components.length,nets:board.nets.length,tracks:board.tracks.length}

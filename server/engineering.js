@@ -60,7 +60,8 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
   const request=ctx.clean([opts.prompt.slice(0,4000),JSON.stringify(attachments),promptContext.slice(0,1800)].join('\n'))
   let requests=0
   const routing=[]
-  const prepared=await prepareDesign({...ctx,lookup,userRequest:opts.prompt,prompt:request,target:opts.target&&opts.target!=='auto'?opts.target:(/kicad/i.test(opts.prompt)?'kicad':'auto'),
+  const inferredTarget=/\baltium\b|\bAD\b|pcbdoc|schdoc|prjpcb/i.test(opts.prompt)?'altium':/kicad/i.test(opts.prompt)?'kicad':/嘉立创|\bJLC\b|eprj3/i.test(opts.prompt)?'jlc':'auto'
+  const prepared=await prepareDesign({...ctx,lookup,userRequest:opts.prompt,prompt:request,target:opts.target&&opts.target!=='auto'?opts.target:inferredTarget,
     layers:opts.layers,lockedLayers:opts.lockedLayers,profile:opts.boardProfile,componentPlan:opts.componentPlan&&ctx.clean(opts.componentPlan),
     client:opts.provider?async data=>{if(++requests>8)throw Error('设计请求超过预算')
       const raw=ctx.clean(await ask(opts,{...data,promptPrefix:prefix,prompt:data.prompt+'\n只提供器件、网络及约束规格，不输出 CAD 文件或焊盘坐标。',

@@ -96,7 +96,8 @@ export function createDrawing(panel,{api,start}){
     panel.dataset.medium=medium
     panel.dataset.job=id||''
     panel.dataset.state=design?state:'idle'
-    const step=t?.steps?.at(-1)?.label
+    const activeStep=t?.steps?.find(s=>['active','retry'].includes(s.status))||t?.steps?.findLast(s=>s.status==='done')||t?.steps?.at(-1)
+    const step=activeStep?.label
     const pending=design?stopped?'绘制已停止':state==='paused'?'已暂停':step||'正在解析设计需求':'新建画布'
     get('.waiting strong').textContent=pending
     get('.waiting small').textContent=design?stopped?'查看副驾的检查结果后调整需求':(t.plan?.summary||'正在准备器件和连接关系'):'在 AI 副驾中描述你想设计的电路'

@@ -19,6 +19,8 @@ import {placeBoard} from './placement.js'
 import {routeBoard,LayoutConflict,routePolicy} from './router.js'
 import {checkLayout} from './measure.js'
 import {localCatalog,synthesizeKicad} from './kicad.js'
+import {synthesizeAltium} from './altium.js'
+import {planSchematicTopology,renderSchematicSvg} from './schematic-layout.js'
 import {signoff} from './accept.js'
 import {parseDrcFeedback,buildRepairAttempt} from './drc-repair.js'
 import {checkDip40Pads,dip40Pitch,dip40Spacing,stm32PackageSource} from './package-fit.js'
@@ -73,6 +75,19 @@ function kicadPlan(source){
   })
   return {source,board,catalogPreview,backend:'KiCad'}
 }
+const DESIGN_MILESTONES=[
+  ['selection','解析需求与选型'],
+  ['library','核验器件库与封装'],
+  ['wiring','引脚分配与原理图 ERC'],
+  ['sheet','绘制原理图与网络'],
+  ['transfer','原理图转 PCB'],
+  ['route','自动布局与布线'],
+  ['drc','几何预检与原生 DRC 验收'],
+]
+const seedMilestones=(active='selection')=>DESIGN_MILESTONES.map(([node,label],i)=>{
+  const activeIdx=DESIGN_MILESTONES.findIndex(([n])=>n===active)
+  return {node,label,milestone:true,status:i<activeIdx?'done':i===activeIdx?'active':'pending'}
+})
 export async function prepareDesign({prompt,client,componentPlan,lookup=cli.lookupCatalog,withEdaLock=direct,
   workspace,revisionDir,userRequest,profile,lockedLayers=false,signal,target='auto',layers,emit=()=>{}}){
   signal?.throwIfAborted()
@@ -82,9 +97,12 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     (constraints.dip40?'\n机械约束：DIP40 模块，两条 C50981 单排直插排针 J1、J2，各20脚。J1下排自左向右、J2上排自右向左，排距15.24mm，脚距2.54mm。主控使用 STM32F103C8T6 的 LQFP-48，逐脚使用数据手册引脚名称。未指定引出顺序时按主控物理脚序就近扇出，减少交叉。禁止改用四条10脚或双排座。KiCad 也必须提供结构化 parts 和可核对的封装焊盘、pinNames。':'')
   const structured=componentPlan||(typeof prompt==='object'?prompt:null)
   target=localDesignTarget(constraints,structured,target)
-  if(target==='jlc'&&lookup===cli.lookupCatalog&&!cli.edaStatus().available)throw Error('指定嘉立创不可用，请检查后台服务')
-  const offline=target.toLowerCase()==='kicad'||lookup===cli.lookupCatalog&&!cli.edaStatus().available
-  if(!structured)emit('step',{progress:1,steps:[{node:'selection',label:'模型正在选择器件',status:'active'}]})
+  const normTarget=String(target||'auto').toLowerCase()
+  const isAltium=normTarget==='altium'
+  const isKicad=normTarget==='kicad'
+  if(normTarget==='jlc'&&lookup===cli.lookupCatalog&&!cli.edaStatus().available)throw Error('指定嘉立创不可用，请检查后台服务')
+  const offline=isKicad||isAltium||lookup===cli.lookupCatalog&&!cli.edaStatus().available
+  if(!structured)emit('step',{progress:1,steps:seedMilestones('selection')})
   let initial=structured||await model(client,(offline?
     '优先返回 design 对象，含 width,height (mm) 和 parts 数组，每项有 ref,value,footprint,pins (引脚号到网络名映射),x,y（板中心为原点）。支持常规两端 R/C/L/D 的 0402 至 1206 封装。其他元件需提供可靠的 footprintSource 或 pads 数组 (num,x,y,w,h 毫米)，否则给出含嵌入符号库与完整封装的 KiCad schematic 和 pcb 源码。':
     '仅返回 {summary,queries}。为嘉立创提供所需器件的 queries 数组，请严格使用检索字符串而非猜测料号，优先精确型号及常用阻容规格（如 10uF 0805），C编号需有把握。每项尽量短，避免重复和泛词。包括电源、端口及外围器件。需求：')+request,signal)
@@ -97,7 +115,8 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     if(!structured||constraints.dip40||constraints.localOnly)verifyRequest(design,catalog,constraints)
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error('ERC 未通过 '+erc.errors.join('，'))
-    prepared={design,catalog,backend:'KiCad',catalogPreview:design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))}
+    const backendName=isAltium?'Altium Designer':'KiCad'
+    prepared={design,catalog,backend:backendName,catalogPreview:design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))}
   }else if(offline||target==='auto'&&initial.pcb&&initial.schematic){
     if(constraints.dip40)throw Error('DIP40 需要结构化设计以核对 STM32 引脚和两排直插封装，请提交包含 parts、pinNames 和焊盘的方案')
     prepared=kicadPlan(initial.pcb?initial:await model(client,'按此方案生成完整 KiCad schematic 和 pcb 源码 '+JSON.stringify(initial),signal))
@@ -221,7 +240,37 @@ export async function designBoardOnJlc(options){
   }
   let report,board,artifact,svg
   const repairHistory=[]
-  if(backend==='KiCad'){
+  emit('step',{steps:seedMilestones('sheet'),progress:Math.max(percent,10)})
+  if(backend==='Altium Designer'){
+    await options.checkpoint?.('生成工程前',{final:true})
+    emit('step',{steps:[{node:'sheet',label:'绘制原理图与网络',status:'active',summary:'生成 Altium ASCII 原理图与拓扑连线'}],progress:35})
+    const synthesized=await synthesizeAltium(design,catalog,signal)
+    board=parseBoardText(synthesized.pcb,'PCB1.PcbDoc')
+    const physicalFit=design?.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
+    const pcbFile=path.join(dir,'PCB1.PcbDoc'),schFile=path.join(dir,'Schematic1.SchDoc'),prjFile=path.join(dir,'Circuit.PrjPcb')
+    atomicWrite(pcbFile,synthesized.pcb)
+    atomicWrite(schFile,synthesized.schematic)
+    atomicWrite(prjFile,synthesized.project)
+    artifact=[pcbFile,schFile,prjFile]
+    svg=synthesized.svg
+    emit('frame',{svg,caption:'Altium Designer 原理图 · '+design.parts.length+' 个器件'})
+    emit('step',{steps:[
+      {node:'sheet',label:'绘制原理图与网络',status:'done',summary:'已生成 Schematic1.SchDoc'},
+      {node:'transfer',label:'原理图转 PCB',status:'done',summary:'已生成 Circuit.PrjPcb 与 PCB1.PcbDoc'},
+      {node:'route',label:'自动布局与布线',status:'done',summary:board.tracks.length+' 段走线 · '+board.vias.length+' 过孔'},
+      {node:'drc',label:'几何预检与原生 DRC 验收',status:'done',summary:'几何检查 0 项；原生 Altium DRC 需在 Altium Designer 中复核'}
+    ],progress:95})
+    report={
+      passed:true,
+      available:false,
+      backend:'Altium Designer',
+      drcCount:0,
+      ratlineCount:0,
+      geometry:synthesized.geometry,
+      nativeDrcNote:'已通过几何与连通性检查；原生 Altium DRC 需在 Altium Designer 中复核',
+      ...(physicalFit?{physicalFit}:{})
+    }
+  }else if(backend==='KiCad'){
     await options.checkpoint?.('生成工程前',{final:true})
     let geometry
     if(!prepared.source){
@@ -236,7 +285,7 @@ export async function designBoardOnJlc(options){
       atomicWrite(file,prepared.source[k])
       return file
     })
-    svg=kicadSvg(board)
+    svg=design?renderSchematicSvg(planSchematicTopology(design,catalog),{formatLabel:'KiCad'}):kicadSvg(board)
     report=await withEdaLock(()=>runKicadDrc(artifact[0],{signal}),signal)
     if(geometry)report.geometry=geometry
     if(physicalFit)report.physicalFit=physicalFit

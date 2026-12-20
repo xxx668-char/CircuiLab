@@ -526,7 +526,7 @@ function composer(launch){
     '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理供应商…</button>'+
     '<select aria-label="思考强度" class="effort"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
-    '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版</option><option value="kicad">KiCad</option></select>'+
+    '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版 (.eprj3)</option><option value="altium">Altium Designer (.PrjPcb/.PcbDoc)</option><option value="kicad">KiCad (.kicad_pcb)</option></select>'+
     '<select class="board-layers" id="'+(launch?'launchBoardLayers':'copilotBoardLayers')+'" aria-label="板层结构" hidden><option value="2">2 层板 (默认)</option><option value="4">4 层板 (内电层 GND+PWR)</option></select>'+
     '<select class="board-profile" aria-label="四层设计策略" hidden><option value="mcu">MCU 通用</option><option value="usb">USB 接口</option><option value="analog">模拟采集</option><option value="power">电源控制</option></select>'+
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
@@ -566,6 +566,12 @@ function composer(launch){
       chips.append(chip)
     }
     host.prepend(chips)
+  }
+  const savedTarget=localStorage.edaTarget
+  if(savedTarget&&[...get('.target').options].some(o=>o.value===savedTarget))get('.target').value=savedTarget
+  get('.target').onchange=()=>{
+    localStorage.edaTarget=get('.target').value
+    all('.target').forEach(s=>{if(s!==get('.target'))s.value=localStorage.edaTarget})
   }
   get('.effort').value=localStorage.effort||'medium'
   get('.effort').onchange=()=>{
@@ -724,8 +730,33 @@ document.addEventListener('input',e=>{
 })
 const status={paused:'已暂停',awaiting_approval:'等待确认',queued:'排队中',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消'}
 function timer(t){
+  if(!t)return '00:00'
   const sec=Math.max(0,Math.floor(((t.ended||Date.now())-(t.started||t.created))/1000))
   return [Math.floor(sec/60),sec%60].map(v=>String(v).padStart(2,'0')).join(':')
+}
+function formatMs(ms){
+  if(!Number.isFinite(ms)||ms<0)return ''
+  if(ms<1000)return Math.round(ms)+'ms'
+  const sec=ms/1000
+  if(sec<60)return sec.toFixed(sec<10?1:0)+'s'
+  const m=Math.floor(sec/60),s=Math.floor(sec%60)
+  return m+'m '+String(s).padStart(2,'0')+'s'
+}
+function formatWorkDuration(t){
+  if(!t)return ''
+  const sec=Math.max(0,Math.floor(((t.ended||Date.now())-(t.started||t.created))/1000))
+  const m=Math.floor(sec/60),s=sec%60
+  return m>0?'已工作 '+m+' 分 '+s+' 秒':'已工作 '+s+' 秒'
+}
+function formatStepDuration(s,task){
+  if(!s)return ''
+  if(s.ms!=null)return formatMs(s.ms)
+  if(s.startedAt!=null&&['active','retry'].includes(s.status)){
+    const elapsed=Math.max(0,(task?.ended||Date.now())-s.startedAt)
+    const sec=Math.floor(elapsed/1000)
+    return [Math.floor(sec/60),sec%60].map(v=>String(v).padStart(2,'0')).join(':')
+  }
+  return ''
 }
 const failureLabels={
   SEARCH_BUDGET_EXCEEDED:'搜索超预算',
@@ -781,10 +812,20 @@ function taskCard(t,kind){
   const n=t.steps.filter(s=>s.status==='done').length
   const totalSteps=t.totalSteps??t.steps.length
   const doneSteps=t.completedSteps??n
-  const steps=t.steps.map((s,i)=>'<details class="step '+s.status+'" data-step="'+t.id+'-'+i+'"><summary>'+
-    ({pending:'○',active:'◉',done:'✓',retry:'↻',stopped:'✕',failed:'✕',cancelled:'✕'})[s.status]+'　'+(i+1)+'. '+esc(s.label)+
-    (s.ms!=null?'<time>'+s.ms+' ms</time>':'')+'</summary><pre>'+esc(s.summary||(s.node==='failover'?s.label:'等待工具输出'))+(s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>').join('')
-  const work='<div class="barline"><span>'+(current?'正在执行：'+esc(current.label):status[t.status])+'</span><b class="step-count '+(t.status==='failed'?'is-failed':'')+'">'+doneSteps+' / '+totalSteps+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
+  const iconGlyph=st=>st==='done'?'✓':st==='stopped'||st==='failed'||st==='cancelled'?'✕':st==='retry'?'↻':''
+  const steps=t.steps.map((s,i)=>{
+    const dur=formatStepDuration(s,t)
+    const liveAttr=['active','retry'].includes(s.status)&&s.startedAt!=null?' data-step-time="'+t.id+':'+i+'"':''
+    return '<details class="step '+s.status+'" data-step="'+t.id+'-'+i+'"><summary>'+
+      '<i class="step-icon" aria-hidden="true">'+iconGlyph(s.status)+'</i>'+
+      '<span class="step-title">'+(i+1)+'. '+esc(s.label)+'</span>'+
+      '<time'+liveAttr+'>'+esc(dur)+'</time></summary><pre>'+
+      esc(s.summary||(s.node==='failover'?s.label:(s.status==='pending'?'等待执行':'等待工具输出')))+
+      (s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>'
+  }).join('')
+  const work='<div class="work-header"><span data-work-time="'+t.id+'">'+formatWorkDuration(t)+'</span>'+
+    '<span aria-hidden="true">›</span><b class="step-count '+(t.status==='failed'?'is-failed':'')+'">'+doneSteps+' / '+totalSteps+' 步骤 · '+t.progress+'%</b>'+
+    '<time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
   const fragment=String(t.output??"").match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
   const result=(/DEVICE_NOT_FOUND/.test(t.error)?'器件库无法放置指定器件，已保留可以查看的草稿。请核对料号后重试。':t.error)||t.result?.summary||fragment?.replace(/\\n/g,'\n')
   const hasResume=Boolean((t.resumableCheckpoint?.available===true||(t.layoutSeal||t.routingSeal))&&!t.checkpointConsumedBy&&['failed','paused'].includes(t.status))
@@ -812,7 +853,7 @@ function taskCard(t,kind){
     (t.replans?'<small>已按补充要求重新规划 '+t.replans+' 次</small>':'')+
     (waiting?approvalCard(t):folderRow(t.workspaceDir))+
     (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol>'+planFiles(t)+'</details>':'')+
-    (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running?steps:'<details data-step="'+t.id+'"><summary>步骤与工具输出</summary>'+steps+'</details>')+'</div>')+
+    (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running?'<div class="step-checklist">'+steps+'</div>':'<details class="step-checklist-wrap" data-step="'+t.id+'"><summary>'+doneSteps+' / '+totalSteps+' 步骤详情</summary><div class="step-checklist">'+steps+'</div></details>')+'</div>')+
     (kind!=='dock'&&result?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
     '</div>'
   const coreActions=kind==='dock'?'<div class="actions"><button data-jump="'+t.id+'">查看工作台</button>'+(running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div>':
@@ -1033,7 +1074,15 @@ navigate('launchpad')
 for(const t of await api('tasks')){jobs.set(t.id,t);if(busy(t))watch(t.id)}
 renderTasks()
 await safe(ecosystem.refresh)()
-setInterval(()=>all('[data-time]').forEach(el=>el.textContent=timer(jobs.get(el.dataset.time))),500)
+setInterval(()=>{
+  all('[data-time]').forEach(el=>{const t=jobs.get(el.dataset.time);if(t)el.textContent=timer(t)})
+  all('[data-work-time]').forEach(el=>{const t=jobs.get(el.dataset.workTime);if(t)el.textContent=formatWorkDuration(t)})
+  all('[data-step-time]').forEach(el=>{
+    const [tid,idx]=el.dataset.stepTime.split(':')
+    const t=jobs.get(tid),s=t?.steps?.[Number(idx)]
+    if(s)el.textContent=formatStepDuration(s,t)
+  })
+},500)
 setInterval(safe(()=> $('[data-view=launchpad]').hidden?updateRuntime():ecosystem.refresh()),30000)
 // An explicit CLI --show request selects a new design once. Never follow a
 // background task implicitly or move the view again after a manual change.

@@ -23,21 +23,28 @@ function groupRows(items, limit) {
   const branches = [];
   for (const c of items) {
     const { pins } = c;
+    const lp = pins.find((p) => p.side === 'left')
+    const rp = pins.find((p) => p.side === 'right')
+    const pinHalf = lp && rp ? Math.max(-lp.x, rp.x) : 0
     if (
       pins.length === 2 &&
-      pins.every((p) => p.y === 0 && p.net) &&
-      pins.find((p) => p.side === 'left' && p.x === -20) &&
-      pins.find((p) => p.side === 'right' && p.x === 20) &&
-      c.role.length <= 18 &&
-      c.arm <= 60
+      lp &&
+      rp &&
+      lp.x < rp.x &&
+      Math.abs(lp.y - rp.y) < 0.01 &&
+      lp.net &&
+      rp.net &&
+      c.arm <= 80 &&
+      pinHalf > 0
     ) {
-      c.a = pins.find((p) => p.side === 'left').net;
-      c.b = pins.find((p) => p.side === 'right').net;
-      c.w = 2 * (20 + c.arm);
+      c.a = lp.net;
+      c.b = rp.net;
+      c.w = snap(2 * (pinHalf + c.arm));
       c.dx = c.w / 2;
       c.dy = 50;
       c.h = 100;
-      let branch = branches.find((r) => r[0].a === c.a && r[0].b === c.b && r[0].arm === c.arm);
+      c.pinOffsetY = lp.y;
+      let branch = branches.find((r) => r[0].a === c.a && r[0].b === c.b && r[0].w === c.w);
       if (!branch) {
         branch = [];
         branches.push(branch);
@@ -158,11 +165,12 @@ export function sheetLayout(plan, catalog) {
             if (cells.at(-1)?.group !== group) c.section = label;
             if (j) {
               c.bridges = [];
+              const py = c.y + (c.pinOffsetY || 0);
               for (const edge of [left, left + c.w]) {
                 const key = edge + '-' + j;
                 if (!connected.has(key)) {
                   connected.add(key);
-                  c.bridges.push([edge, c.y, edge, c.y + 100]);
+                  c.bridges.push([edge, py, edge, py + 100]);
                 }
               }
             }

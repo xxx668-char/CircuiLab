@@ -5,6 +5,102 @@ import {buildPlan,planMarkdown} from './task-plan.js'
 import path from 'node:path'
 import {createProjectStore,createWorkspace,confinedWorkspace,conversation,appendConversation,nextRevision,atomicWrite,redact,errorMessage} from './project-store.js'
 
+const STAGE_TO_MILESTONE = {
+  board_2: 'sheet',
+  board_3: 'sheet',
+  board_4: 'transfer',
+  board_5: 'route',
+  board_7: 'route',
+  board_9: 'drc',
+  board_10: 'drc',
+}
+export function mergeSteps(existing = [], incoming = [], now = Date.now()) {
+  if (!incoming.length) return existing
+  const hasMilestones = existing.some((s) => s.milestone)
+  const incomingMilestones = incoming.some((s) => s.milestone)
+  // ReAct loops emit full non-milestone snapshots; replace without duplicating rows
+  // while preserving previously recorded start/end timestamps.
+  if (!hasMilestones && !incomingMilestones && incoming.length > 1) {
+    return incoming.map((raw, i) => {
+      const prev = existing[i]
+      const status = raw.status || prev?.status || 'pending'
+      const startedAt = raw.startedAt ?? prev?.startedAt ?? (status !== 'pending' ? now : undefined)
+      const finished = ['done', 'failed', 'stopped', 'cancelled'].includes(status)
+      const finishedAt = finished ? (raw.finishedAt ?? prev?.finishedAt ?? now) : undefined
+      const ms = raw.ms ?? (finished && startedAt != null ? Math.max(0, finishedAt - startedAt) : prev?.ms)
+      return {
+        ...raw,
+        status,
+        ...(startedAt != null ? { startedAt } : {}),
+        ...(finishedAt != null ? { finishedAt } : {}),
+        ...(ms != null ? { ms } : {}),
+      }
+    })
+  }
+  const list = existing.map((s) => ({ ...s }))
+  const closeActiveBefore = (idx) => {
+    for (let i = 0; i < idx; i++) {
+      const s = list[i]
+      if (s.status === 'active' || s.status === 'retry') {
+        s.status = 'done'
+        s.finishedAt ??= now
+        if (s.ms == null && s.startedAt != null) s.ms = Math.max(0, s.finishedAt - s.startedAt)
+      }
+    }
+  }
+  for (const raw of incoming) {
+    if (!raw || typeof raw !== 'object') continue
+    const mappedNode = hasMilestones && STAGE_TO_MILESTONE[raw.node] ? STAGE_TO_MILESTONE[raw.node] : raw.node
+    const isMapped = mappedNode !== raw.node
+    let idx = list.findIndex((s) =>
+      s.node && mappedNode && s.node === mappedNode &&
+      (!raw.uniqueKey || s.uniqueKey === raw.uniqueKey) &&
+      (s.milestone || isMapped || raw.milestone || ['active', 'retry'].includes(s.status)))
+    if (idx === -1 && !raw.node) idx = list.findIndex((s) => s.label === raw.label && ['active', 'retry'].includes(s.status))
+    if (idx >= 0) {
+      const prev = list[idx]
+      const nextStatus =
+        isMapped && raw.status === 'done' && (mappedNode === 'sheet' || mappedNode === 'route') && prev.status !== 'done'
+          ? (raw.milestoneDone ? 'done' : 'active')
+          : (raw.status || prev.status)
+      const startedAt = prev.startedAt ?? (nextStatus !== 'pending' ? now : undefined)
+      const finished = ['done', 'failed', 'stopped', 'cancelled'].includes(nextStatus)
+      const finishedAt = finished ? (raw.finishedAt ?? prev.finishedAt ?? now) : undefined
+      const ms = raw.ms ?? (finished && startedAt != null ? Math.max(0, finishedAt - startedAt) : prev.ms)
+      const nextSummary = isMapped
+        ? [raw.label, raw.summary].filter(Boolean).join(' · ')
+        : (raw.summary ?? prev.summary)
+      list[idx] = {
+        ...prev,
+        ...raw,
+        node: prev.node,
+        label: isMapped && prev.milestone ? prev.label : (raw.label ?? prev.label),
+        status: nextStatus,
+        summary: nextSummary,
+        ...(startedAt != null ? { startedAt } : {}),
+        ...(finishedAt != null ? { finishedAt } : {}),
+        ...(ms != null ? { ms } : {}),
+      }
+      if (nextStatus === 'active' || nextStatus === 'retry' || nextStatus === 'done') closeActiveBefore(idx)
+    } else {
+      const nextStatus = raw.status || 'pending'
+      const startedAt = raw.startedAt ?? (nextStatus !== 'pending' ? now : undefined)
+      const finished = ['done', 'failed', 'stopped', 'cancelled'].includes(nextStatus)
+      const finishedAt = finished ? (raw.finishedAt ?? now) : undefined
+      const ms = raw.ms ?? (finished && startedAt != null ? Math.max(0, finishedAt - startedAt) : undefined)
+      const entry = {
+        ...raw,
+        status: nextStatus,
+        ...(startedAt != null ? { startedAt } : {}),
+        ...(finishedAt != null ? { finishedAt } : {}),
+        ...(ms != null ? { ms } : {}),
+      }
+      if (nextStatus === 'active' || nextStatus === 'retry') closeActiveBefore(list.length)
+      list.push(entry)
+    }
+  }
+  return list
+}
 function semaphore(limit) {
   if (!Number.isInteger(limit) || limit < 1) throw Error('并发数无效')
   const waiting = []
@@ -104,6 +200,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(type==='replan'||type==='end'&&state.status==='completed')frames.delete(id)
       const safe = clean(patch)
       if (type==='delta') state.output += safe.text
+      else if (type==='step' && Array.isArray(safe.steps)) {
+        const { steps: incoming, ...rest } = safe
+        Object.assign(state, rest)
+        state.steps = mergeSteps(state.steps, incoming)
+      }
       else Object.assign(state,safe)
       const event = type==='delta' ? {type,...safe} : {type,task:snapshot(job)}
       if(type==='plan')Object.assign(event,{plan:state.plan,workspaceDir:workspace})
@@ -268,8 +369,19 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       }:{})
     }))
       .then(out=>{
-        const steps = state.steps.map(s=>['active','retry'].includes(s.status)? {...s,status:'stopped'}:s)
-        Object.assign(state,clean({...out,steps,output:state.output,ended:Date.now()}))
+        const endedAt=Date.now()
+        const steps = state.steps.map(s=>{
+          if (out.status==='completed' && ['active','retry','pending'].includes(s.status)) {
+            const startedAt=s.startedAt??endedAt
+            return {...s,status:'done',startedAt,finishedAt:endedAt,ms:s.ms??Math.max(0,endedAt-startedAt)}
+          }
+          if (['active','retry'].includes(s.status)) {
+            const startedAt=s.startedAt??endedAt
+            return {...s,status:'stopped',startedAt,finishedAt:endedAt,ms:s.ms??Math.max(0,endedAt-startedAt)}
+          }
+          return s
+        })
+        Object.assign(state,clean({...out,steps,output:state.output,ended:endedAt}))
         if(state.status==='failed'&&(state.canSteer||state.layoutSeal||state.routingSeal||meta.layoutRecovery)&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
         state.canPause=state.pauseRequested=false
         job.pause=null

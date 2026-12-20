@@ -361,7 +361,7 @@ function primitive(shape){
     const geo=new THREE.ExtrudeGeometry(profile,{depth:.78,bevelSize:.04,bevelThickness:.11,bevelSegments:2})
     return geo.rotateX(-Math.PI/2).center()
   }
-  return new THREE.CylinderGeometry(.5,.5,1,24)
+  return new THREE.CylinderGeometry(.5,.5,1,32)
 }
 
 function boardMesh(scene){
@@ -392,13 +392,13 @@ function boardMesh(scene){
     add('box','trace',null,(x1+x2)/2-cx,y,(y1+y2)/2-cy,
       Math.hypot(x2-x1,y2-y1),.02,width,Math.atan2(y2-y1,x2-x1))
     for(const [jx,jy] of [[x1,y1],[x2,y2]]){
-      const key=layer+':'+jx.toFixed(3)+':'+jy.toFixed(3)
+      const key=layer+':'+Math.round(jx*1000)+':'+Math.round(jy*1000)
       const prev=joints.get(key)
       if(!prev||width>prev.w)joints.set(key,{x:jx,y:jy,layer,w:width})
     }
   }
   for(const j of joints.values()){
-    add('round','trace',null,j.x-cx,j.layer==='TOP' ? .01 : -t-.01,j.y-cy,j.w,.02,j.w)
+    add('round','trace',null,j.x-cx,j.layer==='TOP' ? .01 : -t-.01,j.y-cy,j.w,.0202,j.w)
   }
   function pad(p,unplated=false){
     const x=p.x-cx,z=p.y-cy,w=p.w||p.drill,d=p.h||w

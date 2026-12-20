@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {parseKicadFootprint} from '../kicad-bridge.js'
 import {placeBoard} from './placement.js'
 import {routeBoard,LayoutConflict} from './router.js'
+import {tidyRoutes,widenPowerRoutes} from './layout-review.js'
+import {planSchematicTopology} from './schematic-layout.js'
 import {checkLayout} from './measure.js'
 import {m} from './format.js'
 
@@ -35,33 +37,60 @@ export function localCatalog(parts){
   }
   return [...items.values()]
 }
-function schematic(parts){
-  const sheet=randomUUID(),symbols=[],instances=[],labels=[]
-  let x=30,y=30,max=0
-  for(const p of parts){
-    const id='CircuiLab:'+p.ref,uuid=randomUUID()
-    const entries=Object.entries(p.pins),bottom=-2.54*entries.length
-    if(y-bottom>270){x+=70;y=30}
-    max=Math.max(x,max)
-    const properties=(a,b)=>'(property "Reference" '+q(p.ref)+' (at '+a+' '+b+' 0) '+font+')'+
-      '(property "Value" '+q(p.device)+' (at '+a+' '+n(b+3.81)+' 0) '+font+')'
-    const pins=entries.map(([number,net],i)=>{
-      const dy=n(2.54*i)
-      labels.push(net?'(label '+q(net)+' (at '+n(x-10.16)+' '+n(y+dy)+' 180) '+font+' (uuid '+randomUUID()+'))':
-        '(no_connect (at '+n(x-10.16)+' '+n(y+dy)+') (uuid '+randomUUID()+'))')
-      return '(pin passive line (at -10.16 '+(-dy)+' 0) (length 2.54) (name '+q(String(p.pinNames[number]))+' '+font+') (number '+q(number)+' '+font+'))'
+function schematic(design,catalog){
+  const topo=planSchematicTopology(design,catalog)
+  const sheet=randomUUID(),symbols=[],instances=[],wires=[],junctions=[],labels=[]
+  // Convert abstract schematic units (10 units = 2.54 mm) to KiCad mm grid
+  const k=v=>n(v*0.254)
+  for(const s of topo.symbols){
+    const id='CircuiLab:'+s.ref,uuid=randomUUID()
+    const sx=k(s.x),sy=k(s.y)
+    const properties=(a,b)=>'(property "Reference" '+q(s.ref)+' (at '+a+' '+b+' 0) '+font+')'+
+      '(property "Value" '+q(s.device)+' (at '+a+' '+n(b+2.54)+' 0) '+font+')'
+    const hw=k(s.w/2),hh=k(s.h/2)
+    let graphic=''
+    if(s.kind==='capacitor'){
+      graphic=s.vertical
+        ?'(polyline (pts (xy -2.54 -0.76)(xy 2.54 -0.76)) '+stroke+')(polyline (pts (xy -2.54 0.76)(xy 2.54 0.76)) '+stroke+')'+
+         '(polyline (pts (xy 0 -5.08)(xy 0 -0.76)) '+stroke+')(polyline (pts (xy 0 0.76)(xy 0 5.08)) '+stroke+')'
+        :'(polyline (pts (xy -0.76 -2.54)(xy -0.76 2.54)) '+stroke+')(polyline (pts (xy 0.76 -2.54)(xy 0.76 2.54)) '+stroke+')'+
+         '(polyline (pts (xy -5.08 0)(xy -0.76 0)) '+stroke+')(polyline (pts (xy 0.76 0)(xy 5.08 0)) '+stroke+')'
+    }else if(s.kind==='led'||s.kind==='diode'){
+      graphic='(polyline (pts (xy -2.54 -2.54)(xy -2.54 2.54)(xy 2.29 0)(xy -2.54 -2.54)) '+stroke+' (fill (type background)))'+
+        '(polyline (pts (xy 2.29 -2.54)(xy 2.29 2.54)) '+stroke+')'
+    }else{
+      graphic='(rectangle (start '+(-hw)+' '+(-hh)+')(end '+hw+' '+hh+') '+stroke+' (fill (type background)))'
+    }
+    const pins=s.pins.map(p=>{
+      const px=k(p.x-s.x),py=k(-(p.y-s.y))
+      const ang=p.side==='left'?0:p.side==='right'?180:p.side==='top'?270:90
+      const len=Math.max(1.27,k(Math.hypot(p.x-p.lx,p.y-p.ly)))
+      if(!p.net)labels.push('(no_connect (at '+k(p.x)+' '+k(p.y)+') (uuid '+randomUUID()+'))')
+      return '(pin passive line (at '+px+' '+py+' '+ang+') (length '+len+') (name '+q(String(p.name||p.num))+' '+font+') (number '+q(String(p.num))+' '+font+'))'
     })
-    symbols.push('(symbol '+q(id)+' (in_bom yes)(on_board yes) '+properties(0,5.08)+
-      '(symbol '+q(p.ref+'_0_1')+' (rectangle (start -7.62 2.54)(end 7.62 '+n(bottom)+') '+stroke+' (fill (type background))))'+
-      '(symbol '+q(p.ref+'_1_1')+' '+pins.join(' ')+'))')
-    instances.push('(symbol (lib_id '+q(id)+') (at '+x+' '+y+' 0)(unit 1)(in_bom yes)(on_board yes)(uuid '+uuid+') '+
-      properties(x,n(y-7.62))+' (property "Footprint" '+q(p.footprint)+' (at '+x+' '+y+' 0)(effects (font (size 1.27 1.27)) hide))'+
-      entries.map(([num])=>'(pin '+q(num)+' (uuid '+randomUUID()+'))').join(' ')+
-      '(instances (project "module" (path "/'+sheet+'" (reference '+q(p.ref)+')(unit 1)))))')
-    y=n(y-bottom+17.78)
+    symbols.push('(symbol '+q(id)+' (in_bom yes)(on_board yes) '+properties(0,n(hh+2.54))+
+      '(symbol '+q(s.ref+'_0_1')+' '+graphic+')'+
+      '(symbol '+q(s.ref+'_1_1')+' '+pins.join(' ')+'))')
+    instances.push('(symbol (lib_id '+q(id)+') (at '+sx+' '+sy+' 0)(unit 1)(in_bom yes)(on_board yes)(uuid '+uuid+') '+
+      properties(sx,n(sy-hh-3.81))+' (property "Footprint" '+q(s.footprint)+' (at '+sx+' '+sy+' 0)(effects (font (size 1.27 1.27)) hide))'+
+      s.pins.map(p=>'(pin '+q(String(p.num))+' (uuid '+randomUUID()+'))').join(' ')+
+      '(instances (project "module" (path "/'+sheet+'" (reference '+q(s.ref)+')(unit 1)))))')
   }
-  return '(kicad_sch (version 20230121)(generator circuilab)(uuid '+sheet+')(paper "User" '+Math.max(420,max+55)+' 297)\n(lib_symbols '+
-    symbols.join('\n')+')\n'+instances.concat(labels).join('\n')+'\n(sheet_instances (path "/" (page "1"))))'
+  for(const w of topo.wires){
+    wires.push('(wire (pts (xy '+k(w.x1)+' '+k(w.y1)+') (xy '+k(w.x2)+' '+k(w.y2)+')) (stroke (width 0) (type default)) (uuid '+randomUUID()+'))')
+  }
+  for(const j of topo.junctions){
+    junctions.push('(junction (at '+k(j.x)+' '+k(j.y)+') (diameter 0) (color 0 0 0 0) (uuid '+randomUUID()+'))')
+  }
+  for(const p of topo.powerPorts){
+    labels.push('(global_label '+q(p.net)+' (shape '+(p.isGnd?'passive':'input')+') (at '+k(p.x)+' '+k(p.y)+' '+(p.isGnd?270:90)+') '+font+' (uuid '+randomUUID()+'))')
+  }
+  for(const l of topo.netLabels){
+    labels.push('(label '+q(l.net)+' (at '+k(l.x)+' '+k(l.y)+' '+(l.align==='right'?180:0)+') '+font+' (uuid '+randomUUID()+'))')
+  }
+  const pageW=Math.max(297,Math.ceil(k(topo.width))),pageH=Math.max(210,Math.ceil(k(topo.height)))
+  return '(kicad_sch (version 20230121)(generator circuilab)(uuid '+sheet+')(paper "User" '+pageW+' '+pageH+')\n(lib_symbols '+
+    symbols.join('\n')+')\n'+wires.concat(junctions,instances,labels).join('\n')+'\n(sheet_instances (path "/" (page "1"))))'
 }
 export async function synthesizeKicad(design,catalog,signal){
   const raw={pads:{}},nets=[''],shapes=new Map()
@@ -77,11 +106,13 @@ export async function synthesizeKicad(design,catalog,signal){
   const power=design.innerPowerNet??design.powerNet??['PWR','3V3','VDD','VCC','5V','VBUS'].find(net=>nets.includes(net))
   for(let attempt=0;attempt<3;attempt++){
     try{
-      layout=placeBoard(raw,{...design,innerPowerNet:power},attempt)
+      layout=placeBoard(raw,{...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit,innerPowerNet:power},attempt)
       layout.diffPairs=design.diffPairs
       layout.plane=four && layout.plane
       layout.stitchGnd=design.stitchGnd
       await routeBoard(layout,{attempt,signal})
+      tidyRoutes(layout)
+      if(attempt===0)widenPowerRoutes(layout)
       geometry=checkLayout(layout)
       if(geometry.errors.length)throw new LayoutConflict('KiCad 几何预检未通过 '+JSON.stringify(geometry.errors.slice(0,2)))
       break
@@ -117,5 +148,5 @@ export async function synthesizeKicad(design,catalog,signal){
       rows.push('(zone (net '+nets.indexOf(net)+')(net_name '+q(net)+')(layer "In'+idx+'.Cu")(hatch edge 0.5)'+
         '(connect_pads (clearance 0.25))(min_thickness 0.2)(fill yes (thermal_gap 0.3)(thermal_bridge_width 0.3))(polygon (pts '+points+')))')
   }
-  return {schematic:schematic(design.parts),pcb:rows.join('\n')+'\n)',geometry}
+  return {schematic:schematic(design,catalog),pcb:rows.join('\n')+'\n)',geometry}
 }

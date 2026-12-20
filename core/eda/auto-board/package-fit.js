@@ -10,6 +10,18 @@ const pinNames = [
   'PA14', 'PA15', 'PB3', 'PB4', 'PB5', 'PB6', 'PB7', 'BOOT0', 'PB8', 'PB9', 'VSS_3', 'VDD_3',
 ]
 const lqfp48 = /\bLQFP[-_ ]?48(?!\d)/i
+const mcuPackage=/(?:LQFP|TQFP|QFN|(?:U|W)?BGA|WLCSP|TSSOP)/i
+const connectorPackage=/(?:HDR|HEADER|CONN|SOCKET|USB)|排针|排母|连接器/i
+
+export function isConnectorPackage(footprint,ref){
+  return connectorPackage.test(footprint||'')||(/^[JPH]\d/.test(ref)&&!mcuPackage.test(footprint||''))
+}
+
+export function isStm32F103Chip(item){
+  const label=item?.manufacturerPart?.trim()||item?.name?.trim().split(/\s/)[0]||''
+  return /^STM32F103C8T6(?:TR)?$/i.test(label)&&
+    lqfp48.test(item.footprint||'')&&item.pins?.length===48
+}
 const header = /HDR-TH|PinHeader_1x20|单排直插/i
 const headerDrill = { C50981: 1.2 }
 const ordered = (parts) => parts.slice().sort((a, b) => a.ref.localeCompare(b.ref, undefined, { numeric: true }))

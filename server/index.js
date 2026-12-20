@@ -1,6 +1,7 @@
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
 import {applyCopper} from '../core/eda/modular-edit.js'
 import {checkEdit,snapshot,evidence,revisionPath} from '../core/eda/revision-proof.js'
+import {requirements,localDesignTarget} from '../core/eda/auto-board/circuit-ir.js'
 import {readLayoutCheckpoint} from '../core/eda/auto-board/transfer-checkpoint.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
 import {errorResult} from '../core/agent/contracts.js'
@@ -32,10 +33,11 @@ const web=path.join(root,'web')
 const three=path.resolve(root,'node_modules/three/build')
 const csp="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
 
-function taskOptions(body,saved){
+function taskOptions(body,saved,{localOnly=false}={}){
   if(body.layers!=null&&![2,4].includes(body.layers))throw Error('仅支持两层或四层板')
   body.lockedLayers=body.layers===2||body.layers===4
   body.layers=body.layers===4?4:2
+  if(localOnly)return {...body,provider:undefined}
   if(body.provider)return body
   const required=body.mode==='edit'||body.mode==='design'&&!body.componentPlan
   const selected=body.profileId||body.activeProfileId
@@ -407,14 +409,19 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           const prior=continuing?project(body.projectId,body.workspaceDir):null
           if(prior&&revising.has(prior.workspace))throw Error('正在保存修订')
         body.mode??='read'
-        if(body.mode==='design'&&body.peerReview===true)body.requireApproval=true
           if(!['edit','read','design'].includes(body.mode))throw Error('任务模式无效')
           if(body.requireApproval!==undefined&&typeof body.requireApproval!=='boolean')throw Error('执行策略无效')
           if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
-          // Pin credentials and their redaction set together for the whole task, including approval pauses.
+        const request=body.mode==='design'?requirements(body.prompt):{}
+        if(request.localOnly){
+          body.target=localDesignTarget(request,body.componentPlan,body.target)
+          body.peerReview=false
+        }
+          if(body.mode==='design'&&body.peerReview===true)body.requireApproval=true
+        // Pin credentials and their redaction set together for the whole task, including approval pauses.
           const saved=providerStore.load()
           sensitive=collectSensitiveKeys(body,saved)
-          body=taskOptions(restoreProfile(body,saved),saved)
+          body=taskOptions(request.localOnly?body:restoreProfile(body,saved),saved,request)
           const files=await attachments(body.attachments,sensitive)
           const src=prior?latest(prior):boards.get(body.boardId)
           if(prior)body.boardId=src?.board.id

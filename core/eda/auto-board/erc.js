@@ -1,3 +1,5 @@
+import {isConnectorPackage} from './package-fit.js'
+
 // Deterministic checks on symbol pins, before any schematic or PCB is written.
 const supply = /^(VDD|VCC|VDDA|VBAT|VSS|VSSA|GND|AVDD|AVSS|VIN|VOUT|PVDD)(?:_?\d+)?$/i;
 const rail = /^(?:VBUS|\+?5V|\+?3V3|VDD|VCC|VIN|GND)$/;
@@ -21,6 +23,7 @@ export function runSchematicErc(design, catalog) {
       ref: c.ref,
       text: [item?.name, item?.footprint, item?.value].join(' '),
       pins,
+      connector:isConnectorPackage(item?.footprint,c.ref),
       nets: pins.map((p) => p.net),
     };
   });
@@ -32,7 +35,7 @@ export function runSchematicErc(design, catalog) {
         p.ref.startsWith(prefix) && p.nets.length === 2 && p.nets.includes(net) && p.nets.includes('GND'),
     );
   const clocks = new Set();
-  for (const { ref, pins, text, nets } of parts) {
+  for (const { ref, pins, text, nets, connector } of parts) {
     const named = (re) => pins.find((p) => re.test(p.name));
     const report = (s) => errors.push(ref + ' ' + s);
     const cap = (net, pin) => {
@@ -66,7 +69,7 @@ export function runSchematicErc(design, catalog) {
     const reset = named(/^NRST$/),
       boot = named(/^BOOT0$/);
     const supplies = pins.filter((p) => /^VDD/.test(p.name));
-    if (/STM32/i.test(text) || (reset && boot && supplies.length)) {
+    if (!connector && (/STM32/i.test(text) || (reset && boot && supplies.length))) {
       for (const net of new Set(supplies.map((p) => p.net))) cap(net, 'VDD');
       if (!reset?.net) report('NRST 未连接');
       const biased =

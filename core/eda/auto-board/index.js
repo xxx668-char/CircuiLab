@@ -2,7 +2,7 @@ import {restoreLayoutBoard} from './transfer-checkpoint.js'
 import {designAttemptSummary,DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
 import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
-import {searchTerms,requirements,verifyRequest,circuitGraph} from './circuit-ir.js'
+import {searchTerms,requirements,verifyRequest,circuitGraph,localDesignTarget} from './circuit-ir.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import {atomicWrite,redact,safeCleanup} from '../../runtime/project-store.js'
@@ -79,6 +79,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
   const request=(typeof prompt==='string'?prompt:JSON.stringify(prompt))+(rule?'\n四层设计策略 '+rule.title+' · '+rule.hint:'')+
     (constraints.dip40?'\n机械约束：DIP40 模块，两条 C50981 单排直插排针 J1、J2，各20脚。J1下排自左向右、J2上排自右向左，排距15.24mm，脚距2.54mm。主控使用 STM32F103C8T6 的 LQFP-48，逐脚使用数据手册引脚名称。未指定引出顺序时按主控物理脚序就近扇出，减少交叉。禁止改用四条10脚或双排座。KiCad 也必须提供结构化 parts 和可核对的封装焊盘、pinNames。':'')
   const structured=componentPlan||(typeof prompt==='object'?prompt:null)
+  target=localDesignTarget(constraints,structured,target)
   if(target==='jlc'&&lookup===cli.lookupCatalog&&!cli.edaStatus().available)throw Error('指定嘉立创不可用，请检查后台服务')
   const offline=target.toLowerCase()==='kicad'||lookup===cli.lookupCatalog&&!cli.edaStatus().available
   if(!structured)emit('step',{progress:1,steps:[{node:'selection',label:'模型正在选择器件',status:'active'}]})
@@ -91,7 +92,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     const catalog=localCatalog(parts)
     const design=normalize({...initial,parts},catalog,layers)
     if(lockedLayers)design.layers=layers
-    if(!structured||constraints.dip40)verifyRequest(design,catalog,constraints)
+    if(!structured||constraints.dip40||constraints.localOnly)verifyRequest(design,catalog,constraints)
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error('ERC 未通过 '+erc.errors.join('，'))
     prepared={design,catalog,backend:'KiCad',catalogPreview:design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))}

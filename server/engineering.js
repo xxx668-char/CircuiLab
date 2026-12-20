@@ -71,7 +71,7 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
       if(Array.isArray(spec?.parts))spec.parts=spec.parts.map(({x,y,pads,previewPads,footprintSource,...part})=>part)
       return raw
     }:undefined})
-  if(opts.peerReview===true&&opts.provider&&prepared.design){
+  if(opts.peerReview===true&&opts.provider&&prepared.design&&!requirements(opts.prompt).localOnly){
     const reviewPrompt='独立审图。仅输出 JSON summary，逐项检查电源、接口、必需引脚和需求遗漏。禁止执行操作。需求 '+opts.prompt+
       '\n设计 '+JSON.stringify(prepared.design.parts.map(({ref,part,pins,pinNames})=>({ref,part,pins,pinNames})))
     const review=await ask(opts,{promptPrefix:prefix,prompt:ctx.clean(reviewPrompt),workspace:ctx.workspace,role:'fast',providerStore,

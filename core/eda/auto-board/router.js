@@ -68,7 +68,7 @@ const xy = (p) => [p.x, p.y];
 // Prefer clean, low-via escapes first. Retry with different physical costs
 // without changing pin assignments, reducing clearance or bypassing DRC.
 export function routePolicy(model,attempt=0){
-  if(model.dualRow&&!model.onlyNet&&!model.traceWidth&&!model.diffPairs?.length){
+  if((model.dualRow||model._complexBoard)&&!model.onlyNet&&!model.traceWidth&&!model.diffPairs?.length){
     const index=model.compactModule?[3,2,1,0][attempt]:attempt
     const [via,power,bend]=[[3.6,.22,8],[2.5,.18,7],[1.8,.16,7],[1.2,.16,6]][index]||[1.2,.16,6]
     return {via,power,bend}
@@ -78,11 +78,9 @@ export function routePolicy(model,attempt=0){
 
 export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet = async () => {}, checkpoint = null, onCheckpoint = null, shouldPause, onPause, expandedLimit = null, seenLimit = 5000000 } = {}) {
   signal?.throwIfAborted();
-  // Compact dual-row modules may have dozens of independent branches
-  // behind two continuous rows of plated holes. Keep the normal planner
-  // for single-net edits, fixed widths and paired/high-speed constraints.
-  const dense=model.dualRow===true&&!model.onlyNet&&!model.traceWidth&&!model.diffPairs?.length
-  const policy=routePolicy(model,attempt)
+  const routeStartMs = Date.now();
+  // Compact dual-row modules and complex multi-net boards use MST branch
+  // splitting and PathFinder negotiated-congestion rip-up.
   const all = Object.values(model.pads),
     nets = new Map();
   for (const p of all)
@@ -90,6 +88,11 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       if (!nets.has(p.net)) nets.set(p.net, []);
       nets.get(p.net).push(p);
     }
+  const complexBoard = nets.size >= 16;
+  model._complexBoard = complexBoard;
+  const dense = (model.dualRow === true || complexBoard) && !model.onlyNet && !model.traceWidth && !model.diffPairs?.length;
+  const complexSearch = dense && !model.dualRow;
+  const policy = routePolicy(model, attempt);
   const candidates = model.diffPairs ?? knownPairs.map(([pos,neg])=>({pos,neg}));
   if (!Array.isArray(candidates)) throw Error('差分对格式无效');
   model.diffPairs = candidates.map(pair=>Array.isArray(pair) ? {pos:pair[0],neg:pair[1]} : pair)
@@ -247,15 +250,24 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
             }
     };
     if(soft){
-      for(const r of soft){if(r.net===net)continue;
+      for(const r of soft){
+        if(r.net===net){
+          // A sibling branch can share copper, but its drilled holes still
+          // need the same clearance they have during a hard-obstacle pass.
+          for(const v of r.vias) obstacle(v.x,v.y,v.x,v.y,'disc',v.diam/2,3,false);
+          continue;
+        }
         for(const p of r.paths){
-          const n=Math.ceil(Math.hypot(p.a[0]-p.b[0],p.a[1]-p.b[1])/.12)
+          const n=Math.max(1,Math.ceil(Math.hypot(p.a[0]-p.b[0],p.a[1]-p.b[1])/.12))
           for(let j=0;j<=n;j++){
             const x=p.a[0]+(p.b[0]-p.a[0])*j/n,y=p.a[1]+(p.b[1]-p.a[1])*j/n
-            addCost(x-.30,y-.30,x+.30,y+.30,pass>100?160:80,p.layer)
+            // This is a provisional route used to choose which branches to rip up.
+            // Charging a large cost per sample makes a short crossing cost more
+            // than exploring much of the board.
+            addCost(x-.30,y-.30,x+.30,y+.30,complexSearch?24:pass>100?160:80,p.layer)
           }
         }
-        for(const v of r.vias)addCost(v.x-.46,v.y-.46,v.x+.46,v.y+.46,pass>100?220:120,3)
+        for(const v of r.vias)addCost(v.x-.46,v.y-.46,v.x+.46,v.y+.46,complexSearch?35:pass>100?220:120,3)
       }
     }
     if (!isClock(net)) {
@@ -297,7 +309,8 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         hy = Math.max(...list.map((p) => p.y)) - 1.5;
       if (hx > lx && hy > ly) addCost(lx, ly, hx, hy, dense?3:24, 1);
     }
-    if (!(dense && pass >= 20) && pass < 2 && model.footprints) {
+    const bodyCost = dense ? (pass === 0 ? 12 : 0) : 160;
+    if (bodyCost > 0 && pass < 2 && model.footprints) {
       for (const [ref, fp] of Object.entries(model.footprints)) {
         const b = fp?.box;
         if (!b || b.w <= 0 || b.h <= 0 || fp.isEdgeConnector) continue;
@@ -307,14 +320,14 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
           const ix = Math.min(0.25, b.w * 0.15),
             iy = Math.min(0.25, b.h * 0.15);
           if (b.w - 2 * ix > 0.1 && b.h - 2 * iy > 0.1) {
-            addCost(b.x - b.w / 2 + ix, b.y - b.h / 2 + iy, b.x + b.w / 2 - ix, b.y + b.h / 2 - iy, 160, 1);
+            addCost(b.x - b.w / 2 + ix, b.y - b.h / 2 + iy, b.x + b.w / 2 - ix, b.y + b.h / 2 - iy, bodyCost, 1);
           }
         } else if (/^[RCDL]\d/i.test(ref) && refPads.length === 2 && refPads.every((p) => !p.through)) {
           const alongX = Math.abs(refPads[0].x - refPads[1].x) >= Math.abs(refPads[0].y - refPads[1].y);
           const hw = alongX ? b.w * 0.25 : b.w * 0.4;
           const hh = alongX ? b.h * 0.4 : b.h * 0.25;
           if (hw > 0.05 && hh > 0.05) {
-            addCost(b.x - hw, b.y - hh, b.x + hw, b.y + hh, 160, 1);
+            addCost(b.x - hw, b.y - hh, b.x + hw, b.y + hh, bodyCost, 1);
           }
         }
       }
@@ -467,7 +480,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
   function line(a, b, layer, width) {
     if (Math.hypot(a[0] - b[0], a[1] - b[1]) >= 0.005) paths.push({ net, width, layer, a, b });
   }
-  function search(start, goal, targets) {
+  function search(start, goal, targets, reverse = false) {
     failedPair = [start, goal];
     const end = at(goal.x, goal.y),
       gx = end % W,
@@ -475,17 +488,20 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       q = new Queue();
     const viaPrice = ((polishing?8:!dense&&pass>1?4:policy.via) * 10) / pitch;
     best.fill(Infinity);
+    const hWeight = reverse ? 3 : polishing || !dense ? 1 : complexSearch ? (soft ? 2.5 : 1.6) : 1.25;
+    const congestionScale = reverse ? 0.25 : 1;
     function visit(i, g, prev) {
       if (blocked[i] || g >= best[i]) return;
       best[i] = g;
       parent[i] = prev;
       const u = Math.abs(gx - (i % W)),
         v = Math.abs(gy - Math.floor((i % N) / W));
-      q.push({ i, g, f: g + Math.max(u, v) * 10 + Math.min(u, v) * 4 });
+      const h = Math.max(u, v) * 10 + Math.min(u, v) * 4;
+      q.push({ i, g, f: g + (hWeight === 1 ? h : Math.round(h * hWeight)) });
     }
     for (const { i } of start.entries) visit(i, 0, -1);
     let expanded = 0;
-    const maxExpanded = expandedLimit ?? Math.min(2*N,450000);
+    const maxExpanded = expandedLimit ?? (dense ? Math.min(2 * N, 140000) : Math.min(2 * N, 300000));
     while (q.data.length) {
       const { i, g } = q.pop();
       if (g !== best[i]) continue;
@@ -512,9 +528,13 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
           if (lx * dx + ly * dy < 0) continue;
         }
         const turn = bend ? Math.round((polishing?10:policy.bend) / pitch) : 0;
-        visit(j, g + (dx && dy ? 14 : 10) + turn + cost[j] + history[j] + (i >= N ? 1 : 0), i);
+        visit(j, g + (dx && dy ? 14 : 10) + turn + congestionScale * (cost[j] + history[j]) + (i >= N ? 1 : 0), i);
       }
-      if (!noHole[i % N] && !isClock(net)) visit(i >= N ? i - N : i + N, g + viaPrice + (soft?8*(cost[i]+cost[i>=N?i-N:i+N]):0), i);
+      if (!noHole[i % N] && !isClock(net)) {
+        const j = i >= N ? i - N : i + N;
+        const congestion = soft ? congestionScale * (complexSearch ? 2 : 8) * (cost[i] + cost[j]) : 0;
+        visit(j, g + viaPrice + congestion, i);
+      }
     }
     throw makeRoutingError(net + ' 连接 ' + start.id + ' 到 ' + goal.id + ' 时没有安全通道', 'NO_SAFE_PATH_FOUND', [start, goal], {
       budget: { expanded, expandedLimit: maxExpanded, seen, seenLimit }
@@ -592,6 +612,9 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       }
       connected.push(p);
     };
+    // Expand out of the restricted escape first. Starting on the open side of
+    // the board can exhaust the budget trying to approach a single narrow entry.
+    if (complexSearch && todo.length === 2 && fine(todo[0]) && !fine(todo[1])) todo.reverse();
     // Connect all GND pads (including through/slot shields) into one connected copper tree.
     include(todo.shift());
     while (todo.length) {
@@ -607,7 +630,17 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
             goal = b;
           }
         }
-      commit(search(start, goal, target), target);
+      let path;
+      try {
+        path = search(start, goal, target);
+      } catch (error) {
+        if (!complexSearch || !soft || expandedLimit !== null || seen >= seenLimit || !(error instanceof LayoutConflict)) throw error;
+        // Give the opposite escape a bounded search before abandoning rip-up.
+        // Lower only preference costs. Both searches share the physical mask.
+        const fromTree = { ...goal, entries: [...target].map(i => ({ i })) };
+        path = search(fromTree, start, new Set(start.entries.map(({ i }) => i)), true).reverse();
+      }
+      commit(path, target);
       include(start);
       todo.splice(todo.indexOf(start), 1);
     }
@@ -692,7 +725,8 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         endpoints: e.diagnostics.endpoints || failedPair?.map((p) => p.id) || [],
         budget: e.diagnostics.budget || null
       }, failedPair ?? []);
-      if (pass >= (dense?180:4)||dense&&(isClock(net)||pass-lastImprovement>=40)) {
+      const timedOut = dense && !model.dualRow && pass >= 8 && Date.now() - routeStartMs > 60000;
+      if (timedOut || pass >= (dense ? (model.dualRow ? 180 : 60) : 4) || dense && (isClock(net) || pass - lastImprovement >= (model.dualRow ? 40 : 20))) {
         e.diagnostics.sampleViolations = [{ net, pins: failedPair?.map((p) => p.id) || [], passes: pass + 1 }];
         throw e;
       }
@@ -763,10 +797,12 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       vias.length=fixedViaCount
       for(const r of plan)if(r!==skip){paths.push(...r.paths);vias.push(...r.vias)}
     }
-    for(let round=0;round<2;round++){
+    for(let round=0;round<(complexSearch?1:2);round++){
+      if(Date.now()-routeStartMs>75000)break
       let changed=false
       for(const r of [...plan].sort((a,b)=>score(b)-score(a))){
         signal?.throwIfAborted()
+        if(Date.now()-routeStartMs>75000)break
         if(isClock(r.net)||r.paths.length<3&&!r.vias.length)continue
         assemble(r)
         const a=paths.length,b=vias.length

@@ -419,7 +419,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.8.0'})
+        case 'GET /api/health':return send({ok:true,version:'0.9.0'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))

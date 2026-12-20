@@ -151,7 +151,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         initial=await model(client,'重新选型，返回 summary 和 queries 字符串数组，换用精确型号。'+request,signal)
       }
     }
-    const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。有固定尺寸时 fixedSize:true。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。布局时主控放在板中心 (0,0) 附近，接插件贴近板边，去耦电容紧贴主控对应电源脚，电阻/LED 沿信号流正交对齐排布，并按器件数量选择紧凑合理的板框尺寸。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
+    const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。有固定尺寸时 fixedSize:true。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。设计 MCU 最小系统板时，将 GPIO 排针合并为 1～2 条多针排针（如 1×20 或 2×10）加 1 个 SWD 口与 1 个电源口，避免拆成十几个 1×4 碎排针；48 脚主控板宽建议不小于 36 mm。布局时主控放在板中心 (0,0) 附近，接插件贴近板边，去耦电容紧贴主控对应电源脚，电阻/LED 沿信号流正交对齐排布，并按器件数量选择紧凑合理的板框尺寸。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
       JSON.stringify(catalog.map(({part,name,manufacturerPart,footprint,pins})=>({part,name,manufacturerPart,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))
     const planning=(label,progress)=>emit('step',{progress,steps:[{node:'wiring',label,status:'active'}]})
     if(!structured)planning('正在为器件逐脚分配网络 · 已核验 '+catalog.length+' 个候选',4)

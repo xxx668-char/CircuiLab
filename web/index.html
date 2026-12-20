@@ -6,7 +6,7 @@
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.8.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.9.0</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
@@ -26,12 +26,14 @@
 </div>
 </section>
 <section data-view="workbench" hidden>
+<nav id="pipelineStepper" aria-label="设计流程阶段"></nav>
 <div class="hud">
 <div class="boardName"><strong id="boardTitle">工作台</strong><span id="metrics"></span></div>
 <div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="view3dTab"><i data-icon="cube"></i>3D 视图</button><button id="schTab" hidden>原理图</button></div>
 <label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
 <div id="tools"></div>
 <button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i>旋转 90°</button>
+<button id="reviewRailBtn" title="决策与核验栏" aria-pressed="false"><i data-icon="tasks"></i><span>审阅</span></button>
 <button id="layerBtn"><i data-icon="layers"></i>图层</button><button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
 <button id="deliveryBtn" aria-haspopup="dialog" aria-controls="deliveryModal"><i data-icon="delivery"></i>交付与 DFM</button>
 </div>
@@ -43,7 +45,24 @@
   <button id="diffBadge" hidden></button>
   <small id="revisionInfo"></small>
 </div>
-<div class="stage"><div class="viewport">
+<div class="stage">
+<aside id="reviewRail" hidden aria-label="决策与核验">
+  <div class="v1-rail-section">
+    <h3>候选方案榜单 <button type="button" class="subtle" disabled title="规划中">A/B · 待 V1.5</button></h3>
+    <div id="v1Candidates"></div>
+  </div>
+  <div class="v1-rail-section v1-rail-grow">
+    <h3>规则与物理核验树 <button type="button" class="subtle" id="v1RefreshChecks" title="刷新">刷新</button></h3>
+    <div id="v1ChecksTree"></div>
+  </div>
+</aside>
+<div class="viewport">
+<div id="overlayBar" hidden role="group" aria-label="工程叠加层">
+  <button type="button" id="overlaySingleBtn" title="单层聚焦 (Shift+S)">单层聚焦</button>
+  <button type="button" disabled title="规划中">拥塞热图 · 待 V1.5</button>
+  <button type="button" disabled title="规划中">电流密度 · 待 V1.5</button>
+  <button type="button" disabled title="规划中">A/B 对比 · 待 V1.5</button>
+</div>
 <canvas id="pcbCanvas"></canvas><figure id="liveDesign" hidden>
   <div class="paper"><img alt="原理图进度" draggable="false" hidden><canvas width="1800" height="1170" hidden></canvas></div>
   <div class="sequence"><b>01　原理图</b>›<b>02　PCB</b>›<b>03　3D 预览</b></div>
@@ -107,7 +126,11 @@
   </article>
   <article id="localEditReport" aria-label="修订验收报告" aria-live="polite" hidden></article>
 </div>
-<div id="stream"></div><div id="copilotComposer"></div></aside>
+<div id="stream"></div><div id="contextChipBar"></div><div id="copilotComposer"></div></aside>
+<section id="v1StageImport" class="v1-stage-overlay" hidden aria-label="导入与板框"></section>
+<section id="v1StageConstraints" class="v1-stage-overlay" hidden aria-label="意图与约束"></section>
+<section id="v1StageMonitor" class="v1-stage-overlay" hidden aria-label="自动布局布线监控"></section>
+<section id="v1StageSignoff" class="v1-stage-overlay" hidden aria-label="核验与交付"></section>
 </div>
 <footer><span id="position"></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span></footer>
 </section>

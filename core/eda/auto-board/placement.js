@@ -263,6 +263,16 @@ function targetFor(c, pads, usage, footprints = {}, selfBody = { w: 2, h: 2 }) {
   const crystal =
     /^C\d/.test(c.ref) &&
     placed.find((p) => /^[YX]\d/.test(p.ref) && oscillator.test(p.net) && nets.includes(p.net));
+  if (!c.near && /^[YX]\d/.test(c.ref)) {
+    const clockPads = placed.filter(p => oscillator.test(p.net) && nets.includes(p.net));
+    const hostRef = clockPads[0]?.ref;
+    if (hostRef && clockPads.every(p => p.ref === hostRef)) {
+      const host = footprints[hostRef]?.box;
+      const x = clockPads.reduce((sum, p) => sum + p.x, 0) / clockPads.length;
+      const y = clockPads.reduce((sum, p) => sum + p.y, 0) / clockPads.length;
+      if (host) return outwardFromHost(x, y, host, selfBody.w, selfBody.h);
+    }
+  }
   if (crystal || c.near) {
     const near = crystal?.ref ?? c.near;
     const host = placed.filter((p) => p.ref === near);
@@ -411,6 +421,26 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
   const extra = new Set(repair.extraGapRefs);
   let width = design.width + grow,
     height = design.height + grow;
+  const items = design.parts
+    .map((c) => ({ c, ...extents(raw, c) }))
+    .sort((a, b) => priority(a) - priority(b) || b.w * b.h - a.w * a.h);
+  if (!dual && !design.fixedSize && repair.widenBoard !== false) {
+    const sumArea = items.reduce((s, it) => s + (it.w + 2.2) * (it.h + 2.2), 0);
+    const edgeCount = items.filter((it) => it.isEdgeConnector && it.c.edge !== false).length;
+    const hasLargeIc = items.some((it) => !it.isEdgeConnector && it.pins.length >= 24);
+    if (edgeCount >= 4 && hasLargeIc) {
+      width = Math.max(width, 36);
+      height = Math.max(height, 44);
+    }
+    const needArea = sumArea * 2.2;
+    if (width * height < needArea) {
+      const scale = Math.sqrt(needArea / (width * height));
+      width = Math.ceil((width * scale) / 2) * 2;
+      height = Math.ceil((height * scale) / 2) * 2;
+    }
+    if (height > width * 2.2) width = Math.ceil(height / 2.0 / 2) * 2;
+    if (width > height * 2.2) height = Math.ceil(width / 2.0 / 2) * 2;
+  }
   const holes = design.mountingHoles
     ? [-1, 1].flatMap((i) => [-1, 1].map((k) => [i * (width / 2 - 4), k * (height / 2 - 4)]))
     : [];
@@ -423,21 +453,30 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     footprintHoles = [],
     usage = new Map(),
     placedNets = new Set(),
-    placedPassives = [];
-  const items = design.parts
-    .map((c) => ({ c, ...extents(raw, c) }))
-    .sort((a, b) => priority(a) - priority(b) || b.w * b.h - a.w * a.h);
+    placedPassives = [],
+    edgeCounts = { left: 0, right: 0, top: 0, bottom: 0 };
   const primaryIc = !dual
     ? items
         .filter((it) => !it.isEdgeConnector && /^U\d/i.test(it.c.ref) && it.pins.length >= 4 && !it.c.locked && !it.c.fixed && !it.c.edge)
         .sort((a, b) => b.pins.length - a.pins.length || b.w * b.h - a.w * a.h)[0]?.c.ref
     : undefined;
+  // A breakout's header positions should follow the IC pin banks. Place the
+  // host first so routing can start with fewer crossings around its escapes.
+  const autoHeaders = new Set(items.filter(({ c, pins, isEdgeConnector }) =>
+    isEdgeConnector && c.edge === undefined && !c.locked && !c.fixed && pins.length > 1 && pins.every(p => p.through)
+      && (pins.every(p => Math.abs(p.x - pins[0].x) < 0.01) || pins.every(p => Math.abs(p.y - pins[0].y) < 0.01)))
+    .map(it => it.c.ref));
+  const topologyEdges = Boolean(primaryIc && items.find(it => it.c.ref === primaryIc).pins.length >= 24
+    && autoHeaders.size >= 4);
   while (items.length) {
     const minPrio = Math.min(...items.map((it) => priority(it)));
     let pickIdx = items.findIndex((it) => priority(it) === minPrio && (!it.c.near || pos[it.c.near]));
     if (pickIdx === -1) pickIdx = items.findIndex(({ c }) => !c.near || pos[c.near]);
     if (pickIdx === -1) pickIdx = 0;
-    if (minPrio >= 3) {
+    const hostIndex = topologyEdges ? items.findIndex(it => it.c.ref === primaryIc && (!it.c.near || pos[it.c.near])) : -1;
+    if (hostIndex >= 0) {
+      pickIdx = hostIndex;
+    } else if (minPrio >= 3) {
       let bestScore = -1;
       for (let idx = 0; idx < items.length; idx++) {
         const it = items[idx];
@@ -456,169 +495,223 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       isEdgeConnector &&
       (Object.values(c.pins || {}).some((n) => powerInputPattern.test(n)) ||
         /电源|power|vin|vbus|5v/i.test(String(c.role || '')));
-    let edge =
-      c.edge === false
-        ? undefined
-        : c.edge ||
-          (isEdgeConnector &&
-            (c.autoCoord
-              ? isPowerConn
-                ? 'left'
-                : 'right'
-              : Math.abs(sx / width) > Math.abs(sy / height)
-                ? sx < 0
-                  ? 'left'
-                  : 'right'
-                : sy > 0
-                  ? 'top'
-                  : 'bottom'));
-    if (edge && isEdgeConnector && !dual) {
-      const rot = chooseEdgeRotation(raw, c, edge);
-      if (rot !== (c.rotation ?? 0)) {
-        c = { ...c, rotation: rot };
-        item = { c, ...extents(raw, c) };
-        ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item);
+    const isAutoEdge = isEdgeConnector && c.edge === undefined && !dual;
+    const edgePeers = new Map();
+    if (topologyEdges && autoHeaders.has(c.ref)) {
+      const hostPins = Object.values(pads).filter(p => p.ref === primaryIc && p.net);
+      for (const p of pins) {
+        const peers = hostPins.filter(q => q.net === p.net);
+        if (peers.length === 1) edgePeers.set(p.num, peers[0]);
       }
-      if (c.autoCoord && !c.edge) sy = 0;
     }
-    const ccPad = ccPullDownPad(c, pads);
-    const target =
-      dual && c.bulk
-        ? null
-        : ccPad
+    let candidateEdges;
+    if (c.edge === false) {
+      candidateEdges = [undefined];
+    } else if (c.edge) {
+      candidateEdges = [c.edge];
+    } else if (isAutoEdge) {
+      if (isPowerConn && edgeCounts.left === 0) {
+        candidateEdges = ['left', 'right', 'bottom', 'top', undefined];
+      } else {
+        const sides = ['left', 'right', 'top', 'bottom'];
+        const tall = height >= width;
+        sides.sort((a, b) => {
+          const penA = (tall ? (a === 'top' || a === 'bottom' ? 0.5 : 0) : (a === 'left' || a === 'right' ? 0.5 : 0));
+          const penB = (tall ? (b === 'top' || b === 'bottom' ? 0.5 : 0) : (b === 'left' || b === 'right' ? 0.5 : 0));
+          return edgeCounts[a] + penA - (edgeCounts[b] + penB);
+        });
+        candidateEdges = [...sides, undefined];
+      }
+    } else {
+      candidateEdges = [undefined];
+    }
+    const baseC = c;
+    const baseItem = item;
+    const baseSx = sx, baseSy = sy;
+    let best, chosenEdge, bestEdgeScore = Infinity;
+    for (const tryEdge of candidateEdges) {
+      if (!tryEdge && best) break;
+      let edgeBest;
+      let edge = tryEdge;
+      c = baseC;
+      item = baseItem;
+      ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item);
+      sx = baseSx;
+      sy = baseSy;
+      if (edge && isEdgeConnector && !dual) {
+        const rot = chooseEdgeRotation(raw, c, edge);
+        if (rot !== (c.rotation ?? 0)) {
+          c = { ...c, rotation: rot };
+          item = { c, ...extents(raw, c) };
+          ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item);
+        }
+        if (c.autoCoord && !c.edge) {
+          if (edge === 'left' || edge === 'right') sy = 0;
+          else sx = 0;
+        }
+      }
+      const ccPad = ccPullDownPad(c, pads);
+      const target =
+        dual && c.bulk
           ? null
-          : c.ref === primaryIc && (c.autoCoord || Math.hypot(sx, sy) > Math.min(width, height) * 0.25)
-            ? [0, 0]
-            : targetFor(c, pads, usage, footprints, { w, h });
-    // Share the space with power fan-out. Preserve part of the requested placement
-    // instead of packing the two CC resistors against the connector body.
-    if (ccPad) [sx, sy] = [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
-    const passiveOpt =
-      !dual && !edge && !c.locked && !c.fixed && isTwoPinPassive(c, pins);
-    [sx, sy] = target ?? [passiveOpt ? snapHalf(sx) : snap(sx), passiveOpt ? snapHalf(sy) : snap(sy)];
-    const anchor = dual?.rows.includes(c.ref);
-    if (anchor) {
-      sx = c.x;
-      sy = c.y;
-    }
-    const computeLimits = (extPins, extCopper, extBody, marginMm) => {
-      const lim = {};
-      for (const [side, size, sign] of [
-        ['left', width, -1],
-        ['right', width, 1],
-        ['bottom', height, -1],
-        ['top', height, 1],
-      ]) {
-        const flush = side === edge;
-        const axis = side === 'left' || side === 'right' ? 'x' : 'y';
-        const access = Math.max(...extPins.map((p) => sign * p[axis] + (p.net ? 0.6 : 0)));
-        lim[side] =
-          sign *
-          (size / 2 -
-            Math.max(
-              sign * extCopper[side] + (flush ? 0.42 : marginMm),
-              sign * extBody[side] - (flush ? 0.55 : 0),
-              access,
-            ));
+          : ccPad
+            ? null
+            : c.ref === primaryIc && (c.autoCoord || Math.hypot(sx, sy) > Math.min(width, height) * 0.25)
+              ? [0, 0]
+              : targetFor(c, pads, usage, footprints, { w, h });
+      if (ccPad) [sx, sy] = [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
+      const passiveOpt =
+        !dual && !edge && !c.locked && !c.fixed && isTwoPinPassive(c, pins);
+      [sx, sy] = target ?? [passiveOpt ? snapHalf(sx) : snap(sx), passiveOpt ? snapHalf(sy) : snap(sy)];
+      const anchor = dual?.rows.includes(c.ref);
+      if (anchor) {
+        sx = c.x;
+        sy = c.y;
       }
-      return lim;
-    };
-    const safeEdgeMargin = !dual && !edge ? Math.min(2.0, Math.max(0.65, Math.min(width, height) * 0.08)) : 0.55;
-    const marginsToTry = safeEdgeMargin > 0.56 ? [safeEdgeMargin, 0.55] : [0.55];
-    const rotations = passiveOpt ? [c.rotation ?? 0, ...[0, 90, 180, 270].filter((r) => r !== (c.rotation ?? 0))] : [c.rotation ?? 0];
-    const variants = rotations.map((rotation) => {
-      const ext = rotation === (c.rotation ?? 0) ? item : extents(raw, { ...c, rotation });
-      return { rotation, ext };
-    });
-    const hostRef = passiveOpt
-      ? Object.values(pads).find((p) => p.net && p.net !== 'GND' && Object.values(c.pins).includes(p.net))?.ref
-      : undefined;
-    const hostCenter = hostRef ? footprints[hostRef]?.center : undefined;
-    const small = target && Math.max(w, h) <= 3.5;
-    let best,
-      score = Infinity;
-    for (const marginMm of marginsToTry) {
-      if (best) break;
-      const variantLimits = variants.map((v) => ({ ...v, limits: computeLimits(v.ext.pins, v.ext.copper, v.ext.body, marginMm) }));
-      const baseLim = variantLimits[0].limits;
-      let tsx = sx,
-        tsy = sy;
-      if (edge === 'left' || edge === 'right') tsx = clean(baseLim[edge]);
-      if (edge === 'top' || edge === 'bottom') tsy = clean(baseLim[edge]);
-      let firstBestD = Infinity;
-      function candidate(x, y, d) {
-        for (const { rotation, ext, limits } of variantLimits) {
-          if (
-            x < limits.left - 0.0001 ||
-            x > limits.right + 0.0001 ||
-            y < limits.bottom - 0.0001 ||
-            y > limits.top + 0.0001
-          )
+      const computeLimits = (extPins, extCopper, extBody, marginMm) => {
+        const lim = {};
+        for (const [side, size, sign] of [
+          ['left', width, -1],
+          ['right', width, 1],
+          ['bottom', height, -1],
+          ['top', height, 1],
+        ]) {
+          const flush = side === edge;
+          const axis = side === 'left' || side === 'right' ? 'x' : 'y';
+          const access = Math.max(...extPins.map((p) => sign * p[axis] + (p.net ? 0.6 : 0)));
+          lim[side] =
+            sign *
+            (size / 2 -
+              Math.max(
+                sign * extCopper[side] + (flush ? 0.42 : marginMm),
+                sign * extBody[side] - (flush ? 0.55 : 0),
+                access,
+              ));
+        }
+        return lim;
+      };
+      const safeEdgeMargin = !dual && !edge ? Math.min(2.0, Math.max(0.65, Math.min(width, height) * 0.08)) : 0.55;
+      const marginsToTry = safeEdgeMargin > 0.56 ? [safeEdgeMargin, 0.55] : [0.55];
+      const rotation = c.rotation ?? 0;
+      const orientedEdge = Boolean(edge && edgePeers.size);
+      const rotations = passiveOpt ? [rotation, ...[0, 90, 180, 270].filter((r) => r !== rotation)]
+        : orientedEdge && c.autoRotation !== false ? [rotation, (rotation + 180) % 360] : [rotation];
+      const variants = rotations.map((rotation) => {
+        const ext = rotation === (c.rotation ?? 0) ? item : extents(raw, { ...c, rotation });
+        return { rotation, ext };
+      });
+      const hostRef = passiveOpt
+        ? Object.values(pads).find((p) => p.net && p.net !== 'GND' && Object.values(c.pins).includes(p.net))?.ref
+        : undefined;
+      const hostCenter = hostRef ? footprints[hostRef]?.center : undefined;
+      const small = target && Math.max(w, h) <= 3.5;
+      let score = Infinity;
+      for (const marginMm of marginsToTry) {
+        if (edgeBest) break;
+        const variantLimits = variants.map((v) => ({ ...v, limits: computeLimits(v.ext.pins, v.ext.copper, v.ext.body, marginMm) }));
+        const baseLim = variantLimits[0].limits;
+        let tsx = sx,
+          tsy = sy;
+        if (edge === 'left' || edge === 'right') tsx = clean(baseLim[edge]);
+        if (edge === 'top' || edge === 'bottom') tsy = clean(baseLim[edge]);
+        let firstBestD = Infinity;
+        function candidate(x, y, d) {
+          for (const { rotation, ext, limits } of variantLimits) {
+            if (
+              x < limits.left - 0.0001 ||
+              x > limits.right + 0.0001 ||
+              y < limits.bottom - 0.0001 ||
+              y > limits.top + 0.0001
+            )
+              continue;
+            const box = rect(x + ext.body.x, y + ext.body.y, ext.w, ext.h);
+            let blocked = false;
+            for (const other of boxes) {
+              const gap = dual ? 0.62 : (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
+              if (hits(box, other, gap + (!dual && (extra.has(c.ref) || extra.has(other.ref)) ? 0.6 : 0))) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) continue;
+            let value;
+            if (passiveOpt) {
+              const padCost = scorePassivePose(x, y, ext.pins, pads, hostCenter);
+              const anchorDist = Math.hypot(x - tsx, y - tsy);
+              const alignBonus = placedPassives.some((p) => Math.abs(x - p.x) < 0.05 || Math.abs(y - p.y) < 0.05) ? -0.45 : 0;
+              const dY = height / 2 - Math.abs(y),
+                dX = width / 2 - Math.abs(x);
+              const mlccEdgeBonus =
+                /^C\d/i.test(c.ref) && Math.min(dX, dY) < 3.5
+                  ? dY < dX
+                    ? ext.w >= ext.h
+                      ? -0.25
+                      : 0.15
+                    : ext.h >= ext.w
+                      ? -0.25
+                      : 0.15
+                  : 0;
+              value = anchorDist * 0.8 + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
+            } else if (orientedEdge) {
+              const axis = edge === 'left' || edge === 'right' ? 'x' : 'y';
+              const tangent = axis === 'x' ? 'y' : 'x';
+              const direction = edge === 'left' || edge === 'bottom' ? -1 : 1;
+              const host = footprints[primaryIc].center;
+              value = edgeCounts[edge] * 3 + Math.hypot(x - tsx, y - tsy) * 0.15;
+              for (const p of ext.pins) {
+                const peer = edgePeers.get(p.num);
+                if (!peer) continue;
+                const dx = x + p.x - peer.x, dy = y + p.y - peer.y;
+                const nx = peer.x - host[0], ny = peer.y - host[1];
+                const projection = direction * (axis === 'x' ? nx : ny) / Math.max(Math.abs(nx), Math.abs(ny), 0.01);
+                const along = tangent === 'x' ? dx : dy;
+                value += (Math.hypot(dx, dy) + 20 * (1 - projection) + 0.15 * Math.abs(along)) / edgePeers.size;
+              }
+            } else {
+              value = (x - tsx) ** 2 + (y - tsy) ** 2 + (x !== tsx && y !== tsy ? 0.35 : 0);
+            }
+            if (value < score) {
+              score = value;
+              edgeBest = { x, y, box, rotation, ext, small };
+            }
+            if (firstBestD === Infinity) firstBestD = d;
+          }
+        }
+        const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
+        for (let d = 0; d <= max; d++) {
+          if (passiveOpt) {
+            if (firstBestD !== Infinity && d > firstBestD + 6) break;
+          } else if (!orientedEdge && (d * d) / 4 > score) {
+            break;
+          }
+          if (edge) {
+            for (const v of [d / 2, -d / 2]) {
+              if (edge === 'left' || edge === 'right') candidate(tsx, tsy + v, d);
+              else candidate(tsx + v, tsy, d);
+            }
             continue;
-          const box = rect(x + ext.body.x, y + ext.body.y, ext.w, ext.h);
-          let blocked = false;
-          for (const other of boxes) {
-            const gap = dual ? 0.62 : (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
-            if (hits(box, other, gap + (!dual && (extra.has(c.ref) || extra.has(other.ref)) ? 0.6 : 0))) {
-              blocked = true;
-              break;
+          }
+          for (let k = -d; k <= d; k++) {
+            candidate(tsx + d / 2, tsy + k / 2, d);
+            if (d) candidate(tsx - d / 2, tsy + k / 2, d);
+            if (Math.abs(k) !== d) {
+              candidate(tsx + k / 2, tsy + d / 2, d);
+              candidate(tsx + k / 2, tsy - d / 2, d);
             }
           }
-          if (blocked) continue;
-          let value;
-          if (passiveOpt) {
-            const padCost = scorePassivePose(x, y, ext.pins, pads, hostCenter);
-            const anchorDist = Math.hypot(x - tsx, y - tsy);
-            const alignBonus = placedPassives.some((p) => Math.abs(x - p.x) < 0.05 || Math.abs(y - p.y) < 0.05) ? -0.45 : 0;
-            const dY = height / 2 - Math.abs(y),
-              dX = width / 2 - Math.abs(x);
-            const mlccEdgeBonus =
-              /^C\d/i.test(c.ref) && Math.min(dX, dY) < 3.5
-                ? dY < dX
-                  ? ext.w >= ext.h
-                    ? -0.25
-                    : 0.15
-                  : ext.h >= ext.w
-                    ? -0.25
-                    : 0.15
-                : 0;
-            value = anchorDist * 0.8 + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
-          } else {
-            value = (x - tsx) ** 2 + (y - tsy) ** 2 + (x !== tsx && y !== tsy ? 0.35 : 0);
-          }
-          if (value < score) {
-            score = value;
-            best = { x, y, box, rotation, ext };
-          }
-          if (firstBestD === Infinity) firstBestD = d;
+        }
+        if (edgeBest && score < bestEdgeScore) {
+          best = edgeBest;
+          chosenEdge = edge;
+          bestEdgeScore = score;
         }
       }
-      const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
-      for (let d = 0; d <= max; d++) {
-        if (passiveOpt) {
-          if (firstBestD !== Infinity && d > firstBestD + 6) break;
-        } else if ((d * d) / 4 > score) {
-          break;
-        }
-        if (edge) {
-          for (const v of [d / 2, -d / 2]) {
-            if (edge === 'left' || edge === 'right') candidate(tsx, tsy + v, d);
-            else candidate(tsx + v, tsy, d);
-          }
-          continue;
-        }
-        for (let k = -d; k <= d; k++) {
-          candidate(tsx + d / 2, tsy + k / 2, d);
-          if (d) candidate(tsx - d / 2, tsy + k / 2, d);
-          if (Math.abs(k) !== d) {
-            candidate(tsx + k / 2, tsy + d / 2, d);
-            candidate(tsx + k / 2, tsy - d / 2, d);
-          }
-        }
-      }
+      if (best && !orientedEdge) break;
     }
     if (!best) throw new LayoutConflict('空间不足，无法保证 ' + c.ref + ' 与其他器件、固定孔和板边的间距');
-    const { x, y, box, rotation, ext } = best;
+    const edge = chosenEdge;
+    if (edge && Object.hasOwn(edgeCounts, edge)) edgeCounts[edge]++;
+    const { x, y, box, rotation, ext, small } = best;
     c = { ...c, rotation };
     ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = ext);
     boxes.push({ ...box, ref: c.ref, small, edge });

@@ -167,9 +167,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.8.0')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.8.0')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.8.0'})
+  assert.equal(await $('.brand small').innerText(),'v0.9.0')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.0')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.0'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
@@ -1373,4 +1373,129 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   assert.equal(pageErrors.length,0)
   console.log(JSON.stringify({renderer,fallback:'canvas2d',tools:live.tools.length,latencyMs:live.latencyMs,
     collisions:data.fit.summary.collisionCount,overflowPx:0,widths:[1600,1440,1024],pageErrors}))
+})
+
+test('v0.9.0 Chromium · V1.0 五阶段流程、核验树、上下文栏与诚实未接入标注',{timeout:60000},async t=>{
+  const dir=path.resolve('tmp/ui-screenshots')
+  fs.mkdirSync(dir,{recursive:true})
+  const temp=fs.mkdtempSync(path.resolve('tmp/ui-v09-'))
+  const {server,url}=await startServer({dataDir:temp,projectsRoot:path.join(temp,'projects'),headless:true})
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const browser=await chromium.launch({channel:'chrome',headless:true,env:{...process.env,LOCALAPPDATA:temp,APPDATA:temp,TMP:temp,TEMP:temp},
+    args:['--disable-crash-reporter','--no-first-run']})
+  t.after(()=>browser.close())
+  const pageErrors=[]
+  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1})
+  page.on('pageerror',e=>pageErrors.push(e.message))
+  const $=s=>page.locator(s)
+  const frame=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
+  async function checkZeroOverflow(label){
+    for(const width of [1600,1024,1440]){
+      await page.setViewportSize({width,height:900});await frame()
+      const overflowPx=await page.evaluate(()=>Math.max(...[...document.querySelectorAll(
+        'html,body,main,section:not([hidden]),.hud,#pipelineStepper,#reviewRail:not([hidden]),#copilotDrawer:not([hidden]),.v1-stage-overlay:not([hidden])'
+      )].map(el=>el.scrollWidth-el.clientWidth)))
+      assert.equal(overflowPx,0,label+' width '+width)
+    }
+  }
+  const pcbText=`(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+    (net 1 "3V3") (net 2 "GND") (net 3 "USB_DP")
+    (gr_rect (start 0 0) (end 48 30) (layer "Edge.Cuts"))
+    (footprint "LQFP-48" (layer "F.Cu") (at 24 15) (property "Reference" "U1") (property "Value" "STM32F103C8T6")
+      (pad "1" smd rect (at -4 0) (size .5 1.2) (layers "F.Cu") (net 1))
+      (pad "2" smd rect (at 4 0) (size .5 1.2) (layers "F.Cu") (net 3)))
+    (footprint "C_0603" (layer "F.Cu") (at 14 15) (property "Reference" "C1") (property "Value" "100nF")
+      (pad "1" smd rect (at -.8 0) (size .8 .9) (layers "F.Cu") (net 1))
+      (pad "2" smd rect (at .8 0) (size .8 .9) (layers "F.Cu") (net 2)))
+    (footprint "Crystal" (layer "F.Cu") (at 34 11) (property "Reference" "Y1") (property "Value" "8MHz")
+      (pad "1" smd rect (at -1 0) (size .9 .9) (layers "F.Cu") (net 2)))
+    (footprint "HEADER-1x4" (layer "F.Cu") (at 8 15) (property "Reference" "J1") (property "Value" "SWD")
+      (pad "1" thru_hole circle (at 0 -2) (size 1.6 1.6) (drill .9) (layers "*.Cu") (net 3)))
+    (segment (start 20 15) (end 13.2 15) (width .3) (layer "F.Cu") (net 1))
+    (segment (start 28 15) (end 34 15) (width .25) (layer "B.Cu") (net 3)))`
+
+  await page.goto(url)
+  const opened=page.waitForResponse(r=>r.url().endsWith('/boards/open')&&r.request().method()==='POST')
+  await $('#import').setInputFiles({name:'STM32-V10.kicad_pcb',mimeType:'application/octet-stream',buffer:Buffer.from(pcbText)})
+  const board=await (await opened).json()
+
+  // Seed one real task summary for check-tree findings & monitor swimlane.
+  await page.route('**/api/tasks',route=>route.fulfill({json:[{
+    id:'v1-review-job',projectId:board.projectId,revision:0,title:'STM32 布局检查',mode:'design',
+    status:'completed',progress:100,completedSteps:7,totalSteps:7,steps:[],output:'',created:100,ended:200,
+    result:{summary:'布局检查完成',report:{layers:2,geometry:{review:{
+      nets:[{net:'3V3',lengthMm:6.8,minWidthMm:0.3,vias:0}],minGapMm:0.25,tidy:{removed:1,savedMm:0.2},
+      bypass:[{pin:'U1.1',ref:'C1',net:'3V3',mm:4.2}],parts:4,modelLinks:2,knownHeights:2,
+      warnings:['请复核 U1 去耦电容与晶振走线']
+    }}}}
+  }]}))
+  await page.reload()
+  await $('#recent .recent').filter({hasText:'STM32-V10.kicad_pcb'}).click()
+  await $('#reviewRail').waitFor()
+  assert.equal(await $('#pipelineStepper .v1-step').count(),5)
+  assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
+
+  // Stage 4: 3-column review rail, checks tree click-to-focus, context chip bar, shortcuts.
+  assert.match(await $('#v1ChecksTree').innerText(),/阻抗匹配[\s\S]*未接入/)
+  assert.match(await $('#v1ChecksTree').innerText(),/载流与温升[\s\S]*未接入/)
+  assert.match(await $('#v1ChecksTree').innerText(),/当前修订尚未运行原生检查/)
+  await $('#v1ChecksTree .v1-check-hit').filter({hasText:'U1'}).first().click()
+  assert.equal(await $('#pcbCanvas').getAttribute('data-spotlight'),'U1')
+  await $('#aiBtn').click()
+  assert.match(await $('#contextChipBar').innerText(),/位号: U1/)
+  assert.equal(await $('#contextChipBar [data-v1-ctx-act="local"]').isEnabled(),true)
+  assert.equal(await $('#contextChipBar button').filter({hasText:'待 V1.5'}).count(),2)
+  assert.equal(await $('#contextChipBar button').filter({hasText:'锁定'}).isDisabled(),true)
+  await checkZeroOverflow('stage4')
+  await page.screenshot({path:path.join(dir,'v09-review-3col-1440.png'),animations:'disabled'})
+
+  // EDA shortcuts: 2 (layer focus), Home (fit), Ctrl+H (highlight net), Alt+3 (toggle 3D/2D).
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('2')
+  await $('#activeLayer').filter({hasText:'BOTTOM'}).waitFor()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Control+h')
+  assert.equal(await $('#pcbCanvas').getAttribute('data-spotlight'),'3V3')
+  await page.keyboard.press('Alt+3')
+  await $('#stage3d').waitFor({state:'visible'})
+  await page.keyboard.press('Alt+3')
+  await $('#pcbCanvas').waitFor({state:'visible'})
+
+  // Stage 1: Import & Outline
+  await $('#pipelineStepper [data-stage=import]').click()
+  await $('#v1StageImport').waitFor({state:'visible'})
+  assert.match(await $('#v1StageImport').innerText(),/未接入：Allegro \.brd[\s\S]*未接入：ODB\+\+/)
+  await checkZeroOverflow('stage1')
+
+  // Stage 2: Constraints
+  await $('#pipelineStepper [data-stage=constraints]').click()
+  await $('#v1StageConstraints').waitFor({state:'visible'})
+  for(const label of ['电源与地网络','主控与有源芯片','晶振与时钟器件','接插件与外部接口','未做阻抗求解','待 V1.5']){
+    assert.ok((await $('#v1StageConstraints').innerText()).includes(label),label)
+  }
+  await $('#v1Prompt').fill('设计 2 层 STM32F103C8T6 最小系统')
+  assert.equal(await $('#v1Prompt').evaluate(el=>el===document.activeElement),true)
+  await checkZeroOverflow('stage2')
+  await page.screenshot({path:path.join(dir,'v09-constraints-1440.png'),animations:'disabled'})
+
+  // Stage 3: Monitor
+  await $('#pipelineStepper [data-stage=monitor]').click()
+  await $('#v1StageMonitor').waitFor({state:'visible'})
+  assert.match(await $('#v1StageMonitor').innerText(),/STM32 布局检查/)
+  assert.match(await $('#v1StageMonitor').innerText(),/后台推送通知 · 未接入/)
+  assert.match(await $('#v1StageMonitor').innerText(),/实时收敛监控曲线[\s\S]*待 V1.5/)
+  await checkZeroOverflow('stage3')
+
+  // Stage 5: Signoff & Delivery
+  await $('#pipelineStepper [data-stage=signoff]').click()
+  await $('#v1StageSignoff').waitFor({state:'visible'})
+  assert.match(await $('#v1StageSignoff').innerText(),/原生检查[\s\S]*制造检查[\s\S]*实物验证/)
+  assert.match(await $('#v1StageSignoff').innerText(),/Allegro \(\.brd\) \/ ODB\+\+[\s\S]*未接入/)
+  const dfmResp=page.waitForResponse(r=>r.url().endsWith('/dfm')&&r.request().method()==='POST')
+  await $('#v1RunDfm').click()
+  assert.ok((await dfmResp).ok())
+  await $('#v1StageSignoff .v1-verify-card').filter({hasText:'制造检查'}).filter({hasText:'通过'}).waitFor()
+  await checkZeroOverflow('stage5')
+  assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
+  assert.deepEqual(pageErrors,[])
 })

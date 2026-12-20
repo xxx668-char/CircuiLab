@@ -6,9 +6,10 @@ import {createCanvas,colors} from './pcb-canvas.js'
 import {setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
 import {setupDelivery} from './delivery.js'
+import {setupWorkbenchV1} from './workbench-v1.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-let board,scope,active,toastTimer,providers=[],manager
+let board,scope,active,toastTimer,providers=[],manager,edaStatus={},singleLayer=false,wbV1
 const jobs=new Map(),cache=new Map(),feeds=new Set()
 const busy=t=>['queued','running','paused','awaiting_approval'].includes(t?.status)
 function toast(message){
@@ -71,16 +72,18 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
       el.textContent='作用域：'+(scope?.bboxMm?'框选区 '+scope.components.length+' 器件 · '+scope.nets.length+' 网络':word)+'　×'
     })
     if(scope?.bboxMm)drawer('aiBtn',true)
+    wbV1?.refresh()
   },
   onMode(k){all('[data-tool]:not([data-tool="S"])').forEach(el=>el.classList.toggle('active',el.dataset.tool===k))},
   onHud({level,s,cursor,telemetry,active,single}){
     $('#position').textContent='X '+cursor[0].toFixed(3)+'   Y '+cursor[1].toFixed(3)+' mm'
     if(!level)return
+    singleLayer=Boolean(single)
     $('#scale').textContent=s.toFixed(2)+' px/mm'
     $('#activeLayer').textContent=active
     $('#lod').textContent='LOD: '+({overview:'概览',mid:'常规',detail:'精细'})[level]
     $('#telemetry').hidden=!telemetry;$('#telemetry').textContent=telemetry
-    all('#single,[data-tool="S"]').forEach(el=>el.classList.toggle('active',single))
+    all('#single,[data-tool="S"],#overlaySingleBtn').forEach(el=>el.classList.toggle('active',single))
     all('[data-layer]').forEach(el=>el.classList.toggle('active',el.dataset.layer===active))
   },
   onInspect(o,component){
@@ -89,6 +92,7 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     updateRevisionControls()
     const labels={ref:'位号',value:'器件',num:'焊盘',layer:'所在层',net:'网络',trackCount:'走线段数',x:'X',y:'Y',x1:'起点 X',y1:'起点 Y',x2:'终点 X',y2:'终点 Y',width:'线宽',w:'宽度',h:'高度',gap:'最小间距',drill:'孔径'}
     $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join('')+(component?'<div>角度　'+Number(component.angle||0)+'°</div>':''):'选择器件、走线或网络查看属性'
+    wbV1?.refresh()
   }
 })
 const stage=$('#stage3d'),host3d=$('#viewer3dHost'),report=$('#enclosureReport'),sceneStatus=$('#sceneStatus')
@@ -166,6 +170,7 @@ async function checkShell(file){
     $('#shellOffsets').hidden=false
     viewer3d.setEnclosure({...result,...params})
     showFit(result)
+    wbV1?.setEnclosureFit(result)
   }finally{
     if(request===sceneRequest){shellBusy(false);sceneStatus.textContent=stackup}
   }
@@ -220,6 +225,7 @@ function switchView(mode){
   if(!flat){drawer('layerBtn',false);clearDiff()}
   if(!stage.hidden)load3D(request)
   if(flat)renderer.invalidate()
+  wbV1?.refresh()
 }
 for(const tab of all('#viewTabs button'))tab.onclick=()=>switchView(tab.id.slice(0,-3))
 window.addEventListener('pagehide',e=>{if(!e.persisted)viewer3d?.dispose()})
@@ -270,8 +276,9 @@ function showRevisions(list){
   $('#revBar').hidden=!getProjectId()
   clearDiff()
   updateRevisionControls()
+  wbV1?.refresh()
 }
-revSelect.onchange=()=>{clearDiff();updateRevisionControls()}
+revSelect.onchange=()=>{clearDiff();updateRevisionControls();wbV1?.refresh()}
 $('#rotateBtn').onclick=renderer.rotateSelected
 diffBadge.onclick=clearDiff
 $('#diffBtn').onclick=safe(async()=>{
@@ -403,8 +410,31 @@ $('#confirmLocalEdit').onclick=safe(()=>saveRevision(async original=>{
   }finally{if(localEdit===session)localEditBusy(false)}
 }))
 window.addEventListener('keydown',safe(async e=>{
+  const blocked=e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]')||e.isComposing
+  if(!blocked&&board&&view!=='sch'&&wbV1?.getStage()==='review'&&$('#planPreview').hidden&&$('#liveDesign').hidden){
+    if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key==='3'){
+      e.preventDefault()
+      switchView(view==='view3d'?'pcb':'view3d')
+      return
+    }
+    if(view==='pcb'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key==='Home'){
+      e.preventDefault()
+      renderer.fit()
+      return
+    }
+    if(view==='pcb'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&/^[1-4]$/.test(e.key)){
+      const layerName=board.layers?.[Number(e.key)-1]
+      if(layerName){renderer.layer(layerName);toast('激活层：'+layerName)}
+      return
+    }
+    if(view==='pcb'&&e.ctrlKey&&!e.altKey&&!e.metaKey&&e.key.toLowerCase()==='h'){
+      const net=scope?.nets?.[0]||(selectedRef&&board.pads?.find(p=>p.ref===selectedRef&&p.net)?.net)
+      if(net){e.preventDefault();renderer.spotlight(net);toast('高亮网络：'+net)}
+      return
+    }
+  }
   if(!$('#liveDesign').hidden||!e.ctrlKey||e.altKey||!['z','y'].includes(e.key.toLowerCase())||e.repeat||saving||view!=='pcb'||!getProjectId()||
-    !$('#pcbCanvas').clientWidth||e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return
+    !$('#pcbCanvas').clientWidth||blocked)return
   e.preventDefault()
   const latest=revisions.at(-1)?.id
   if(historyProject!==board.projectId||historyHead!==latest){
@@ -440,7 +470,7 @@ async function openFolder(path){
   if(!result.opened)toast(result.path)
   return result
 }
-setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder,onVerificationUpdate:updateVerification})
+setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder,onVerificationUpdate:updateVerification,onDfmUpdate:data=>wbV1?.setDfm(data)})
 async function openBoard(args,{loaded,ref,title}={}){
   const request=++opening
   let b=loaded||cache.get(args.cached)||await api('boards/open',args)
@@ -479,6 +509,7 @@ async function openBoard(args,{loaded,ref,title}={}){
   $('#layers').innerHTML=b.layers.map(l=>'<label><input type="checkbox" checked data-visible="'+esc(l)+'"><button data-layer="'+esc(l)+'"><span class="dot" style="background:'+(colors[l]||colors.INNER_1)+'"></span>'+esc(l)+'</button></label>').join('')
   renderer.load(b)
   switchView(nextView)
+  wbV1?.setStage('review')
   if(b.estimatedBounds)toast('未检测到板框，尺寸按图元范围估算')
 }
 async function upload(file){
@@ -505,6 +536,7 @@ document.ondrop=safe(async e=>{e.preventDefault();document.ondragleave();await u
 const account=p=>!p.available?'未安装':p.credentials?'已检测凭据':'待验证'
 async function updateRuntime(){
   const eda=await api('eda/status')
+  edaStatus=eda
   $('#edaStatusDot').classList.toggle('ok',eda.available)
   $('#edaStatusDot').title='嘉立创 EDA 专业版 · '+(eda.available?'已检测到 CLI':'未检测到 CLI')
   const row=(i,n,v,ok)=>'<div class="row">'+icon(i)+n+'<span><b class="dot '+(ok?'ok':'')+'"></b>'+v+'</span></div>'
@@ -517,6 +549,7 @@ async function updateRuntime(){
     row('workbench','嘉立创 EDA 专业版',eda.available?'已检测到 CLI':'未安装',eda.available)+
     row('layers','Hardware Skills','已启用 '+enabledSkills+' / '+totalSkills+' 项',enabledSkills)+
     row('terminal','MCP 工具扩展','已连接或配置 '+enabledMcp+' 项',enabledMcp||connectedMcp)
+  wbV1?.refresh()
 }
 function composer(launch){
   const host=$(launch?'#launchComposer':'#copilotComposer')
@@ -607,8 +640,9 @@ function composer(launch){
       get('textarea').value=''
     }finally{host.inert=false}
     active=job.id;jobs.set(active,job);watch(active);renderTasks()
-    if(launch&&mode==='design')navigate('workbench')
+    if(launch&&mode==='design'){navigate('workbench');wbV1?.setStage('review')}
     if(!launch||mode==='design')drawer('aiBtn',true)
+    wbV1?.refresh()
   })
 }
 function designMode(){
@@ -915,6 +949,7 @@ function renderTasks(){
     input?.setSelectionRange(focused.selectionStart,focused.selectionEnd)
   }
   all('details[data-step]').forEach(d=>{if(open.includes(d.dataset.step))d.open=true})
+  wbV1?.refresh()
 }
 $('#thread').ontoggle=safe(async e=>{
   const t=jobs.get(active)
@@ -1058,7 +1093,7 @@ document.addEventListener('click',safe(async e=>{
       if(t.boardId.includes('-rev-'))await openBoard({projectId:t.projectId})
       else await openBoard({id:t.boardId,cached:t.boardId})
     }
-    active=t.id;navigate('workbench');drawer('aiBtn',true);renderTasks()
+    active=t.id;navigate('workbench');wbV1?.setStage('review');drawer('aiBtn',true);renderTasks()
     if(t.mode==='design'&&t.result?.verified&&t.result?.report?.readback)switchView('view3d')
     $('#strip .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
   }
@@ -1068,6 +1103,54 @@ showRoot(await api('workspace/config'))
 providers=await api('providers')
 const initialStore=await api('providers/store').catch(error=>{toast('无法读取本机供应商配置：'+error.message)})
 composer(true);composer(false)
+wbV1=setupWorkbenchV1({
+  esc,safe,toast,
+  getState:()=>({board,scope,selectedRef,revisions,activeRevId:revSelect.value,revisionVerification,activeTask:jobs.get(active),jobs,edaStatus,view,singleLayer}),
+  actions:{
+    timer,
+    chooseFile:()=>choose(false),
+    chooseDir:()=>choose(true),
+    loadFixture:()=>openBoard({fixture:'large-150'}),
+    focusTarget(word,targetView='pcb'){
+      if(!board)return toast('请先加载板图')
+      wbV1.setStage('review')
+      switchView(targetView==='view3d'?'view3d':'pcb')
+      renderer.spotlight(word)
+    },
+    selectRevision(id){
+      if(!revSelect)return
+      revSelect.value=id
+      revSelect.dispatchEvent(new Event('change'))
+      if(revisions.length>1&&id!==revisions[0].id&&$('#diffBadge').hidden&&!$('#diffBtn').disabled)$('#diffBtn').click()
+    },
+    clearContext:()=>renderer.spotlight(''),
+    openLocalEdit:()=>{wbV1.setStage('review');if(openLocalEdit())localEditForm.elements.ref.focus()},
+    rotateSelected:()=>renderer.rotateSelected(),
+    highlightSelectedNet(){
+      const net=scope?.nets?.[0]||(selectedRef&&board?.pads?.find(p=>p.ref===selectedRef&&p.net)?.net)
+      if(net){wbV1.setStage('review');switchView('pcb');renderer.spotlight(net)}
+    },
+    toggleSingleLayer:()=>renderer.toggle(),
+    onEnterReview:()=>{renderer.invalidate();viewer3d?.resize()},
+    cancelTask:async id=>{await api('tasks/'+id+'/cancel',{});watch(id)},
+    runDfm:async()=>{
+      if(!getProjectId())throw Error('请先打开真实本地工程')
+      const id=getProjectId()
+      const data=await api('projects/'+id+'/dfm',{})
+      updateVerification(data.verification,id,data.revision)
+      toast('DFM 体检完成：'+data.score+' / 100')
+      return data
+    },
+    exportPack:async opts=>{
+      if(!getProjectId())throw Error('请先打开真实本地工程')
+      const id=getProjectId()
+      const pack=await api('projects/'+id+'/export',opts)
+      updateVerification(pack.verification,id,pack.revision)
+      toast('交付包已保存至 exports/ 目录')
+      return pack
+    }
+  }
+})
 const ecosystem=setupEcosystem({api,esc,safe,toast,onUpdate:()=>updateRuntime()})
 manager=setupProviders({presets:providers,initialStore,api,esc,safe,toast,refresh:safe(()=>$('#edaSettings').hidden?updateRuntime():ecosystem.refresh())})
 navigate('launchpad')

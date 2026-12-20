@@ -152,6 +152,89 @@ test('NE555 auto-layout places J1 on edge, keeps safe margins, centers parts and
   assert.ok(a.score >= 80, 'score=' + a.score + ' issues=' + a.issues.join(';'))
 })
 
+function lqfpHeaderFixture() {
+  const design = { name: 'LQFP-48 breakout', width: 20, height: 64, layers: 2, autoFitBoard: true, parts: [] }
+  const raw = { pads: {}, foot: {} }
+  const numbered = values => Object.fromEntries(values.map((value, i) => [i + 1, value]))
+  const add = (ref, footprint, nets, pads, rotation = 0, body) => {
+    const i = design.parts.length
+    design.parts.push({
+      ref, footprint, x: 6 * (i % 4) - 9, y: 5 - 5 * Math.floor(i / 4), rotation, pins: numbered(nets),
+    })
+    raw.pads[ref] = pads
+    if (body) {
+      const [x, y] = body.map(dimension => mil(dimension / 2))
+      raw.foot[ref] = [[{ type: 'POLY' }, { layerId: 48, path: [-x, -y, 'L', -x, y, x, y, x, -y, -x, -y] }]]
+    }
+  }
+  const mcuNets = [
+    '3V3 PC13 PC14 PC15 OSC_IN OSC_OUT NRST GND 3V3 PA0 PA1 PA2',
+    'PA3 PA4 PA5 PA6 PA7 PB0 PB1 PB2_BOOT1 PB10 PB11 GND 3V3',
+    'PB12 PB13 PB14 PB15 PA8 PA9 PA10 PA11 PA12 SWDIO GND 3V3',
+    'SWCLK PA15 PB3 PB4 PB5 PB6 PB7 BOOT0 PB8 PB9 GND 3V3',
+  ].join(' ').split(' ')
+  const mcuPads = mcuNets.map((_, i) => {
+    const u = (i % 12 - 5.5) * 0.5
+    const [x, y, w, h] = [[u, -4.25, 0.27, 1.5], [4.25, u, 1.5, 0.27],
+      [-u, 4.25, 0.27, 1.5], [-4.25, -u, 1.5, 0.27]][Math.floor(i / 12)]
+    return makeSmd2Pin(i + 1, x, y, w, h)
+  })
+  add('U1', 'LQFP-48', mcuNets, mcuPads, 90)
+  design.parts[0].pinNames = { 1: 'VBAT', 9: 'VDDA', 24: 'VDD_1', 36: 'VDD_2', 48: 'VDD_3' }
+
+  const twoPads = (offset, w, h) => [makeSmd2Pin(2, offset, 0, w, h), makeSmd2Pin(1, -offset, 0, w, h)]
+  add('C1', 'C0805', ['3V3', 'GND'], twoPads(1, 1.41, 1.35), 90)
+  for (let i = 2; i <= 7; i++) {
+    add('C' + i, 'C0603', ['3V3', 'GND'], twoPads(0.7, 0.8, 0.9), i === 4 || i === 6 ? 90 : 0)
+  }
+  add('Y1', 'SMD-3225', ['OSC_IN', 'GND', 'OSC_OUT', 'GND'],
+    [[-1.1, -0.85], [1.1, -0.85], [1.1, 0.85], [-1.1, 0.85]].map(([x, y], i) =>
+      makeSmd2Pin(i + 1, x, y, 1.4, 1.2)))
+  for (const [i, net] of ['OSC_IN', 'OSC_OUT', 'NRST'].entries()) {
+    add('C' + (i + 8), 'C0603', [net, 'GND'], twoPads(0.7, 0.8, 0.9))
+  }
+  const resistor = () => twoPads(0.7534, 0.8064, 0.864)
+  add('R1', 'R0603', ['3V3', 'NRST'], resistor(), 90)
+  add('SW1', 'SW-SMD', ['NRST', 'GND'],
+    [makeSmd2Pin(1, -2.035, 0, 1.53, 1.36), makeSmd2Pin(2, 2.035, 0, 1.53, 1.36)], 0, [4, 2.9])
+  add('R2', 'R0603', ['BOOT0', 'GND'], resistor(), 90)
+  add('R3', 'R0603', ['PB2_BOOT1', 'GND'], resistor(), 90)
+
+  const headers = [
+    '3V3 GND SWDIO SWCLK', 'PA15 PB3 PB4 PB5', 'PB6 PB7 BOOT0 PB8', 'PB9 GND 3V3 PC13',
+    'PC14 PC15 NRST PA0', 'PA1 PA2 NRST GND', 'GND PA12 PA11 PA10', 'PA9 PA8 PB15 PB14',
+    'PB13 PB12 PB11 PB10', 'PB2_BOOT1 PB1 PB0 PA7', 'PA6 PA5 PA4 PA3', '3V3 GND 3V3 GND',
+    '3V3 GND SWDIO SWCLK',
+  ]
+  for (const [i, nets] of headers.entries()) {
+    const pads = Array.from({ length: 4 }, (_, pin) => ({
+      ...makeSmd2Pin(pin + 1, (pin - 1.5) * 2.54, 0, 1.75, 1.75),
+      layerId: 12, plated: true,
+      defaultPad: { padType: 'ELLIPSE', width: mil(1.75), height: mil(1.75) },
+      hole: { holeType: 'ROUND', width: mil(1.1), height: mil(1.1) },
+    }))
+    add('J' + (i + 1), 'HDR-TH_4P-P2.54', nets.split(' '), pads, i === 12 ? 90 : 0, [10.5, 2.5])
+  }
+  return { design, raw }
+}
+
+test('LQFP-48 with thirteen four-pin headers routes all 41 nets within 30 seconds', async () => {
+  const { design, raw } = lqfpHeaderFixture()
+  assert.equal(design.parts.length, 29)
+  const start = performance.now()
+  const layout = placeBoard(raw, design)
+  const routed = new Set()
+  await routeBoard(layout, { onNet: async ({ net }) => routed.add(net) })
+  const elapsed = performance.now() - start
+  assert.ok(elapsed < 30_000, 'placement and routing took ' + Math.round(elapsed) + ' ms')
+  const nets = new Set(Object.values(layout.pads).map(pad => pad.net).filter(Boolean))
+  assert.equal(nets.size, 41)
+  assert.deepEqual(routed, nets)
+  const geometry = checkLayout(layout)
+  assert.deepEqual(geometry.errors, [])
+  assert.equal(geometry.opens, 0)
+})
+
 test('estimateComponent3D classifies SOIC, SOP, TSSOP, DIP packages and keeps generic U1 fallback', () => {
   for (const [footprint, expected] of [
     ['SOP-8_L5.0-W4.0-P1.27-LS6.0-BL', 'soic'],

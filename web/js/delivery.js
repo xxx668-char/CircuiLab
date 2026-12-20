@@ -2,7 +2,7 @@ const $=selector=>document.querySelector(selector)
 const tiers={basic:'基础库',extended:'扩展库',unassigned:'未分配'}
 const statuses={pass:'通过',warn:'警告',fail:'失败'}
 
-export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVerificationUpdate}){
+export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVerificationUpdate,onDfmUpdate}){
   const modal=$('#deliveryModal'),report=$('#dfmReport'),history=$('#packHistory')
   const detail=$('#packDetail'),status=$('#packStatus'),run=$('#runDfm'),generate=$('#exportPack')
   const native=$('#includeNativeGerber'),step=$('#includeStep3D')
@@ -59,6 +59,7 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVe
     try{
       const data=await api(route+'dfm',{})
       onVerificationUpdate?.(data.verification,id,data.revision)
+      onDfmUpdate?.(data)
       if(token===session)renderDfm(data)
     }catch(e){if(token===session)report.textContent=e.message}
     finally{if(token===session)run.disabled=false}
@@ -72,6 +73,7 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVe
     try{
       const pack=await api(route+'export',{includeNativeGerber:native.checked,includeStep3D:step.checked})
       onVerificationUpdate?.(pack.verification,id,pack.revision)
+      onDfmUpdate?.(pack.dfm)
       if(token!==session)return
       showHistory([pack,...packs])
       renderDfm(pack.dfm)

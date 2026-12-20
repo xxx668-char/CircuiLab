@@ -113,6 +113,23 @@ footer{height:28px;border-top:1px solid var(--border);color:var(--muted);font-si
 #copilotDrawer{width:min(380px,54vw);border-left:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;padding:14px;gap:14px}
 [data-close]{font-size:18px;padding:1px 8px;border:0}
 #stream{flex:1;overflow:auto}
+#localEditPanels{min-width:0;min-height:0;max-height:60%;overflow:auto}
+#localEditPanels:not(:has(article:not([hidden]))){display:none}
+#localEditCard,#localEditReport{padding:10px;border:1px solid var(--border);border-radius:8px;overflow-wrap:anywhere;font-size:12px}
+#localEditCard+#localEditReport{margin-top:6px}
+#localEditPanels h4{margin:0 0 8px}
+.local-edit-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:8px}
+.local-edit-fields label{display:grid;gap:4px;color:var(--muted)}
+.local-edit-fields input{width:100%;min-width:0;padding:5px;font:12px var(--mono)}
+#localEditForm .actions{flex-wrap:wrap;gap:4px}
+#localEditForm button{font-size:11px;padding:5px 6px}
+#localEditPanels dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 8px;margin:8px 0 0}
+#localEditPanels dt{color:var(--muted)}
+#localEditPanels dd{margin:0}
+#localEditPreview .acc-grid{margin-top:8px;align-items:center}
+#localEditPreview details{margin-top:8px}
+#localEditStatus:not(:empty){margin-top:8px}
+#localEditReport [data-close-report]{float:right;padding:1px 6px}
 #strip{display:flex;gap:5px;overflow:auto;flex:none;padding-bottom:6px}
 #strip button{flex:none;font-size:12px;padding:6px}
 #copilotComposer .composer{padding:10px;background:var(--shell)}
@@ -138,6 +155,21 @@ progress::-webkit-progress-value{background:var(--blue);transition:width .25s}
 .running .dot{background:var(--blue);animation:pulse 1.6s infinite}
 .cancelled .dot{background:var(--warn)}
 .failed .dot{background:var(--bad)}
+.task-card-3col{display:grid;gap:10px}
+.task-col{border:1px solid var(--border);border-radius:8px;padding:10px;background:color-mix(in srgb,var(--shell) 55%,transparent);min-width:0}
+.task-col h4{margin:0 0 6px;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.03em}
+.step-count.is-failed{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.failure-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:6px;font-size:12px;color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent);margin-bottom:6px}
+.obs-note{font-size:12px;color:var(--muted);margin:4px 0 6px}
+.stage-timeline{list-style:none;display:flex;flex-wrap:wrap;gap:4px;margin:0 0 8px;padding:0;font-size:11px;color:var(--muted)}
+.stage-timeline li{padding:2px 6px;border-radius:4px;background:var(--up)}
+.stage-timeline li.is-done{color:var(--pass)}
+.stage-timeline li.is-current{color:var(--blue);border:1px solid color-mix(in srgb,var(--blue) 45%,transparent)}
+.acc-grid{display:flex;flex-wrap:wrap;gap:6px}
+.acc-pill{font-size:11px;padding:3px 8px;border-radius:999px;background:var(--up);color:var(--muted)}
+.acc-pill.is-passed{color:var(--pass);background:color-mix(in srgb,var(--pass) 14%,transparent)}
+.acc-pill.is-failed,.acc-pill.is-invalidated{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
+.task-core-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 @keyframes pulse{50%{box-shadow:0 0 0 4px #3b82f633}}
 .step{padding:5px 0;color:var(--muted)}
 .step summary{list-style:none}

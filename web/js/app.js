@@ -18,7 +18,7 @@ function toast(message){
 async function api(url,body,method='POST'){
   const r=await fetch('/api/'+url,body?{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
   const data=await r.json()
-  if(!r.ok)throw Error(data.error)
+  if(!r.ok)throw Object.assign(Error(data.error||data.reason||'请求失败'),{status:r.status,data})
   return data
 }
 const safe=fn=>async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}
@@ -238,6 +238,10 @@ async function recent(){
   $('#recent').innerHTML=list.length?list.map(b=>'<div class="board-project"><button class="recent" data-recent="'+b.id+'"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></button>'+folderRow(b.workspaceDir)+'</div>').join(''):'<div class="empty">'+icon('folder')+'打开过的本地工程会显示在这里</div>'
 }
 const revSelect=$('#revSelect'),diffBadge=$('#diffBadge')
+const localEditCard=$('#localEditCard'),localEditForm=$('#localEditForm'),localEditStatus=$('#localEditStatus')
+const localEditReport=$('#localEditReport')
+const revisionVerification=new Map()
+let localEdit,shownReport
 let historyCursor=null,historyIds=[],historyProject,historyHead
 let revisions=[],selectedRef,saving=false,diffRequest=0,opening=0
 const getProjectId=()=>board?.id!=='large-150'&&board?.projectId
@@ -245,6 +249,7 @@ const projectRoute=()=> 'projects/'+getProjectId()+'/'
 function updateRevisionControls(){
   const selected=revisions[revSelect.selectedIndex],latest=revisions.at(-1)
   $('#rotateBtn').disabled=saving||!getProjectId()||!selectedRef
+  $('#localEditBtn').disabled=saving||!getProjectId()||!board?.components.length
   $('#deliveryBtn').disabled=saving
   revSelect.disabled=saving||!latest
   $('#diffBtn').disabled=saving||revSelect.selectedIndex<1
@@ -291,6 +296,112 @@ async function saveRevision(action){
   try{await action(original)}
   finally{saving=false;updateRevisionControls()}
 }
+function clearLocalEdit(){
+  localEdit=null
+  localEditCard.hidden=true
+  $('#localEditBtn').setAttribute('aria-expanded','false')
+  localEditForm.reset()
+  clearPreviewResult()
+}
+function clearPreviewResult(){
+  if(localEdit)localEdit.preview=null
+  const preview=$('#localEditPreview')
+  preview.hidden=true
+  preview.replaceChildren()
+  $('#confirmLocalEdit').disabled=true
+  localEditStatus.replaceChildren()
+}
+function openLocalEdit(){
+  if(saving||!getProjectId()||!board.components.length)return
+  clearLocalEdit()
+  const refs=board.components.map(c=>c.ref)
+  $('#localEditRefs').replaceChildren(...refs.map(ref=>new Option(ref)))
+  const ref=[selectedRef,'C4','R1'].find(value=>refs.includes(value))||refs[0]
+  localEdit={projectId:board.projectId,revision:board.revision,preview:null}
+  for(const [name,value] of Object.entries({ref,dxMm:0.5,dyMm:0,rotateDeg:0}))localEditForm.elements[name].value=value
+  localEditCard.hidden=false
+  $('#localEditBtn').setAttribute('aria-expanded','true')
+  drawer('aiBtn',true)
+  localEditBusy(false)
+  return localEdit
+}
+function detailRows(rows){
+  return '<dl>'+rows.map(([label,value])=>'<dt>'+esc(label)+'</dt><dd>'+esc(value??'—')+'</dd>').join('')+'</dl>'
+}
+function renderLocalPreview(data){
+  const preview=$('#localEditPreview')
+  const changes=data.movedComponents.map(m=>m.ref+' · ΔX '+m.dxMm+' mm · ΔY '+m.dyMm+' mm · '+m.dAngle+'°')
+  const improvement=data.expectedImprovement,boundaries=data.lockedBoundaries
+  preview.innerHTML='<div class="acc-grid"><span class="acc-pill is-'+(data.invariants.ok?'passed':'failed')+'">锁定条件：'+
+    (data.invariants.ok?'通过':'未通过')+'</span><code>SHA-256 '+esc(data.sourceSha256.slice(0,12))+'</code></div>'+
+    detailRows([['移动器件',changes.join('；')||'无位移'],['受影响网络',data.affectedNets.join('、')||'无'],
+      ['电源铜路',improvement.powerLengthBeforeMm+' → '+improvement.powerLengthAfterMm+' mm'],
+      ['过孔数',improvement.viaCountBefore+' → '+improvement.viaCountAfter]])+
+    '<details open><summary>锁定边界</summary>'+detailRows([['板框',boundaries.outline],['层数',boundaries.layers.length+' 层 · '+boundaries.layers.join('、')],
+      ['完整网表',boundaries.fullNetlist],['外部触点',boundaries.externalContacts],['范围外器件与铜箔',boundaries.outOfScope],
+      ['设计规则',boundaries.rules]])+'</details>'
+  preview.hidden=false
+}
+function localEditBusy(busy,confirming=false){
+  for(const name of ['ref','dxMm','dyMm','rotateDeg'])localEditForm.elements[name].disabled=busy
+  $('#previewLocalEdit').disabled=busy
+  $('#confirmLocalEdit').disabled=busy||!localEdit?.preview?.invariants.ok
+  $('#cancelLocalEdit').disabled=confirming
+}
+async function requestLocalPreview(){
+  const session=localEdit
+  if(!session||saving||$('#previewLocalEdit').disabled||!localEditForm.reportValidity())return
+  clearPreviewResult()
+  const fields=localEditForm.elements
+  const plan=[{op:'move_component',ref:fields.ref.value.trim(),dxMm:fields.dxMm.valueAsNumber,
+    dyMm:fields.dyMm.valueAsNumber,rotateDeg:fields.rotateDeg.valueAsNumber}]
+  localEditBusy(true)
+  localEditStatus.textContent='正在计算差异…'
+  try{
+    const preview=await api('projects/'+session.projectId+'/local-edit/preview',{plan})
+    if(localEdit!==session)return
+    session.preview=preview
+    renderLocalPreview(preview)
+    localEditStatus.textContent=''
+  }catch(e){
+    if(localEdit===session)localEditStatus.textContent=e.message
+  }finally{if(localEdit===session)localEditBusy(false)}
+}
+$('#localEditBtn').onclick=()=>{if(openLocalEdit())localEditForm.elements.ref.focus()}
+$('#cancelLocalEdit').onclick=clearLocalEdit
+localEditForm.oninput=clearPreviewResult
+localEditForm.onsubmit=e=>{e.preventDefault();requestLocalPreview()}
+$('#confirmLocalEdit').onclick=safe(()=>saveRevision(async original=>{
+  const session=localEdit
+  if(!session?.preview?.invariants.ok)return
+  const {approvalToken}=session.preview
+  localEditBusy(true,true)
+  localEditStatus.textContent='正在验收候选修订…'
+  try{
+    const result=await api(projectRoute()+'local-edit/confirm',{approvalToken})
+    if(board!==original)return
+    const ref=localEditForm.elements.ref.value.trim()
+    clearLocalEdit()
+    await openBoard({projectId:original.projectId},{loaded:result.board,ref})
+    if(board?.projectId!==original.projectId||board.revision!==result.revision)return
+    drawer('aiBtn',true)
+    updateVerification(result.verification,original.projectId,result.revision)
+    toast('原生检查：通过 · 制造检查：未运行 · 实物验证：未运行')
+  }catch(e){
+    if(localEdit!==session)throw e
+    clearPreviewResult()
+    if(e.status===422){
+      localEditStatus.textContent=(e.data.reason||e.message)+'。原修订保持原样。'
+      if(e.data.failedArchiveDir){
+        const archive=document.createElement('div')
+        archive.textContent='候选留档 '+e.data.failedArchiveDir
+        localEditStatus.append(archive)
+      }
+    }else{
+      localEditStatus.textContent=e.status===409?'请重新预览差异。'+e.message:e.message
+    }
+  }finally{if(localEdit===session)localEditBusy(false)}
+}))
 window.addEventListener('keydown',safe(async e=>{
   if(!$('#liveDesign').hidden||!e.ctrlKey||e.altKey||!['z','y'].includes(e.key.toLowerCase())||e.repeat||saving||view!=='pcb'||!getProjectId()||
     !$('#pcbCanvas').clientWidth||e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]'))return
@@ -329,7 +440,7 @@ async function openFolder(path){
   if(!result.opened)toast(result.path)
   return result
 }
-setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder})
+setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder,onVerificationUpdate:updateVerification})
 async function openBoard(args,{loaded,ref,title}={}){
   const request=++opening
   let b=loaded||cache.get(args.cached)||await api('boards/open',args)
@@ -341,9 +452,14 @@ async function openBoard(args,{loaded,ref,title}={}){
   }
   if(request!==opening)return
   const sameProject=b.projectId&&b.projectId===board?.projectId
+  if(!sameProject||b.revision!==board?.revision){
+    clearLocalEdit()
+    clearRevisionReport()
+  }
   if(sameProject)title??=$('#boardTitle').textContent
   if(b.projectId)cache.set(b.projectId,b)
   else cache.set(b.id,b)
+  if(b.proof?.verification)revisionVerification.set(revisionKey(b.projectId,b.revision),b.proof.verification)
   board=b
   if(!sameProject)savedShell=null
   const nextView=view==='view3d'?'view3d':'pcb'
@@ -528,13 +644,24 @@ function planFiles(t,preview=false){
 function partDetails(t){
   const parts=t.plan?.partEvidence
   if(!parts?.length)return ''
-  const docs=parts.filter(p=>p.documents.length).length
-  return '<details data-step="parts-'+t.id+'"><summary>器件依据 · '+docs+'/'+parts.length+' 个位号匹配资料</summary>'+
-    '<p>仅按 PDF 中完整制造商型号匹配。引脚、极性和额定值仍需核对。</p>'+
-    parts.map(p=>'<p><b>'+esc(p.ref)+' · '+esc(p.mpn||p.part)+'</b><br>'+esc(p.footprint||'封装待确认')+
-      ' · '+(p.pads?p.pads+' 个焊盘编号':'焊盘待核对')+' · '+(p.heightMm?esc(p.heightMm)+' mm':'高度未知')+
-      (p.missing.length?'<br>未匹配焊盘的引脚 '+esc(p.missing.join('、')):'')+
-      (p.documents.length?'<br>'+p.documents.map(d=>esc(d.name)+' · '+esc(d.sha256?.slice(0,10))).join('<br>'):'')+'</p>').join('')+'</details>'
+  const counts=parts.reduce((a,p)=>{
+    const st=p.status||(p.missing?.length?'conflict':p.documents?.length?'verified':'unconfirmed')
+    a[st]++
+    return a
+  },{verified:0,unconfirmed:0,conflict:0})
+  return '<details data-step="parts-'+t.id+'"><summary>器件依据 · 已核验 '+counts.verified+' · 未确认 '+counts.unconfirmed+' · 冲突 '+counts.conflict+'</summary>'+
+    '<p>缺资料标为「未确认」，不等于器件错误。照片、3D 模型与工程封装绑定分开核对。</p>'+
+    parts.map(p=>{
+      const id=p.identity||{},el=p.electrical||{},vb=p.visualBinding||{}
+      const label=p.status==='verified'?'已核验':p.status==='conflict'?'冲突':'未确认'
+      const suffixTag=id.suffixStatus==='missing_suffix'?' · 缺后缀':id.suffixStatus==='ambiguous_mpn'?' · 同名异料号':''
+      return '<p><b>'+esc(p.ref)+' · '+esc(p.mpn||p.part)+'</b> <span class="group-tag">'+label+suffixTag+'</span><br>'+
+        esc(p.footprint||'封装待确认')+' · '+(p.pads?p.pads+' 个焊盘编号':'焊盘待核对')+' · '+(p.heightMm?esc(p.heightMm)+' mm':'高度未知')+
+        (el.polarityStatus==='unconfirmed'?' · 极性待确认':'')+
+        '<br><small>照片 '+(vb.photo?.linked?'已关联':'未关联')+' · 3D 模型 '+((vb.model3d?.linked??p.modelLinked)?'已关联':'未关联')+' · 工程绑定 '+(vb.projectBinding?.bound?'已绑定':'待确认')+'</small>'+
+        (p.missing?.length?'<br>未匹配焊盘的引脚 '+esc(p.missing.join('、')):'')+
+        (p.documents?.length?'<br>'+p.documents.map(d=>esc(d.name)+' · '+esc(d.sha256?.slice(0,10))).join('<br>'):'')+'</p>'
+    }).join('')+'</details>'
 }
 function layoutDetails(t){
   const g=t.result?.report?.geometry,r=g?.review
@@ -558,7 +685,6 @@ function recovery(t){
     [/401|403|鉴权/,'请在模型设置里核对账号及权限。']
   ].find(([pattern])=>pattern.test(t.error))
   return '<p>'+esc(hint?.[1]||'请检查最后一个步骤的输出。')+'</p>'+
-    (t.layoutSeal?'<button data-resume-layout="'+t.id+'">继续布局布线</button> ':'')+
     (t.retryPrompt?'<button data-retry="'+t.id+'">取回需求并修改</button>':'')
 }
 function engineeringBadges(t){
@@ -601,17 +727,85 @@ function timer(t){
   const sec=Math.max(0,Math.floor(((t.ended||Date.now())-(t.started||t.created))/1000))
   return [Math.floor(sec/60),sec%60].map(v=>String(v).padStart(2,'0')).join(':')
 }
+const failureLabels={
+  SEARCH_BUDGET_EXCEEDED:'搜索超预算',
+  NO_SAFE_PATH_FOUND:'本次未找到安全路径',
+  LOCAL_ESCAPE_BLOCKED:'局部出口受阻'
+}
+const verifyText=s=>({passed:'通过',failed:'未通过',invalidated:'已失效',not_run:'未运行'})[s]||'未运行'
+const revisionKey=(id,revision)=>id+'/'+revision
+const revisionId=revision=>'rev-'+String(revision).padStart(3,'0')
+function verificationPills({native,manufacturing,hardware}){
+  return '<div class="acc-grid">'+[['原生检查',native],['制造检查',manufacturing],['实物验证',hardware]]
+    .map(([label,state='not_run'])=>'<span class="acc-pill is-'+esc(state)+'">'+label+'：'+verifyText(state)+'</span>').join('')+'</div>'
+}
+function clearRevisionReport(){
+  shownReport=null
+  localEditReport.hidden=true
+  localEditReport.replaceChildren()
+}
+function showRevisionReport(projectId,revision,result){
+  shownReport={projectId,revision}
+  const {verification:v={},valid,status,error}=result
+  const native=v.native??{},manufacturing=v.manufacturing??{},hardware=v.hardware??{}
+  const binding=valid?'有效':status==='invalidated'?'已失效':status==='missing'?'缺少报告':'未绑定'
+  localEditReport.innerHTML='<button data-close-report aria-label="关闭修订验收报告">×</button><h4>修订验收'+
+    (revision==null?'':' · '+revisionId(revision))+'</h4>'+
+    (error?'<p>'+esc(error)+'</p>':verificationPills({native:native.status,manufacturing:manufacturing.status,hardware:hardware.status})+
+      detailRows([['报告绑定',binding],['ERC',verifyText(native.status==='invalidated'?'invalidated':native.erc)],
+        ['DRC / 飞线',(native.drcCount??'—')+' / '+(native.ratlineCount??'—')],
+        ['EDA 版本',native.edaVersion],['制造评分',manufacturing.score],
+        ['Gerber / STEP',manufacturing.checkedAt?[manufacturing.nativeGerber?'已生成':'未生成',manufacturing.step3D?'已生成':'未生成'].join(' / '):null],
+        ['交付包',manufacturing.packId],['制造检查时间',manufacturing.checkedAt],['实物验证时间',hardware.checkedAt]]))
+  localEditReport.hidden=false
+}
+function updateVerification(verification,projectId,revision){
+  if(!verification||revision==null)return
+  revisionVerification.set(revisionKey(projectId,revision),verification)
+  if((shownReport?.projectId===projectId&&shownReport.revision===revision)||
+    (!shownReport&&board?.projectId===projectId&&board.revision===revision))
+    showRevisionReport(projectId,revision,{valid:true,verification})
+  renderTasks()
+}
+function acceptanceState(t){
+  const v=revisionVerification.get(revisionKey(t.projectId,t.revision))||t.result?.verification||t.verification||t.result?.proof?.verification
+  if(v)return {native:v.native?.status||'not_run',manufacturing:v.manufacturing?.status||'not_run',hardware:v.hardware?.status||'not_run',nativeMeta:v.native||{}}
+  if(t.result?.report?.passed===true&&t.result?.report?.drcCount===0&&t.result?.report?.ratlineCount===0)
+    return {native:'passed',manufacturing:'not_run',hardware:'not_run',nativeMeta:{drcCount:0,ratlineCount:0,edaVersion:t.result?.report?.edaVersion||'unknown'}}
+  if(t.result?.report?.passed===false)
+    return {native:'failed',manufacturing:'not_run',hardware:'not_run',nativeMeta:{drcCount:t.result?.report?.drcCount??null,ratlineCount:t.result?.report?.ratlineCount??null}}
+  return {native:'not_run',manufacturing:'not_run',hardware:'not_run',nativeMeta:{}}
+}
 function taskCard(t,kind){
   const paused=t.status==='paused',waiting=t.status==='awaiting_approval',running=busy(t)&&!waiting,current=t.steps.find(s=>['active','retry'].includes(s.status))
   const n=t.steps.filter(s=>s.status==='done').length
+  const totalSteps=t.totalSteps??t.steps.length
+  const doneSteps=t.completedSteps??n
   const steps=t.steps.map((s,i)=>'<details class="step '+s.status+'" data-step="'+t.id+'-'+i+'"><summary>'+
     ({pending:'○',active:'◉',done:'✓',retry:'↻',stopped:'✕',failed:'✕',cancelled:'✕'})[s.status]+'　'+(i+1)+'. '+esc(s.label)+
     (s.ms!=null?'<time>'+s.ms+' ms</time>':'')+'</summary><pre>'+esc(s.summary||(s.node==='failover'?s.label:'等待工具输出'))+(s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>').join('')
-  const work='<div class="barline"><span>'+(current?'正在执行：'+esc(current.label):status[t.status])+'</span><b>'+n+' / '+t.steps.length+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
+  const work='<div class="barline"><span>'+(current?'正在执行：'+esc(current.label):status[t.status])+'</span><b class="step-count '+(t.status==='failed'?'is-failed':'')+'">'+doneSteps+' / '+totalSteps+' 步 · '+t.progress+'%</b><time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
   const fragment=String(t.output??"").match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
   const result=(/DEVICE_NOT_FOUND/.test(t.error)?'器件库无法放置指定器件，已保留可以查看的草稿。请核对料号后重试。':t.error)||t.result?.summary||fragment?.replace(/\\n/g,'\n')
-  return '<article class="task '+t.status+'" data-id="'+t.id+'"><h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
-    engineeringBadges(t)+(kind!=='dock'?partDetails(t)+layoutDetails(t)+recovery(t):'')+
+  const hasResume=Boolean((t.resumableCheckpoint?.available===true||(t.layoutSeal||t.routingSeal))&&!t.checkpointConsumedBy&&['failed','paused'].includes(t.status))
+  const resumeAttr=t.routingSeal?'data-resume-routing="'+t.id+'"':'data-resume-layout="'+t.id+'"'
+  const acc=acceptanceState(t)
+  const failText=t.failureCode?failureLabels[t.failureCode]||t.failureCode:''
+  const obstacles=t.nearbyObstacles?.length?'<details class="obs-note"><summary>附近障碍观测（非已证实根因 · '+t.nearbyObstacles.length+' 项）</summary><pre>'+esc(JSON.stringify(t.nearbyObstacles,null,2))+'</pre></details>':''
+  const stages=['读原修订','差异预览','确认','写入副本','原生检查','交付']
+  const activeStage=t.status==='completed'?6:t.status==='awaiting_approval'?2:t.status==='failed'?4:running?3:1
+  const stageBar=kind==='dock'?'':'<ol class="stage-timeline" aria-label="阶段时间线">'+stages.map((label,idx)=>'<li class="'+(idx<activeStage?'is-done':idx===activeStage?'is-current':'')+'">'+label+'</li>').join('')+'</ol>'
+  const acceptancePanel=kind==='dock'?'':'<div class="task-col task-section-acceptance"><h4>工程验收</h4>'+
+    verificationPills(acc)+'</div>'
+  const statusCol='<div class="task-col task-section-status">'+
+    (kind==='dock'?'':'<h4>任务状态</h4>')+
+    '<h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
+    (failText?'<div class="failure-badge">'+esc(failText)+'</div>':'')+
+    obstacles+
+    engineeringBadges(t)+
+    (kind!=='dock'?partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
+  const stagesCol='<div class="task-col task-section-stages">'+
+    (kind==='dock'?'':'<h4>阶段进度</h4>')+stageBar+
     (paused?'<div class="plan-approval-card"><strong>已暂停 · '+esc(t.checkpoint)+'</strong>'+
       (t.canSteer&&(t.replans||0)<3?'<p>留空继续原方案。填写后将重新调用模型，保留本轮草稿。</p><input data-note="'+t.id+'" maxlength="4000" placeholder="补充或调整要求" value="'+esc(notes.get(t.id))+'">':'')+
       '<div class="actions"><button class="primary" data-approve="'+t.id+'">继续画板</button></div></div>':'')+
@@ -620,9 +814,18 @@ function taskCard(t,kind){
     (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol>'+planFiles(t)+'</details>':'')+
     (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running?steps:'<details data-step="'+t.id+'"><summary>步骤与工具输出</summary>'+steps+'</details>')+'</div>')+
     (kind!=='dock'&&result?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
-    '<div class="actions">'+(kind!=='stream'?'<button data-jump="'+t.id+'">查看工作台</button>':'')+
-      (t.canPause&&t.status==='running'?(t.pauseRequested?'<small>本步骤结束后暂停</small>':'<button data-pause="'+t.id+'">暂停画板</button>'):'')+
-      (running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div></article>'
+    '</div>'
+  const coreActions=kind==='dock'?'<div class="actions"><button data-jump="'+t.id+'">查看工作台</button>'+(running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div>':
+    '<div class="actions task-core-actions">'+
+      '<button data-preview-diff="'+t.id+'">预览差异</button>'+
+      '<button data-confirm-edit="'+t.id+'"'+(waiting?' title="请在上方规划卡点击确认"':'')+' disabled>确认</button>'+
+      (t.canPause&&t.status==='running'?(t.pauseRequested?'<small>本步骤结束后暂停</small>':'<button data-pause="'+t.id+'">暂停</button>'):(hasResume?'<button class="primary" '+resumeAttr+'>恢复</button>':''))+
+      '<button data-jump="'+t.id+'">打开候选</button>'+
+      '<button data-view-report="'+t.id+'">查看报告</button>'+
+      (running?'<button data-cancel="'+t.id+'">取消</button>':'')+
+    '</div>'
+  return '<article class="task '+t.status+(kind!=='dock'?' task-card-3col':'')+'" data-id="'+t.id+'">'+
+    statusCol+stagesCol+acceptancePanel+coreActions+'</article>'
 }
 function renderTasks(){
   const focused=document.activeElement
@@ -720,6 +923,49 @@ document.addEventListener('click',safe(async e=>{
   const d=el.dataset
   if(d.nav){$('#toast').hidden=true;navigate(d.nav)}
   if(d.folder)await openFolder(d.folder)
+  if(d.resumeRouting){
+    el.disabled=true
+    let job
+    try{job=await api('tasks/'+d.resumeRouting+'/resume-routing',{})}
+    catch(error){
+      jobs.set(d.resumeRouting,await api('tasks/'+d.resumeRouting))
+      renderTasks()
+      throw error
+    }finally{el.disabled=false}
+    active=job.id;jobs.set(active,job);watch(active)
+    navigate('workbench');drawer('aiBtn',true);renderTasks()
+  }
+  if(d.previewDiff){
+    const t=jobs.get(d.previewDiff)
+    if(t?.projectId&&t.projectId!==getProjectId())await openBoard({projectId:t.projectId})
+    if(getProjectId()&&selectedRef){
+      navigate('workbench')
+      if(openLocalEdit())await requestLocalPreview()
+      return
+    }
+    const diffBtn=$('#diffBtn')
+    if(diffBtn&&!diffBtn.disabled)diffBtn.click()
+    else toast('当前工程暂无可对比的修订差异')
+  }
+  if(d.viewReport){
+    const t=jobs.get(d.viewReport)
+    if(t?.projectId&&t.revision!=null){
+      let report
+      try{
+        report=await api('projects/'+t.projectId+'/revisions/'+revisionId(t.revision)+'/report')
+        revisionVerification.set(revisionKey(t.projectId,t.revision),report.verification)
+        renderTasks()
+        if(t.projectId!==getProjectId())await openBoard({projectId:t.projectId})
+      }catch(e){report??={error:e.message}}
+      showRevisionReport(t.projectId,t.revision,report)
+    }else{
+      const acc=acceptanceState(t||{})
+      showRevisionReport(t?.projectId,t?.revision,{verification:{native:{...acc.nativeMeta,status:acc.native},
+        manufacturing:{status:acc.manufacturing},hardware:{status:acc.hardware}}})
+    }
+    navigate('workbench');drawer('aiBtn',true)
+  }
+  if('closeReport' in d)clearRevisionReport()
   if(d.resumeLayout){
     el.disabled=true
     let job

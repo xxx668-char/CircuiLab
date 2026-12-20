@@ -89,6 +89,7 @@ export function parseDrcFeedback(input, model = {}) {
   if (ref) refs.add(ref);
   return {avoidZones:[...zones.values()],extraGapRefs:[...refs],priorityNets:[...nets],
     clearanceBoostMm:boost,widenBoard:/空间不足|位号空间|板边/.test(message),
+    ...(d.failureCode?{failureCode:d.failureCode,endpoints:d.endpoints??[],nearbyObstacles:d.nearbyObstacles??[],observationOnly:d.observationOnly===true,isConfirmedRootCause:false}:{}),
     summary:[message,...reasons,'DRC '+(d.drcCount ?? '?')+' / 飞线 '+(d.ratlineCount ?? '?')].filter(Boolean).join(' · ').slice(0,600)};
 }
 

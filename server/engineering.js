@@ -84,7 +84,7 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
   prepared.plan.matchedSkills=matchedSkills
   return prepared
 }
-export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore,verifyNative,layoutTransfer}={}){
+export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRegistry,providerStore,verifyNative,layoutTransfer,routingTransfer}={}){
   const {signal,emit,plan}=ctx
   const onFailover=event=>failoverNotice(ctx,event)
   if(opts.mode==='design'){
@@ -98,10 +98,13 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRe
       const identity={taskId:ctx.id,projectId:ctx.projectId,revision:ctx.revision}
       ctx.recordLayoutCheckpoint(sealLayoutCheckpoint({...transfer,workspace:ctx.workspace,revisionDir:ctx.revisionDir,identity}))
     })
-    const result=await designBoardOnJlc({...ctx,providerStore,onFailover,requireApproval:false,layoutTransfer,onTransferReady})
+    const result=await designBoardOnJlc({...ctx,providerStore,onFailover,requireApproval:false,layoutTransfer,
+      routingTransfer:routingTransfer&&{checkpoint:routingTransfer,layoutTransfer},
+      onTransferReady,onRoutingCheckpoint:ctx.recordRoutingCheckpoint})
     const {summary,artifact,backend,report}=result
     const proof=snapshot(ctx.workspace,ctx.revisionDir,artifact.file||artifact[0],{design:true,check:report,project:artifact.project&&path.relative(ctx.workspace,path.dirname(artifact.project))})
-    return {summary,artifact,backend,report,modelRoutingSummary:ctx.prepared.plan.routes?.[0],verified:proof.verified,schematicUrl:'/api/projects/'+ctx.projectId+'/schematic'}
+    return {summary,artifact,backend,report,modelRoutingSummary:result.plan?.routes?.[0],verified:proof.verified,
+      verification:proof.verification,schematicUrl:'/api/projects/'+ctx.projectId+'/schematic'}
   }
   const physicalRequest=opts.mode==='read'&&source?.board?requirements(opts.prompt||''):null
   if(physicalRequest?.dip40){

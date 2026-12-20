@@ -185,6 +185,8 @@ export async function readCloudDevices(eda,queries){
       const [bodyWidthMm,bodyHeightMm]=envelope(fp?.bbox,previewPads)
       found.push({part,deviceUuid:d.uuid,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
         ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm}:{}),
+        model3dUuid:d.model3dUuid||d.footprint?.model3dUuid||null,
+        photoUrl:p.Image||p.Thumbnail||d.thumb||null,source:'LCSC / JLCEDA Cloud',
         footprintUuid:d.footprintUuid,symbolUuid:d.symbolUuid,value:p['LCSC Part Name']||p.Value||'',manufacturerPart,
         pins:geo.pins.map(({pinNumber,pinName,side,x,y})=>({pinNumber,pinName,side,x,y})),bounds:geo.fullBBox,previewPads})
     }
@@ -238,6 +240,27 @@ export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/cat
     }finally{safeCleanup(dir)}
   },signal)
 }
+// Serialized into the same headless session as PCB DRC.
+export async function readNativeSchematicErc(eda){
+  try{
+    if(typeof eda.sch_Drc?.check==='function'){
+      const schematics=await eda.dmt_Schematic?.getAllSchematicsInfo?.()
+      const page=schematics?.find(s=>s?.page?.length)?.page[0]
+      if(page?.uuid){
+        const tab=await eda.dmt_EditorControl.openDocument(page.uuid)
+        if(tab&&await eda.dmt_EditorControl.waitForDocumentReady(tab,20000)){
+          const violations=await eda.sch_Drc.check(true,false,true)
+          if(Array.isArray(violations)){
+            const ercErrorCount=violations.filter(v=>['fatalError','error'].includes(v?.type)).length
+            const ercPassed=ercErrorCount===0
+            return {erc:ercPassed?'passed':'failed',ercPassed,ercErrorCount,ercWarningCount:violations.length-ercErrorCount}
+          }
+        }
+      }
+    }
+  }catch{ /* PCB DRC can still run if the schematic API is unavailable. */ }
+  return {erc:'not_run',ercPassed:null,ercErrorCount:null,ercWarningCount:null}
+}
 export async function runNativeJlcDrc(projectDir,{withEdaLock=direct,signal,dataDir}={}){
   return withEdaLock(async()=>{
     const dir=path.resolve(projectDir)
@@ -248,7 +271,8 @@ export async function runNativeJlcDrc(projectDir,{withEdaLock=direct,signal,data
     if(!format.valueOk||format.summary?.error!==0||format.summary.warning)throw Error('PCB 格式校验未通过')
     const s=await openHeadlessSession(path.join(dir,manifest),{signal,dataDir})
     try{
-      const {passed,drc,rats}=await invokeSession(s.sessionId,`
+      const {passed,drc,rats,edaVersion,schematic}=await invokeSession(s.sessionId,`
+        const schematic=await (${readNativeSchematicErc.toString()})(eda)
         const boards=await eda.dmt_Board.getAllBoardsInfo()
         const pcb=boards.find(b=>b.pcb)?.pcb
         const tab=await eda.dmt_EditorControl.openDocument(pcb.uuid)
@@ -257,12 +281,14 @@ export async function runNativeJlcDrc(projectDir,{withEdaLock=direct,signal,data
         const drc=await eda.pcb_Drc.checkDetailed({includeGroups:true})
         const passed=await eda.pcb_Drc.check(true,false,false)
         const rats=typeof eda.pcb_Net?.getAllRatlines==='function'?await eda.pcb_Net.getAllRatlines():await eda.pcb_Document.getRatlines({limit:500})
-        return {passed,drc,rats}`,{},{signal})
+        let edaVersion='unknown'
+        try{if(typeof eda.sys_Environment?.getEditorCurrentVersion==='function'){const v=await eda.sys_Environment.getEditorCurrentVersion();if(v)edaVersion=String(v)}}catch{}
+        return {passed,drc,rats,edaVersion,schematic}`,{},{signal})
       const drcCount=drc.totalCount,ratlineCount=Array.isArray(rats)?rats.length:rats.total
       const groups=(drc.groups||[]).filter(g=>g.count)
       const sampleViolations=[drc.violations,drc.items,drc.errors,...groups.map(g=>g.items),Array.isArray(rats)?rats:rats.items].filter(Array.isArray).flat().slice(0,12)
         .map(v=>v.position?{...v,xMm:v.position.x*.0254,yMm:v.position.y*.0254}:v)
-      return {passed:passed===true&&drc.failedItems===0&&drc.state==='passed'&&drcCount===0&&ratlineCount===0&&!rats.hasMore,drcCount,ratlineCount,groups,sampleViolations}
+      return {passed:passed===true&&drc.failedItems===0&&drc.state==='passed'&&drcCount===0&&ratlineCount===0&&!rats.hasMore,drcCount,ratlineCount,groups,sampleViolations,edaVersion:edaVersion||'unknown',...schematic}
     }finally{await closeSession(s.sessionId)}
   },signal)
 }

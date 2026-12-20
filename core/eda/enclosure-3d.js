@@ -24,6 +24,8 @@ export function estimateComponent3D(comp){
   if(/HDR|PIN|HEADER|PH2|XH|(?<![\d.])[12]X\d|SWD/i.test(text)||/^[JH]\d/i.test(ref))return profile('header',8.5,'#1F242D')
   if(/QFP/i.test(text))return profile('qfp',1.6,'#1D222B')
   if(/QFN|DFN/i.test(text))return profile('qfn',.9,'#1D222B')
+  if(/\b(?:SOIC|SOP|SSOP|TSSOP|MSOP|ESOP|HSOP|SOJ)[-_ ]?\d/i.test(text))return profile('soic',1.65,'#1D222B')
+  if(/\bDIP[-_ ]?\d/i.test(text))return profile('dip',3.6,'#1D222B')
   if(/SOT-?223|TO-?(252|220)/i.test(text))return profile('sot223',1.8,'#1F242E')
   if(/SOT-?23|SOD/i.test(text))return profile('sot23',1.1,'#1D222B')
   if(/XTAL|CRYSTAL|3225|5032|HC-?49/i.test(text)||/^[YX]\d/i.test(ref))return profile('crystal',/HC-?49/i.test(text)?3.5:.8,'#C5CDD8')

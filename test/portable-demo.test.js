@@ -58,7 +58,9 @@ test('portable demo: open both boards, compare local DFM and export the report w
       assert.equal(board.tracks.length,1)
       assert.equal(board.tracks[0].net,'DEMO_NET')
       const route='projects/'+board.projectId+'/'
-      const dfm=await post(route+'dfm',{})
+      const {verification,revision,...dfm}=await post(route+'dfm',{})
+      assert.equal(revision,0)
+      assert.equal(verification.manufacturing.status,dfm.passed?'passed':'failed')
       const line=dfm.checks.find(check=>check.id==='traceWidth')
       assert.equal(line.value,width)
       assert.equal(line.status,status)

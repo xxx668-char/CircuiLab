@@ -13,6 +13,92 @@ test('浏览器模块不依赖 Node 内置模块',()=>{
   for(const file of files)assert.doesNotMatch(fs.readFileSync(path.join('web',file),'utf8'),/['"\x60]node:/,file)
 })
 
+test('P3 Chromium · 局部改板预览、验收报告和制造状态',{timeout:60000},async t=>{
+  const dir=path.resolve('tmp/ui-screenshots')
+  fs.mkdirSync(dir,{recursive:true})
+  const temp=fs.mkdtempSync(path.resolve('tmp/ui-p3-'))
+  const {server,url}=await startServer({dataDir:temp,projectsRoot:path.join(temp,'projects'),headless:true,
+    verifyNative:async()=>({passed:true,erc:'passed',drcCount:0,ratlineCount:0,edaVersion:'4.1.126'})})
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const browser=await chromium.launch({channel:'chrome',headless:true,env:{...process.env,LOCALAPPDATA:temp,APPDATA:temp,
+    TMP:temp,TEMP:temp},args:['--disable-crash-reporter','--no-first-run']})
+  t.after(()=>browser.close())
+  const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const $=s=>page.locator(s)
+  const response=(path,method='POST')=>page.waitForResponse(r=>r.url().endsWith(path)&&r.request().method()===method)
+  const text=`(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+    (net 1 "3V3") (gr_rect (start 0 0) (end 20 12) (layer "Edge.Cuts"))
+    (footprint "C_0603" (layer "F.Cu") (at 6 6) (property "Reference" "C4")
+      (pad "1" smd rect (at 0 0) (size .8 .8) (layers "F.Cu") (net 1)))
+    (segment (start 6 6) (end 10 6) (width .25) (layer "F.Cu") (net 1)))`
+  await page.goto(url)
+  const opening=response('/boards/open')
+  await $('#import').setInputFiles({name:'Local-Edit.kicad_pcb',mimeType:'application/octet-stream',buffer:Buffer.from(text)})
+  const board=await (await opening).json()
+  await $('#localEditBtn').click()
+  const card=$('#localEditCard')
+  assert.equal(await card.locator('[name=ref]').inputValue(),'C4')
+  await card.locator('[name=dxMm]').fill('0.75')
+  const previewing=response('/local-edit/preview')
+  await $('#previewLocalEdit').click()
+  const previewResponse=await previewing
+  assert.ok(previewResponse.ok())
+  assert.deepEqual(previewResponse.request().postDataJSON(),{plan:[{op:'move_component',ref:'C4',dxMm:.75,dyMm:0,rotateDeg:0}]})
+  await card.locator('#localEditPreview').waitFor()
+  assert.match(await card.innerText(),/C4 · ΔX 0\.75 mm/)
+  assert.match(await card.innerText(),/3V3/)
+  assert.match(await card.innerText(),/锁定边界[\s\S]*完整网表[\s\S]*外部触点/)
+  assert.match(await card.innerText(),/SHA-256 [a-f0-9]{12}/)
+  for(const width of [1024,1600,1440]){
+    await page.setViewportSize({width,height:900})
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+    const overflow=await page.evaluate(()=>Math.max(...[...document.querySelectorAll(
+      'html,body,main,.hud,#copilotDrawer,#localEditPanels,#localEditCard'
+    )].map(el=>el.scrollWidth-el.clientWidth)))
+    assert.equal(overflow,0,'Viewport '+width)
+  }
+  assert.ok(await $('#pcbCanvas').isVisible())
+  await page.screenshot({path:path.join(dir,'p3-local-edit-preview-1440.png'),animations:'disabled'})
+  const confirming=response('/local-edit/confirm')
+  await $('#confirmLocalEdit').click()
+  const confirmResponse=await confirming
+  assert.ok(confirmResponse.ok())
+  const result=await confirmResponse.json()
+  assert.equal(result.accepted,true)
+  assert.equal(result.board.components.find(c=>c.ref==='C4').x,board.components.find(c=>c.ref==='C4').x+.75)
+  await card.waitFor({state:'hidden'})
+  await $('#localEditReport').filter({hasText:'原生检查：通过'}).waitFor()
+  assert.equal(await $('#revSelect').inputValue(),result.revisionId)
+  assert.match(await $('#localEditReport').innerText(),/制造检查：未运行[\s\S]*实物验证：未运行/)
+  assert.ok(await $('#pcbCanvas').isVisible())
+
+  // A finished task provides the navigation entry for the same real revision.
+  await page.route('**/api/tasks',route=>route.fulfill({json:[{
+    id:'p3-revision',projectId:board.projectId,revision:result.revision,title:'局部改板',
+    status:'completed',progress:100,steps:[],created:1,ended:2,result:{verification:result.verification}
+  }]}))
+  await page.reload()
+  await $('#rail [data-nav=tasks]').click()
+  const reportRequest=response('/revisions/'+result.revisionId+'/report','GET')
+  await $('#taskList [data-view-report=p3-revision]').click()
+  assert.ok((await reportRequest).ok())
+  const report=$('#localEditReport')
+  await report.filter({hasText:'4.1.126'}).waitFor()
+  assert.match(await report.innerText(),/报告绑定[\s\S]*有效[\s\S]*ERC[\s\S]*通过[\s\S]*DRC \/ 飞线[\s\S]*0 \/ 0/)
+  const checking=response('/dfm')
+  await $('#deliveryBtn').click()
+  const dfm=await (await checking).json()
+  assert.equal(dfm.verification.manufacturing.status,'passed')
+  await $('#dfmReport .dfm-summary').waitFor()
+  await $('#closeDelivery').click()
+  await report.filter({hasText:'制造检查：通过'}).waitFor()
+  await $('#rail [data-nav=tasks]').click()
+  assert.match(await $('#taskList [data-id=p3-revision] .task-section-acceptance').innerText(),/制造检查：通过/)
+  assert.deepEqual(errors,[])
+})
+
 test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout:90000},async t=>{
   const dir=path.resolve('tmp/ui-screenshots')
   fs.mkdirSync(dir,{recursive:true})
@@ -81,9 +167,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.7.7')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.7.7')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.7.7'})
+  assert.equal(await $('.brand small').innerText(),'v0.7.8')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.7.8')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.7.8'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
@@ -1257,6 +1343,33 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   const after=await pixels()
   await page.screenshot({path:path.join(dir,'v05-canvas-fallback-1440.png')})
   assert.ok(after.red>before.red+200,JSON.stringify({before,after}))
+  // Verify P0/P1 3-column engineering task card states and conditional Resume visibility.
+  await page.route('**/api/tasks',route=>route.fulfill({json:[
+    {id:'pa8-fail-card',title:'PA8 回归检查',status:'failed',mode:'design',progress:100,completedSteps:33,totalSteps:33,
+      steps:[],output:'',created:10,ended:20,failureCode:'SEARCH_BUDGET_EXCEEDED',routingSeal:'a'.repeat(64),
+      nearbyObstacles:[{kind:'pad',id:'U1.28',net:'GND',distMm:0.5}]},
+    {id:'c4-ok-card',title:'C4 局部改板候选',status:'completed',mode:'edit',progress:100,completedSteps:6,totalSteps:6,
+      steps:[],output:'',created:30,ended:40,
+      result:{summary:'C4 电源铜路 48.6 → 3.27 mm',verification:{native:{status:'passed',drcCount:0,ratlineCount:0,edaVersion:'4.1.126'},
+        manufacturing:{status:'not_run'},hardware:{status:'not_run'}}}}
+  ]}),{times:1})
+  await page.reload()
+  await click('#rail [data-nav=tasks]')
+  const pa8Card=$('#taskList article[data-id="pa8-fail-card"]')
+  await pa8Card.locator('.task-section-status').waitFor()
+  await pa8Card.locator('.task-section-stages').waitFor()
+  await pa8Card.locator('.task-section-acceptance').waitFor()
+  assert.match(await pa8Card.innerText(),/33 \/ 33 步/)
+  assert.match(await pa8Card.innerText(),/搜索超预算/)
+  assert.match(await pa8Card.innerText(),/附近障碍观测（非已证实根因/)
+  assert.equal(await pa8Card.locator('[data-resume-routing]').count(),1)
+  const c4Card=$('#taskList article[data-id="c4-ok-card"]')
+  assert.match(await c4Card.innerText(),/原生检查：通过/)
+  assert.match(await c4Card.innerText(),/制造检查：未运行/)
+  assert.match(await c4Card.innerText(),/实物验证：未运行/)
+  assert.equal(await c4Card.locator('[data-resume-routing],[data-resume-layout]').count(),0)
+  await sizes()
+  await page.screenshot({path:path.join(dir,'p1-taskcard-3col-1440.png')})
   assert.equal(pageErrors.length,0)
   console.log(JSON.stringify({renderer,fallback:'canvas2d',tools:live.tools.length,latencyMs:live.latencyMs,
     collisions:data.fit.summary.collisionCount,overflowPx:0,widths:[1600,1440,1024],pageErrors}))

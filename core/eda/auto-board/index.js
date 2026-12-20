@@ -1,4 +1,5 @@
 import {restoreLayoutBoard} from './transfer-checkpoint.js'
+import {assertRoutingHashes,hashRoutingInputs,sealRoutingCheckpoint} from './routing-checkpoint.js'
 import {designAttemptSummary,DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
 import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
@@ -47,9 +48,10 @@ function normalize(input,catalog,layers){
       return [pinNumber,net]
     }))
     if(Object.keys(c.pins||{}).some(k=>!Object.hasOwn(pins,k)))throw Error(c.ref+' 引脚与器件库不符')
+    const autoCoord=c.x==null||c.y==null,autoRotation=c.rotation==null
     const x=c.x??(i%4-1.5)*6,y=c.y??(1-Math.floor(i/4))*5,rotation=c.rotation??0
     if(![x,y,rotation].every(Number.isFinite)||rotation%90)throw Error('布局参数无效')
-    return {...c,x,y,rotation,role:String(c.role||item.name),group:String(c.group||'电路'),device:item.name,
+    return {...c,x,y,rotation,autoCoord,autoRotation,role:String(c.role||item.name),group:String(c.group||'电路'),device:item.name,
       footprint:item.footprint,pins,pinNames:Object.fromEntries(item.pins.map(p=>[p.pinNumber,p.pinName]))}
   })
   const {width=40,height=30}=input
@@ -130,7 +132,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         initial=await model(client,'重新选型，返回 summary 和 queries 字符串数组，换用精确型号。'+request,signal)
       }
     }
-    const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。有固定尺寸时 fixedSize:true。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
+    const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。有固定尺寸时 fixedSize:true。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。布局时主控放在板中心 (0,0) 附近，接插件贴近板边，去耦电容紧贴主控对应电源脚，电阻/LED 沿信号流正交对齐排布，并按器件数量选择紧凑合理的板框尺寸。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。每项 ref,part (仅选已核验 C 编号),role,group,x,y (板中心为原点),rotation (90度倍数),pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
       JSON.stringify(catalog.map(({part,name,manufacturerPart,footprint,pins})=>({part,name,manufacturerPart,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))
     const planning=(label,progress)=>emit('step',{progress,steps:[{node:'wiring',label,status:'active'}]})
     if(!structured)planning('正在为器件逐脚分配网络 · 已核验 '+catalog.length+' 个候选',4)
@@ -193,7 +195,9 @@ function kicadSvg(board){
 }
 export async function designBoardOnJlc(options){
   const {workspace,emit=()=>{},signal=new AbortController().signal,withEdaLock=direct,requireApproval,waitApproval}=options
-  const prepared=options.prepared||await prepareDesign({...options,signal})
+  const transfer=options.routingTransfer?.layoutTransfer??options.layoutTransfer
+  const routingCheckpoint=options.routingTransfer?.checkpoint
+  const prepared=transfer?.prepared||options.prepared||await prepareDesign({...options,signal})
   const {design,catalog,backend,plan}=prepared
   if(!options.prepared)emit('plan',{...plan,plan})
   if(requireApproval){
@@ -239,7 +243,6 @@ export async function designBoardOnJlc(options){
   }else{
     const erc=runSchematicErc(design,catalog)
     if(!erc.ok)throw Error(erc.errors.join('，'))
-    const transfer=options.layoutTransfer
     const ids=transfer?.ids??makeBlank(dir)
     const ctx={cli,ids,dir,signal,progress,frame:({stage,title,detail,sheet,count,total})=>{
       progress(stage,title,detail,Math.round(8+27*count/total))
@@ -269,19 +272,44 @@ export async function designBoardOnJlc(options){
     }
     const pcb=path.join(dir,member),input=fs.readFileSync(pcb,'utf8'),original=importedBoard(input,design)
     signal.throwIfAborted()
-    if(!transfer)await options.onTransferReady?.({dir,ids,prepared,schHash,svg})
+    await options.onTransferReady?.({dir,ids,prepared,schHash,svg})
     await options.checkpoint?.('原理图转板完成')
     const attempts=[],tried=new Set()
-    let prevFeedback
-    for(let attempt=0;attempt<DESIGN_ATTEMPTS;attempt++){
+    let prevFeedback,lastRouting
+    const resumeAttempt=routingCheckpoint?.retryParams?.attempt??0
+    if(!Number.isInteger(resumeAttempt)||resumeAttempt<0||resumeAttempt>=DESIGN_ATTEMPTS)
+      throw Error('布线断点的重试序号无效')
+    for(let attempt=resumeAttempt;attempt<DESIGN_ATTEMPTS;attempt++){
       signal.throwIfAborted()
-      const repair=buildRepairAttempt(prevFeedback,attempt)
-      let layout,geometry
+      const checkpoint=attempt===resumeAttempt?routingCheckpoint:null
+      const repair=checkpoint?.retryParams?.repair??buildRepairAttempt(prevFeedback,attempt)
+      let layout,geometry,latestRouting,hashes,pausedSeal=false
+      const sealRouting=failure=>{
+        const saved=latestRouting?{snapshot:latestRouting,hashes,repair}:lastRouting
+        if(!saved||!options.onRoutingCheckpoint)return
+        const identity={taskId:options.id,projectId:options.projectId,revision:options.revision}
+        const {sealHash}=sealRoutingCheckpoint({workspace,revisionDir:output,identity,...saved.hashes,...saved.snapshot,
+          retryParams:{...saved.snapshot.retryParams,repair:saved.repair},failure})
+        options.onRoutingCheckpoint(sealHash,failure)
+      }
+      const pauseWithRouting=async(stage,optionsAtStage={})=>{
+        await options.checkpoint?.(stage,{...optionsAtStage,onPause:()=>{
+          sealRouting({code:'PAUSED_OR_ABORTED'})
+          pausedSeal=true
+        }})
+        pausedSeal=false
+      }
       const trial=path.join(fs.mkdtempSync(path.join(workspace,'agent','layout-')),'board')
       try{
-        layout=placeBoard(original,design,attempt,repair)
+        const placeDesign=attempt===0&&repair.widenBoard!==false
+          ?{...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit}
+          :design
+        layout=placeBoard(original,placeDesign,attempt,repair)
         Object.assign(layout,{profile:design.profile,diffPairs:design.diffPairs,repairAvoid:repair.repairAvoid,
           priorityNets:repair.priorityNets,clearanceBoostMm:repair.clearanceBoostMm,stitchGnd:design.stitchGnd})
+        hashes=hashRoutingInputs({inputText:input,pads:layout.pads,rules:{design,repair,layers:layout.layers,
+          width:layout.width,height:layout.height,holes:layout.holes,footprintHoles:layout.footprintHoles,policy:routePolicy(layout,attempt)}})
+        if(checkpoint)assertRoutingHashes(checkpoint,hashes)
         const strategy=JSON.stringify([layout.pos,layout.width,layout.height,layout.repairAvoid,layout.priorityNets,layout.clearanceBoostMm,routePolicy(layout,attempt)])
         if(tried.has(strategy))throw Error('停止重复尝试，布局和布线参数没有变化。'+attempts.at(-1).error)
         tried.add(strategy)
@@ -289,7 +317,10 @@ export async function designBoardOnJlc(options){
           pads:Object.values(layout.pads).map(p=>[p.x,p.y,p.w,p.h,p.through]),labels:Object.entries(layout.footprints).map(([ref,f])=>[ref,...f.center]),paths:paths.map(p=>[...p.a,...p.b,p.layer,p.width]),vias:vias.map(v=>[v.x,v.y,v.diam])}})
         paint('布局完成 · '+design.parts.length+' 个器件')
         let lastFrame=-Infinity
-        await routeBoard(layout,{attempt,signal,
+        await routeBoard(layout,{attempt,signal,checkpoint,
+          onCheckpoint:snapshot=>{latestRouting=snapshot;lastRouting={snapshot,hashes,repair}},
+          shouldPause:options.isRoutingPauseRequested,
+          onPause:()=>pauseWithRouting('布线断点已保存'),
           onPreview:stage=>{
             const now=performance.now()
             const next=Math.floor(46+27*stage.index/stage.total)
@@ -303,7 +334,7 @@ export async function designBoardOnJlc(options){
         // If native DRC rejects the first result, retry without the optional widening.
         const widened=attempt===0?widenPowerRoutes(layout):[]
         paint('复核几何与网络')
-        await options.checkpoint?.('布线完成')
+        await pauseWithRouting('布线完成')
         geometry=checkLayout(layout)
         geometry.routing=layout.routing
         geometry.review={...layoutReview(layout,design,geometry,prepared.catalogPreview),tidy,widened}
@@ -321,7 +352,7 @@ export async function designBoardOnJlc(options){
         if(board.components.length!==design.parts.length||board.tracks.length!==layout.paths.length||board.vias.length!==layout.vias.length)
           throw Error('PCB 图元读回不符')
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
-        await options.checkpoint?.('检查通过，等待保存',{final:true})
+        await pauseWithRouting('检查通过，等待保存',{final:true})
         fs.cpSync(trial,dir,{recursive:true})
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
         repairHistory.push({attempt,repair,passed:true})
@@ -330,6 +361,9 @@ export async function designBoardOnJlc(options){
           ...(transfer?{resumedFromRevision:transfer.revision}:{}),innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
         break
       }catch(e){
+        if(!pausedSeal&&(signal.aborted||attempt===DESIGN_ATTEMPTS-1||!(e instanceof LayoutConflict)))
+          sealRouting(signal.aborted?{code:'PAUSED_OR_ABORTED'}:latestRouting?.failure??
+            {code:e.diagnostics?.failureCode||'ROUTING_FAILED',message:e.message})
         if(!(e instanceof LayoutConflict))throw e
         attempts.push({error:e.message,...e.diagnostics})
         prevFeedback=parseDrcFeedback(e,layout)

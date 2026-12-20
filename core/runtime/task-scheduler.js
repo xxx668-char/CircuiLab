@@ -48,7 +48,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
   // Only the latest live drawing is retained per task. Never duplicate SVGs
   // in the task history, trace or event log.
   const frames=new Map()
-  const jobs = new Map(), store = createProjectStore(dataDir)
+  const jobs = new Map(), store = createProjectStore(dataDir), resuming = new Set()
   const snapshot = j => structuredClone(j.state)
   const isBusy=workspace=>[...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir))
   for(const state of store.tasks()){
@@ -113,11 +113,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     // Persist a non-executable recovery card. A restart must never retry a
     // model call, approve a plan or publish a pending board on its own.
     function recoverable(){
-      if((!state.canSteer&&!state.layoutSeal&&!meta.layoutRecovery)||!request)return
+      if((!state.canSteer&&!state.layoutSeal&&!state.routingSeal&&!meta.layoutRecovery)||!request)return
       const {id,title,mode,workspaceDir,projectId,revision,created}=state
       store.saveTask(clean({id,title,mode,workspaceDir,projectId,revision,created,ended:Date.now(),
         progress:state.progress,status:'failed',steps:[],output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
-        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
+        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
     }
     recoverable()
     const trace=[]
@@ -132,6 +132,13 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     }
     const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
       images:files.flatMap(a=>a.visionInputs??[]),withEdaLock:fn=>withEdaLock(fn,signal)}
+    context.recordRoutingCheckpoint=(seal,failure=null)=>{
+      state.routingSeal=seal
+      const code=failure?.failureCode||failure?.code
+      if(code&&code!=='PAUSED_OR_ABORTED')state.failureCode=code
+      recoverable()
+      emit('step')
+    }
     context.recordLayoutCheckpoint=seal=>{
       signal.throwIfAborted()
       state.layoutSeal=seal
@@ -147,10 +154,12 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       recoverable()
     }
     job.pause=()=>emit('pause-request',{pauseRequested:true})
-    context.checkpoint=async (stage,{final=false}={})=>{
+    context.isRoutingPauseRequested=()=>state.pauseRequested
+    context.checkpoint=async (stage,{final=false,onPause}={})=>{
       signal.throwIfAborted()
       if(final)state.canPause=false
       if(!state.pauseRequested)return
+      onPause?.()
       const gate=Promise.withResolvers()
       job.resume=gate.resolve
       signal.addEventListener('abort',gate.resolve,{once:true})
@@ -195,7 +204,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
               const src=path.join(revisionDir,name)
               if(fs.existsSync(src))fs.renameSync(src,path.join(dir,name))
             }
-            emit('replan',{canPause:true,progress:0,steps:[],layoutSeal:null,replans:(state.replans||0)+1})
+            emit('replan',{canPause:true,progress:0,steps:[],layoutSeal:null,routingSeal:null,failureCode:null,replans:(state.replans||0)+1})
             recoverable()
           }
         }
@@ -248,11 +257,20 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     }
     emit('queued')
     const work=Promise.resolve().then(run)
-    job.done = work.catch(e=>({status:signal.aborted?'cancelled':'failed',error:signal.aborted?'任务已取消':errorMessage(e)}))
+    job.done = work.catch(e=>({
+      status:signal.aborted?'cancelled':'failed',
+      error:signal.aborted?'任务已取消':errorMessage(e),
+      ...(e?.diagnostics?.failureCode?{
+        failureCode:e.diagnostics.failureCode,
+        endpoints:e.diagnostics.endpoints??[],
+        nearbyObstacles:e.diagnostics.nearbyObstacles??[],
+        isConfirmedRootCause:false
+      }:{})
+    }))
       .then(out=>{
         const steps = state.steps.map(s=>['active','retry'].includes(s.status)? {...s,status:'stopped'}:s)
         Object.assign(state,clean({...out,steps,output:state.output,ended:Date.now()}))
-        if(state.status==='failed'&&(state.canSteer||state.layoutSeal||meta.layoutRecovery)&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
+        if(state.status==='failed'&&(state.canSteer||state.layoutSeal||state.routingSeal||meta.layoutRecovery)&&request)state.retryPrompt=clean([request,state.note].filter(Boolean).join('\n'))
         state.canPause=state.pauseRequested=false
         job.pause=null
         job.controller=null
@@ -281,6 +299,34 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(job?.state.status!=='failed')return
       delete job.state.layoutSeal
       store.saveTask(job.state)
+    },
+    discardRoutingCheckpoint(id){
+      const job=jobs.get(id)
+      if(!job)return
+      delete job.state.routingSeal
+      store.saveTask(job.state)
+    },
+    claimResume(id){
+      if(resuming.has(id))return false
+      const job=jobs.get(id)
+      if(!job||job.state.checkpointConsumedBy)return false
+      resuming.add(id)
+      return true
+    },
+    finishResume(id,newTaskId=null){
+      resuming.delete(id)
+      const job=jobs.get(id)
+      if(job&&newTaskId){
+        job.state.checkpointConsumedBy=newTaskId
+        store.saveTask(job.state)
+      }
+    },
+    stopPausedForResume(id){
+      const job=jobs.get(id)
+      if(job?.controller&&job.state.status==='paused'){
+        job.controller.abort()
+        return job.done
+      }
     },
     pause(id){
       const j=jobs.get(id)

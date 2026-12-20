@@ -45,6 +45,59 @@ export function tidyRoutes(model){
       break
     }
   }
+  // Safe micro-staircase smoothing: replace tiny (<0.45mm) redundant L-jogs
+  // between connected segments when an octilinear shortcut preserves DRC clearance.
+  const endpointCount=pt=>paths.reduce((n,s)=>n+(same(s.a,pt)?1:0)+(same(s.b,pt)?1:0),0)
+  const onVia=pt=>model.vias.some(v=>Math.hypot(v.x-pt[0],v.y-pt[1])<=v.diam/2+0.02)
+  const octilinear=(a,b)=>{
+    const dx=Math.abs(a[0]-b[0]),dy=Math.abs(a[1]-b[1])
+    return dx<1e-6||dy<1e-6||Math.abs(dx-dy)<1e-6
+  }
+  for(let i=0;i<paths.length-2;i++){
+    const s0=paths[i],s1=paths[i+1],s2=paths[i+2]
+    if(!s0.net||paired.has(s0.net)||s0.locked||s1.locked||s2.locked)continue
+    if(s0.net!==s1.net||s1.net!==s2.net||s0.layer!==s1.layer||s1.layer!==s2.layer)continue
+    if(s0.width!==s1.width||s1.width!==s2.width)continue
+    if(!same(s0.b,s1.a)||!same(s1.b,s2.a))continue
+    if(length(s1)>=0.45)continue
+    if(onLand(s0.b)||onLand(s1.b)||onVia(s0.b)||onVia(s1.b))continue
+    if(endpointCount(s0.b)!==2||endpointCount(s1.b)!==2)continue
+    const origLen=length(s0)+length(s1)+length(s2)
+    let replacement=null
+    if(octilinear(s0.a,s2.b)&&length({a:s0.a,b:s2.b})>0&&length({a:s0.a,b:s2.b})<=8){
+      replacement=[{...s0,b:s2.b}]
+    }else{
+      const dx=s2.b[0]-s0.a[0],dy=s2.b[1]-s0.a[1]
+      const diag=Math.min(Math.abs(dx),Math.abs(dy))
+      const corners=[
+        [s0.a[0]+Math.sign(dx)*diag,s0.a[1]+Math.sign(dy)*diag],
+        [s0.a[0]+(Math.abs(dx)>Math.abs(dy)?Math.sign(dx)*(Math.abs(dx)-diag):0),s0.a[1]+(Math.abs(dy)>Math.abs(dx)?Math.sign(dy)*(Math.abs(dy)-diag):0)]
+      ]
+      for(const mid of corners){
+        if(same(mid,s0.a)||same(mid,s2.b)||!octilinear(s0.a,mid)||!octilinear(mid,s2.b))continue
+        const candLen=Math.hypot(mid[0]-s0.a[0],mid[1]-s0.a[1])+Math.hypot(s2.b[0]-mid[0],s2.b[1]-mid[1])
+        if(candLen<origLen-1e-4){
+          replacement=[{...s0,b:mid},{...s0,a:mid,b:s2.b}]
+          break
+        }
+      }
+    }
+    if(!replacement)continue
+    const clash=paths.some((s,k)=>{
+      if(k>=i&&k<i+3||s.layer!==s0.layer||s.net===s0.net)return false
+      return replacement.some(q=>distance(line(s),line(q))<(s.width+q.width)/2+0.25)
+    })
+    if(clash)continue
+    const candidate=paths.slice()
+    candidate.splice(i,3,...replacement)
+    const beforeCheck=checkLayout({...model,paths}),afterCheck=checkLayout({...model,paths:candidate})
+    if(!beforeCheck.errors.length&&!afterCheck.errors.length&&afterCheck.clearanceMm+1e-8>=beforeCheck.clearanceMm){
+      const candLen=replacement.reduce((n,s)=>n+length(s),0)
+      saved+=origLen-candLen
+      paths.splice(i,3,...replacement)
+      i--
+    }
+  }
   if(original.length!==paths.length){
     const before=checkLayout(model),after=checkLayout({...model,paths})
     if(!before.errors.length&&!after.errors.length&&after.clearanceMm+1e-8>=before.clearanceMm){
@@ -84,6 +137,80 @@ export function widenPowerRoutes(model) {
   return changes;
 }
 
+const segIntersectsBox=({a:[x1,y1],b:[x2,y2]},{x,y,w,h})=>{
+  const minX=x-w/2,maxX=x+w/2,minY=y-h/2,maxY=y+h/2
+  const steps=Math.max(4,Math.ceil(Math.hypot(x2-x1,y2-y1)/0.2))
+  for(let i=0;i<=steps;i++){
+    const px=x1+(x2-x1)*i/steps,py=y1+(y2-y1)*i/steps
+    if(px>minX&&px<maxX&&py>minY&&py<maxY)return true
+  }
+  return false
+}
+function computeAesthetics(layout){
+  const entries=Object.entries(layout.footprints??{}).filter(([,fp])=>fp?.box)
+  if(!entries.length){
+    return {boardUtilization:null,centroidOffsetMm:null,minEdgeClearanceMm:null,
+      underBodyCrossings:0,alignedRatio:null,score:100,issues:[]}
+  }
+  const boxes=entries.map(([ref,fp])=>({ref,...fp.box,isEdgeConnector:!!fp.isEdgeConnector,edge:fp.edge}))
+  const left=Math.min(...boxes.map(b=>b.x-b.w/2)),right=Math.max(...boxes.map(b=>b.x+b.w/2))
+  const bottom=Math.min(...boxes.map(b=>b.y-b.h/2)),top=Math.max(...boxes.map(b=>b.y+b.h/2))
+  const boardUtilization=layout.width>0&&layout.height>0
+    ?Number(((right-left)*(top-bottom)/(layout.width*layout.height)).toFixed(3)):null
+  const centroidOffsetMm=round(Math.hypot((left+right)/2,(bottom+top)/2))
+  const nonEdge=boxes.filter(b=>!b.isEdgeConnector&&!b.edge)
+  const minEdgeClearanceMm=nonEdge.length&&layout.width>0&&layout.height>0
+    ?round(Math.min(...nonEdge.map(b=>Math.min(
+      layout.width/2-Math.abs(b.x)-b.w/2,
+      layout.height/2-Math.abs(b.y)-b.h/2
+    )))):null
+  const pads=Object.values(layout.pads??{})
+  let underBodyCrossings=0
+  for(const seg of layout.paths??[]){
+    if(seg.layer!==1)continue
+    for(const b of nonEdge){
+      const refPads=pads.filter(p=>p.ref===b.ref)
+      const onNet=refPads.some(p=>p.net===seg.net)
+      if(!onNet){
+        const inner={x:b.x,y:b.y,w:b.w*0.7,h:b.h*0.7}
+        if(inner.w>0.1&&inner.h>0.1&&segIntersectsBox(seg,inner)){underBodyCrossings++;break}
+      }else if(/^[RCDL]\d/i.test(b.ref)&&refPads.length===2){
+        const inner={x:b.x,y:b.y,w:b.w*0.4,h:b.h*0.4}
+        if(inner.w>0.1&&inner.h>0.1&&segIntersectsBox(seg,inner)){underBodyCrossings++;break}
+      }
+    }
+  }
+  const passives=boxes.filter(b=>/^[RCDL]\d/i.test(b.ref))
+  let alignedCount=0
+  for(const a of passives){
+    if(passives.some(b=>b!==a&&(Math.abs(a.x-b.x)<=0.15||Math.abs(a.y-b.y)<=0.15)))alignedCount++
+  }
+  const alignedRatio=passives.length>1?Number((alignedCount/passives.length).toFixed(2)):(passives.length?1:null)
+  let score=100
+  const issues=[]
+  if(boardUtilization!==null&&boardUtilization<0.35){
+    score-=15
+    issues.push('板面利用率偏低 ('+Math.round(boardUtilization*100)+'%)')
+  }
+  if(centroidOffsetMm!==null&&centroidOffsetMm>3){
+    score-=Math.min(20,Math.round((centroidOffsetMm-3)*2.5))
+    issues.push('器件重心偏离板中心 '+centroidOffsetMm+' mm')
+  }
+  if(minEdgeClearanceMm!==null&&minEdgeClearanceMm<1.5){
+    score-=minEdgeClearanceMm<0.8?25:12
+    issues.push('非贴边器件距板边仅 '+minEdgeClearanceMm+' mm')
+  }
+  if(underBodyCrossings>0){
+    score-=Math.min(30,underBodyCrossings*10)
+    issues.push('发现 '+underBodyCrossings+' 段顶层走线穿越器件腹下')
+  }
+  if(alignedRatio!==null&&passives.length>2&&alignedRatio<0.5){
+    score-=10
+    issues.push('阻容对齐比例偏低 ('+Math.round(alignedRatio*100)+'%)')
+  }
+  return {boardUtilization,centroidOffsetMm,minEdgeClearanceMm,underBodyCrossings,alignedRatio,
+    score:Math.max(0,score),issues}
+}
 export function layoutReview(layout,design,geometry,bom=[]){
   const pads=Object.values(layout.pads)
   const caps=new Set(pads.filter(p=>/^C\d/.test(p.ref)&&p.net==='GND').map(p=>p.ref))
@@ -111,7 +238,7 @@ export function layoutReview(layout,design,geometry,bom=[]){
   for(const v of layout.vias)if(!v.stitch&&nets.has(v.net))nets.get(v.net).vias++
   const rows=Array.from(nets.values()).sort((a,b)=>b.lengthMm-a.lengthMm)
   for(const row of rows)row.lengthMm=round(row.lengthMm)
-  return {nets:rows,bypass,warnings,minGapMm:Number.isFinite(geometry.clearanceMm)&&geometry.clearanceMm<100?round(geometry.clearanceMm):null,
+  return {nets:rows,bypass,warnings,aesthetics:computeAesthetics(layout),minGapMm:Number.isFinite(geometry.clearanceMm)&&geometry.clearanceMm<100?round(geometry.clearanceMm):null,
     parts:bom.length,knownHeights:bom.filter(c=>Number.isFinite(c.heightMm)&&c.heightMm>0).length,
     modelLinks:bom.filter(c=>c.has3DModel).length}
 }

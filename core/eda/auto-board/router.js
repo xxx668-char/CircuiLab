@@ -76,7 +76,7 @@ export function routePolicy(model,attempt=0){
   return {via:attempt===2?4:7,power:attempt===0 ? .36 : attempt===1 ? .28 : .24,bend:6,reverse:attempt===1}
 }
 
-export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet = async () => {} } = {}) {
+export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet = async () => {}, checkpoint = null, onCheckpoint = null, shouldPause, onPause, expandedLimit = null, seenLimit = 5000000 } = {}) {
   signal?.throwIfAborted();
   // Compact dual-row modules may have dozens of independent branches
   // behind two continuous rows of plated holes. Keep the normal planner
@@ -297,6 +297,31 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         hy = Math.max(...list.map((p) => p.y)) - 1.5;
       if (hx > lx && hy > ly) addCost(lx, ly, hx, hy, dense?3:24, 1);
     }
+    if (!(dense && pass >= 20) && pass < 2 && model.footprints) {
+      for (const [ref, fp] of Object.entries(model.footprints)) {
+        const b = fp?.box;
+        if (!b || b.w <= 0 || b.h <= 0 || fp.isEdgeConnector) continue;
+        const refPads = all.filter((p) => p.ref === ref);
+        const onThisNet = refPads.some((p) => p.net === net);
+        if (!onThisNet) {
+          const ix = Math.min(0.25, b.w * 0.15),
+            iy = Math.min(0.25, b.h * 0.15);
+          if (b.w - 2 * ix > 0.1 && b.h - 2 * iy > 0.1) {
+            addCost(b.x - b.w / 2 + ix, b.y - b.h / 2 + iy, b.x + b.w / 2 - ix, b.y + b.h / 2 - iy, 160, 1);
+          }
+        } else if (/^[RCDL]\d/i.test(ref) && refPads.length === 2 && refPads.every((p) => !p.through)) {
+          const alongX = Math.abs(refPads[0].x - refPads[1].x) >= Math.abs(refPads[0].y - refPads[1].y);
+          const hw = alongX ? b.w * 0.25 : b.w * 0.4;
+          const hh = alongX ? b.h * 0.4 : b.h * 0.25;
+          if (hw > 0.05 && hh > 0.05) {
+            addCost(b.x - hw, b.y - hh, b.x + hw, b.y + hh, 160, 1);
+          }
+        }
+      }
+    }
+    if (model.plane === true && !dense && net === 'GND' && !model.onlyNet && !model.preferredLayer) {
+      for (let i = 0; i < N; i++) cost[i] = Math.min(255, cost[i] + 6);
+    }
   }
 
   // The raster alone cannot certify the off-grid elbow. Bound the closest
@@ -333,18 +358,97 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
     return true;
   }
 
+  const preRoutedNets = new Set(checkpoint?.routedNets ?? []);
+  if (checkpoint?.routedPaths?.length) {
+    for (const p of checkpoint.routedPaths) paths.push(p);
+  }
+  if (checkpoint?.routedVias?.length) {
+    for (const v of checkpoint.routedVias) vias.push(v);
+  }
+  const fixedPathCount = paths.length, fixedViaCount = vias.length;
+  function collectNearbyObstacles(anchors, radiusMm = 2.5) {
+    const pts = anchors.filter(Boolean).map(p => [p.x, p.y]);
+    if (!pts.length) return [];
+    const near = [];
+    const minDist = (x, y) => Math.min(...pts.map(([ax, ay]) => Math.hypot(x - ax, y - ay)));
+    for (const p of all) {
+      if (anchors.some(a => a?.id === p.id)) continue;
+      const d = minDist(p.x, p.y);
+      if (d <= radiusMm) near.push({ kind: 'pad', id: p.id, net: p.net || '', distMm: +d.toFixed(3) });
+    }
+    for (const t of paths) {
+      const mx = (t.a[0] + t.b[0]) / 2, my = (t.a[1] + t.b[1]) / 2;
+      const d = minDist(mx, my);
+      if (d <= radiusMm) near.push({ kind: 'track', net: t.net || '', layer: t.layer, distMm: +d.toFixed(3) });
+    }
+    for (const v of vias) {
+      const d = minDist(v.x, v.y);
+      if (d <= radiusMm) near.push({ kind: 'via', net: v.net || '', distMm: +d.toFixed(3) });
+    }
+    return near.sort((a, b) => a.distMm - b.distMm).slice(0, 12);
+  }
+  function makeRoutingError(message, failureCode, anchors = [], extra = {}) {
+    return new LayoutConflict(message, {
+      failureCode,
+      endpoints: anchors.filter(Boolean).map(p => p.id),
+      nearbyObstacles: collectNearbyObstacles(anchors),
+      observationOnly: true,
+      isConfirmedRootCause: false,
+      ...extra
+    });
+  }
+  let bestCheckpoint;
+  function captureCheckpoint(failure = null, anchors = []) {
+    if (!onCheckpoint) return;
+    const finished = new Set(plan.map(r => r.job));
+    const unfinished = new Set(order.filter(job => !finished.has(job)).map(job => dense ? job.name : job));
+    const complete = plan.filter(r => !unfinished.has(r.net));
+    const routedNets = [...new Set([...preRoutedNets, ...complete.map(r => r.net)])];
+    // A failed branch can leave tentative copper behind. Seal only whole nets
+    // and keep the best prefix if a rip-up later makes less progress.
+    if (!bestCheckpoint || routedNets.length >= bestCheckpoint.routedNets.length) {
+      bestCheckpoint = {
+        routedNets, remainingNets: [...unfinished],
+        routedPaths: [...paths.slice(model.paths.length,fixedPathCount), ...complete.flatMap(r => r.paths)],
+        routedVias: [...vias.slice(model.vias.length,fixedViaCount), ...complete.flatMap(r => r.vias)]
+      };
+    }
+    onCheckpoint({
+      ...bestCheckpoint,
+      endpoints: anchors.filter(Boolean).map(p => ({ id: p.id, net: p.net || '', x: p.x, y: p.y, layer: p.layer ?? 1 })),
+      retryParams: { attempt, pass, pitchMm: pitch, dense, expandedLimit: expandedLimit ?? Math.min(2 * N, 450000), seenLimit },
+      failure
+    });
+  }
+
   // Escape along the pad's long axis, preferring the end away from the package.
   // Stop exactly on a grid node. Even a non-grid pad gets a real center segment.
   function access(p) {
     const entries = [];
-    const axis = p.w > p.h ? 0 : 1,
-      center = xy(p);
+    const center = xy(p);
+    const hasOffset = p.center && (Math.abs(p.x - p.center[0]) > 0.01 || Math.abs(p.y - p.center[1]) > 0.01);
+    const axis =
+      fine(p) || p.through || !hasOffset
+        ? p.w > p.h
+          ? 0
+          : 1
+        : Math.abs(p.x - p.center[0]) >= Math.abs(p.y - p.center[1])
+          ? 0
+          : 1;
     const outward = Math.sign(center[axis] - (p.center?.[axis] ?? 0)) || 1;
     const reach = Math.min(1.1, Math.max(p.w, p.h) / 2 + 0.2);
     for (const l of [1, 2]) {
       if (!(mask(p) & l) || (l === 2 && isClock(net))) continue;
       const distance = outward * reach;
-      for (const offset of fine(p) && !p.through ? (dense?[0,distance,-distance]:[distance,distance*.75,-distance,0]) : [0]) {
+      const offsets =
+        fine(p) && !p.through
+          ? dense
+            ? [0, distance, -distance]
+            : [distance, distance * 0.75, -distance, 0]
+          : !p.through && hasOffset && !p.isEdgeConnector
+            ? [outward * Math.min(0.8, Math.max(p.w, p.h) / 2 + 0.25), 0]
+            : [0];
+      for (const offset of offsets) {
         const end = [...center];
         end[axis] += offset;
         const i = at(...end, l),
@@ -357,7 +461,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         break;
       }
     }
-    if (!entries.length) throw new LayoutConflict(net + ' 无法从 ' + p.id + ' 焊盘安全引出');
+    if (!entries.length) throw makeRoutingError(net + ' 无法从 ' + p.id + ' 焊盘安全引出', 'LOCAL_ESCAPE_BLOCKED', [p]);
     return entries;
   }
   function line(a, b, layer, width) {
@@ -381,6 +485,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
     }
     for (const { i } of start.entries) visit(i, 0, -1);
     let expanded = 0;
+    const maxExpanded = expandedLimit ?? Math.min(2*N,450000);
     while (q.data.length) {
       const { i, g } = q.pop();
       if (g !== best[i]) continue;
@@ -389,7 +494,11 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         for (let k = i; k !== -1; k = parent[k]) path.push(k);
         return path.reverse();
       }
-      if (++expanded > Math.min(2*N,450000) || ++seen > 5000000) throw new LayoutConflict(net + ' 搜索空间过大');
+      if (++expanded > maxExpanded || ++seen > seenLimit) {
+        throw makeRoutingError(net + ' 搜索空间过大', 'SEARCH_BUDGET_EXCEEDED', [start, goal], {
+          budget: { expanded, expandedLimit: maxExpanded, seen, seenLimit }
+        });
+      }
       const last = parent[i],
         lastDir = last < 0 || Math.abs(i - last) === N ? 0 : i - last;
       for (const [dx, dy] of dirs) {
@@ -407,7 +516,9 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       }
       if (!noHole[i % N] && !isClock(net)) visit(i >= N ? i - N : i + N, g + viaPrice + (soft?8*(cost[i]+cost[i>=N?i-N:i+N]):0), i);
     }
-    throw new LayoutConflict(net + ' 连接 ' + start.id + ' 到 ' + goal.id + ' 时没有安全通道');
+    throw makeRoutingError(net + ' 连接 ' + start.id + ' 到 ' + goal.id + ' 时没有安全通道', 'NO_SAFE_PATH_FOUND', [start, goal], {
+      budget: { expanded, expandedLimit: maxExpanded, seen, seenLimit }
+    });
   }
   function via(i) {
     const [x, y] = point(i);
@@ -545,6 +656,10 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
   let polishing=false
   let soft,current,bestCount=0,lastImprovement=0
   const plan = [];
+  if (preRoutedNets.size) {
+    const kept = order.filter(n => !preRoutedNets.has(dense ? n.name : n));
+    order.splice(0, order.length, ...kept);
+  }
   for (pass = 0; ; pass++) {
     seen = 0;
     try {
@@ -559,13 +674,26 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         onPreview?.({net,paths,vias,pass,index:plan.length+1,total:order.length});
         plan.push({ job:n,net, paths: paths.slice(a), vias: vias.slice(b) });
         await new Promise((r) => setTimeout(r, 0));
+        if (!signal?.aborted && shouldPause?.()) {
+          captureCheckpoint({ code: 'PAUSED_OR_ABORTED' });
+          await onPause?.();
+        }
       }
       break;
     } catch (e) {
-      signal?.throwIfAborted();
+      if (signal?.aborted) {
+        captureCheckpoint({ code: 'PAUSED_OR_ABORTED' }, failedPair ?? []);
+        signal.throwIfAborted();
+      }
       if (!(e instanceof LayoutConflict)) throw e;
-      if (pass >= (dense?180:4)||dense&&pass-lastImprovement>=40) {
-        e.diagnostics.sampleViolations = [{ net, pins: failedPair.map((p) => p.id), passes: pass + 1 }];
+      captureCheckpoint({
+        code: e.diagnostics.failureCode || 'ROUTING_FAILED',
+        message: e.message,
+        endpoints: e.diagnostics.endpoints || failedPair?.map((p) => p.id) || [],
+        budget: e.diagnostics.budget || null
+      }, failedPair ?? []);
+      if (pass >= (dense?180:4)||dense&&(isClock(net)||pass-lastImprovement>=40)) {
+        e.diagnostics.sampleViolations = [{ net, pins: failedPair?.map((p) => p.id) || [], passes: pass + 1 }];
         throw e;
       }
       if(!dense){
@@ -576,13 +704,12 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       order.splice(moveIdx, 0, net);
       plan.length = pass >= 2 ? 0 : moveIdx;
       }else{
-      if(isClock(net))throw e
       // Allow a provisional crossing to discover the blocking branches.
       // Clock routes and physical obstacles remain hard constraints.
       if(pass<30)negotiate()
       if(pass>100&&pass%25===0)history.fill(0)
-      paths.length=model.paths.length
-      vias.length=model.vias.length
+      paths.length=fixedPathCount
+      vias.length=fixedViaCount
       const hard=plan.filter(r=>isClock(r.net))
       for(const r of hard){paths.push(...r.paths);vias.push(...r.vias)}
       soft=plan.filter(r=>!isClock(r.net))
@@ -614,14 +741,15 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       plan.push(...retained,route)
       order.splice(0,order.length,...plan.map(r=>r.job),...rest,...lost.map(r=>r.job))
       }
-      paths.length = model.paths.length;
-      vias.length = model.vias.length;
+      paths.length = fixedPathCount;
+      vias.length = fixedViaCount;
       for (const route of plan) {
         paths.push(...route.paths);
         vias.push(...route.vias);
       }
     }
   }
+  captureCheckpoint();
   let improved=0
   if(dense){
     // Revisit only one branch at a time. Other nets are hard obstacles and the
@@ -631,8 +759,8 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
     const length=r=>r.paths.reduce((sum,p)=>sum+Math.hypot(p.a[0]-p.b[0],p.a[1]-p.b[1]),0)
     const score=r=>length(r)+8*r.vias.length+r.paths.length*.45
     const assemble=skip=>{
-      paths.length=model.paths.length
-      vias.length=model.vias.length
+      paths.length=fixedPathCount
+      vias.length=fixedViaCount
       for(const r of plan)if(r!==skip){paths.push(...r.paths);vias.push(...r.vias)}
     }
     for(let round=0;round<2;round++){
@@ -658,7 +786,10 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
     }
   }
   model.routing = { pitchMm: pitch, ripUps: pass, improved };
+  captureCheckpoint();
   const counts=new Map()
+  for(const p of checkpoint?.routedPaths??[])model.paths.push(p);
+  for(const v of checkpoint?.routedVias??[])model.vias.push(v);
   for (const route of plan) {
     signal?.throwIfAborted();
     model.paths.push(...route.paths);

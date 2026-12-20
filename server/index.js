@@ -1,6 +1,8 @@
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
 import {applyCopper} from '../core/eda/modular-edit.js'
-import {checkEdit,snapshot,evidence,revisionPath} from '../core/eda/revision-proof.js'
+import {checkEdit,snapshot,evidence,revisionPath,verifyProofBinding,recordManufacturingCheck} from '../core/eda/revision-proof.js'
+import {previewLocalEdit,confirmLocalEdit,LocalEditError} from '../core/agent/local-edit-session.js'
+import {readRoutingCheckpoint,claimRoutingCheckpoint} from '../core/eda/auto-board/routing-checkpoint.js'
 import {requirements,localDesignTarget} from '../core/eda/auto-board/circuit-ir.js'
 import {readLayoutCheckpoint} from '../core/eda/auto-board/transfer-checkpoint.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
@@ -114,7 +116,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   function register(src,{workspace,id},revision){
     const key=id+'-rev-'+revision
     const proof=evidence(workspace,revision,src.sha256)
-    const svg=workspaceFile(workspace,proof?revisionPath(workspace,revision):workspace,'agent','schematic-preview.svg')
+    const svg=workspaceFile(workspace,proof&&revision?revisionPath(workspace,revision):workspace,'agent','schematic-preview.svg')
     Object.assign(src.board,{id:key,projectId:id,revision,proof,workspaceDir:workspace,
       schematicUrl:fs.existsSync(svg)?'/api/projects/'+id+'/schematic':undefined})
     boards.set(key,src)
@@ -302,6 +304,67 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           return send(await mcpRegistry.test(mcp[1],{signal:controller.signal}))
         }
       }
+      const revReport=url.match(/^\/api\/projects\/([\w-]+)\/revisions\/(rev-\d+)\/report$/)
+      if(req.method==='GET'&&revReport){
+        const prior=project(revReport[1]),{workspace}=prior
+        const revNum=Number(revReport[2].slice(4))
+        const dir=revNum===0?workspaceFile(workspace,'board'):revisionPath(workspace,revNum)
+        const candidates=revNum===0?['source.epcb2','source.kicad_pcb','pcb/PCB1.epcb2','module.kicad_pcb']:['revision.epcb2','revision.kicad_pcb','board/pcb/PCB1.epcb2','board/module.kicad_pcb']
+        const file=candidates.map(c=>workspaceFile(workspace,dir,c)).find(f=>fs.existsSync(f))
+        if(!file)return send({error:'未找到指定修订'},404)
+        const actualSha=sha256(fs.readFileSync(file))
+        const proofFile=workspaceFile(workspace,revisionPath(workspace,revNum),'proof.json')
+        const rawProof=fs.existsSync(proofFile)?JSON.parse(fs.readFileSync(proofFile,'utf8')):null
+        return send({revisionId:revReport[2],revision:revNum,actualSha256:actualSha,...verifyProofBinding(rawProof,actualSha)})
+      }
+      const localEdit=url.match(/^\/api\/projects\/([\w-]+)\/local-edit\/(preview|confirm)$/)
+      if(req.method==='POST'&&localEdit){
+        const prior=project(localEdit[1]),{workspace}=prior
+        if(revising.has(workspace))return send({error:'正在保存修订'},409)
+        revising.add(workspace)
+        try{
+          let src
+          try{src=editable(prior)}
+          catch(err){
+            if(localEdit[2]==='confirm'&&/SHA-256|修订与检查凭证不匹配/.test(err.message))
+              return send({error:'源文件已变化，请重新预览差异',code:'SOURCE_CHANGED_REPREVIEW_REQUIRED'},409)
+            throw err
+          }
+          if(localEdit[2]==='preview'){
+            const preview=await previewLocalEdit({
+              projectId:prior.id,workspace,revision:src.board.revision,source:src,
+              plan:body.plan,scope:body.scope||{},externalRefs:body.externalRefs||null,
+              rules:body.rules||null,expectedImprovement:body.expectedImprovement||null,
+              signal:AbortSignal.timeout(120000)
+            })
+            return send(preview)
+          }
+          const {revision,revisionDir}=nextRevision(workspace)
+          atomicWrite(path.join(revisionDir,'pending'),'1')
+          try{
+            const out=await confirmLocalEdit({
+              projectId:prior.id,workspace,source:src,approvalToken:body.approvalToken,
+              revision,revisionDir,rulesAfter:body.rulesAfter||null,
+              withEdaLock:tasks.withEdaLock,verifyNative,signal:AbortSignal.timeout(120000)
+            })
+            if(out.accepted){
+              fs.rmSync(path.join(revisionDir,'pending'),{force:true})
+              const updated=readRevision(workspace,{file:out.artifact.file,sha256:out.candidateSha256})
+              register(updated,prior,revision)
+              appendConversation(workspace,{role:'assistant',content:'局部改板已通过门禁并生成 '+out.revisionId,revision,taskId:out.revisionId})
+              return send({...out,board:updated.board})
+            }
+            fs.rmSync(path.join(revisionDir,'pending'),{force:true})
+            return send(out,out.code==='SOURCE_CHANGED_REPREVIEW_REQUIRED'?409:422)
+          }catch(err){
+            safeCleanup(revisionDir)
+            throw err
+          }
+        }catch(err){
+          if(err instanceof LocalEditError)return send({error:err.message,code:err.code,...(err.expectedHash?{expectedHash:err.expectedHash,actualHash:err.actualHash}:{})},err.status||400)
+          throw err
+        }finally{revising.delete(workspace)}
+      }
       const delivery=url.match(/^\/api\/projects\/([\w-]+)\/(revisions|diff|rollback|dfm|export|exports|enclosure-fit)$/)
       if(delivery){
         const prior=project(delivery[1]),{workspace}=prior
@@ -318,7 +381,13 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             return send(diffBoards(read('from',-2),read('to',-1)))
           }
           case 'POST rollback':return send(await revise(prior,body,true))
-          case 'POST dfm':return send(runDfmCheck(editable(prior).board,{bom:readBom(workspace)}))
+          case 'POST dfm':{
+            const {board,file,sha256:fileSha256}=editable(prior)
+            const dfm=runDfmCheck(board,{bom:readBom(workspace)})
+            if(sha256(fs.readFileSync(file))!==fileSha256)throw Error('制造检查期间板图 SHA-256 已变化')
+            const verification=recordManufacturingCheck(workspace,board.revision,fileSha256,dfm)
+            return send({...dfm,revision:board.revision,verification})
+          }
           case 'POST enclosure-fit':return send(enclosureFit(workspace,boardFor3D(prior),body,readBom(workspace)))
           case 'GET exports':return send(listExportPacks(workspace))
           case 'POST export':{
@@ -326,11 +395,15 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             if(typeof includeNativeGerber!=='boolean'||typeof includeStep3D!=='boolean')throw Error('原生导出参数无效')
             const controller=new AbortController(),{signal}=controller
             res.once('close',()=>controller.abort())
-            return send(await tasks.withEdaLock(()=>{
-              const {board,text,name,file}=editable(prior)
-              if((!board.proof?.verified||board.proof.hash!==sha256(text))&&(includeNativeGerber||includeStep3D)&&name.endsWith('.epcb2'))throw Error('未验证草稿不可导出原生制造文件')
+            return send(await tasks.withEdaLock(async()=>{
+              const {board,text,name,file,sha256:fileSha256}=editable(prior)
+              if((!board.proof?.verified||board.proof.hash!==fileSha256)&&(includeNativeGerber||includeStep3D)&&name.endsWith('.epcb2'))throw Error('未验证草稿不可导出原生制造文件')
               const projectDir=board.proof?.project?workspaceFile(workspace,board.proof.project):path.basename(path.dirname(file))==='pcb'?path.dirname(path.dirname(file)):undefined
-              return exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir})
+              const pack=await exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir})
+              if(sha256(fs.readFileSync(file))!==fileSha256)throw Error('导出期间板图 SHA-256 已变化')
+              const {nativeGerber,step3D,packId,dfm}=pack
+              const verification=recordManufacturingCheck(workspace,board.revision,fileSha256,{...dfm,nativeGerber,step3D,packId})
+              return {...pack,revision:board.revision,verification}
             },signal))
           }
         }
@@ -346,7 +419,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.7.7'})
+        case 'GET /api/health':return send({ok:true,version:'0.7.8'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -449,7 +522,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"})
         return res.end(svg)
       }
-      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|resume-layout))?$/)
+      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|resume-layout|resume-routing))?$/)
       if(match&&tasks.get(match[1])){
         const [,id,op]=match
         if(!op)return send(tasks.get(id))
@@ -458,28 +531,79 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           const fallback=error=>send({error,code:'LAYOUT_CHECKPOINT_UNAVAILABLE',task:tasks.get(id)},409)
           if(job.mode!=='design'||job.status!=='failed'||!job.layoutSeal||!job.retryPrompt)
             return fallback('没有可用的转板检查点，请取回原需求重新提交。')
-          const {workspace}=project(job.projectId,job.workspaceDir)
-          if(revising.has(workspace)||tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
-          let transfer
+          if(!tasks.claimResume(id))return send({error:'该检查点正在恢复或已恢复，请勿重复点击。',code:'CHECKPOINT_ALREADY_CONSUMED'},409)
+          let claimedFor=null
           try{
-            const newest=Math.max(0,...fs.readdirSync(workspaceFile(workspace,'revisions'))
-              .filter(name=>/^rev-\d+$/.test(name)).map(name=>Number(name.slice(4))))
-            if(newest!==job.revision)throw Error('已有更新的修订')
-            transfer=readLayoutCheckpoint({workspace,revisionDir:revisionPath(workspace,job.revision),sealHash:job.layoutSeal,
-              identity:{taskId:id,projectId:job.projectId,revision:job.revision}})
-          }catch(error){
-            tasks.discardLayoutCheckpoint(id)
-            const reason=error.message.includes('SHA-256')?'转板检查点 SHA-256 校验失败':'转板检查点与原修订不匹配'
-            return fallback(reason+'，请取回原需求重新提交。')
-          }
-          if(!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
-          const resumed=tasks.start({continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
-            mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,
-            prepare:()=>transfer.prepared},async ctx=>{
-            const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer:transfer})
-            return {...result,projectId:ctx.projectId}
-          })
-          return send(tasks.get(resumed.id),202)
+            const {workspace}=project(job.projectId,job.workspaceDir)
+            if(revising.has(workspace)||tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
+            let transfer
+            try{
+              const newest=Math.max(0,...fs.readdirSync(workspaceFile(workspace,'revisions'))
+                .filter(name=>/^rev-\d+$/.test(name)).map(name=>Number(name.slice(4))))
+              if(newest!==job.revision)throw Error('已有更新的修订')
+              transfer=readLayoutCheckpoint({workspace,revisionDir:revisionPath(workspace,job.revision),sealHash:job.layoutSeal,
+                identity:{taskId:id,projectId:job.projectId,revision:job.revision}})
+            }catch(error){
+              tasks.discardLayoutCheckpoint(id)
+              const reason=error.message.includes('SHA-256')?'转板检查点 SHA-256 校验失败':'转板检查点与原修订不匹配'
+              return fallback(reason+'，请取回原需求重新提交。')
+            }
+            if(!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
+            const resumed=tasks.start({continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
+              mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,
+              prepare:()=>transfer.prepared},async ctx=>{
+              const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer:transfer})
+              return {...result,projectId:ctx.projectId}
+            })
+            claimedFor=resumed.id
+            return send(tasks.get(resumed.id),202)
+          }finally{tasks.finishResume(id,claimedFor)}
+        }
+        if(req.method==='POST'&&op==='resume-routing'){
+          const job=tasks.get(id)
+          if(!job.routingSeal||!['failed','paused'].includes(job.status))
+            return send({error:'没有可用的布线断点，请重新运行。',code:'ROUTING_CHECKPOINT_UNAVAILABLE'},409)
+          if(!tasks.claimResume(id))
+            return send({error:'该布线断点正在恢复或已恢复，请勿重复点击。',code:'CHECKPOINT_ALREADY_CONSUMED'},409)
+          let claimedFor=null
+          try{
+            const {workspace}=project(job.projectId,job.workspaceDir)
+            if(revising.has(workspace)||job.status!=='paused'&&tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
+            const revDir=revisionPath(workspace,job.revision)
+            const identity={taskId:id,projectId:job.projectId,revision:job.revision}
+            let saved,layoutTransfer
+            try{
+              const newest=Math.max(0,...fs.readdirSync(workspaceFile(workspace,'revisions'))
+                .filter(name=>/^rev-\d+$/.test(name)).map(name=>Number(name.slice(4))))
+              if(newest!==job.revision)throw Error('已有更新的修订')
+              saved=readRoutingCheckpoint({
+                workspace,revisionDir:revDir,sealHash:job.routingSeal,identity,
+                expectedHashes:body.expectedHashes||null
+              })
+              if(job.layoutSeal)layoutTransfer=readLayoutCheckpoint({workspace,revisionDir:revDir,identity,sealHash:job.layoutSeal})
+            }catch(err){
+              return send({error:err.message,code:err.code||'ROUTING_CHECKPOINT_INVALID',details:err.details||{}},409)
+            }
+            if(!layoutTransfer&&tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
+            if(layoutTransfer&&!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
+            const resumeId='resume-'+randomUUID().slice(0,12)
+            claimRoutingCheckpoint({workspace,revisionDir:revDir,sealHash:job.routingSeal,taskId:resumeId})
+            claimedFor=resumeId
+            const stopping=tasks.stopPausedForResume(id)
+            if(stopping)await stopping
+            const resumed=tasks.start({id:resumeId,continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
+              mode:job.mode||'design',title:'续跑布线 · '+job.title,request:job.retryPrompt||job.title,layoutRecovery:true,
+              prepare:layoutTransfer?()=>layoutTransfer.prepared:undefined},async ctx=>{
+              if(layoutTransfer){
+                const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer,routingTransfer:saved.checkpoint})
+                return {...result,resumedFrom:id,projectId:ctx.projectId}
+              }
+              return {summary:'已从布线断点恢复（剩余 '+(saved.checkpoint.remainingNets?.length??0)+' 个网络）',
+                resumedFrom:id,remainingNets:saved.checkpoint.remainingNets??[],routedNets:saved.checkpoint.routedNets??[],
+                projectId:ctx.projectId}
+            })
+            return send(tasks.get(resumed.id),202)
+          }finally{tasks.finishResume(id,claimedFor)}
         }
         if(req.method==='GET'&&op==='frame')return send(publicFrame(id,tasks.frame(id))||{})
         if(req.method==='POST'&&op==='pause')return tasks.pause(id)?send({ok:true}):send({error:'当前步骤已结束或不支持暂停'},409)

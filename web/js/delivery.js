@@ -2,11 +2,11 @@ const $=selector=>document.querySelector(selector)
 const tiers={basic:'基础库',extended:'扩展库',unassigned:'未分配'}
 const statuses={pass:'通过',warn:'警告',fail:'失败'}
 
-export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
+export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVerificationUpdate}){
   const modal=$('#deliveryModal'),report=$('#dfmReport'),history=$('#packHistory')
   const detail=$('#packDetail'),status=$('#packStatus'),run=$('#runDfm'),generate=$('#exportPack')
   const native=$('#includeNativeGerber'),step=$('#includeStep3D')
-  let session=0,packs=[],route
+  let session=0,packs=[],route,projectId
   const badge=(state,text)=>'<span class="dfm-badge '+esc(state)+'">'+esc(text)+'</span>'
   function renderDfm({score,summary,passed,checks,bomAnalysis:b}){
     const state=!passed?'fail':summary.warn?'warn':'pass'
@@ -53,10 +53,12 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
   }
   async function check(){
     const token=session
+    const id=projectId
     run.disabled=true
     report.textContent='正在检查最新板图…'
     try{
       const data=await api(route+'dfm',{})
+      onVerificationUpdate?.(data.verification,id,data.revision)
       if(token===session)renderDfm(data)
     }catch(e){if(token===session)report.textContent=e.message}
     finally{if(token===session)run.disabled=false}
@@ -64,10 +66,12 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
   run.onclick=safe(check)
   generate.onclick=safe(async()=>{
     const token=session
+    const id=projectId
     generate.disabled=native.disabled=step.disabled=true
     status.textContent='正在生成交付包…'
     try{
       const pack=await api(route+'export',{includeNativeGerber:native.checked,includeStep3D:step.checked})
+      onVerificationUpdate?.(pack.verification,id,pack.revision)
       if(token!==session)return
       showHistory([pack,...packs])
       renderDfm(pack.dfm)
@@ -81,6 +85,7 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder}){
     const id=getProjectId()
     if(!id||id==='large-150')return toast('请先打开真实本地工程再进行 DFM 体检与交付导出')
     const token=++session
+    projectId=id
     route='projects/'+id+'/'
     const latest=$('#revSelect option:last-child')?.value
     $('#deliveryBoard').textContent=[$('#boardTitle').textContent,latest].filter(Boolean).join(' · ')

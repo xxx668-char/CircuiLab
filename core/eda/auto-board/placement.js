@@ -2,6 +2,7 @@ import { mm } from './format.js';
 import { LayoutConflict } from './router.js';
 import {checkDip40Pads} from './package-fit.js';
 const snap = (n) => Math.round(4 * n) / 4;
+const snapHalf = (n) => Math.round(2 * n) / 2;
 const clean = (n) => +n.toFixed(4);
 const rect = (x, y, w, h) => ({ x, y, w, h });
 const hits = (a, b, gap) =>
@@ -179,12 +180,14 @@ export function extents(raw, c) {
     }
   }
   const body = bounds(points);
-  const isEdgeConnector = Boolean(
-    c.edge ||
-      /TYPE[-_ ]?C|USB[-_ ]?C|MICRO[-_ ]?USB|USB[-_ ]?MICRO|EDGE[-_ ]?JACK/i.test(
-        [c.device, c.name, c.footprint, /^[JPX]/.test(c.ref) ? c.role : ''].join(' '),
-      ),
-  );
+  const isEdgeConnector =
+    c.edge !== false &&
+    Boolean(
+      c.edge ||
+        /TYPE[-_ ]?C|USB[-_ ]?C|MICRO[-_ ]?USB|USB[-_ ]?MICRO|EDGE[-_ ]?JACK|CONN[-_ ]?TH|XH2\.54|PH2\.0|JST|KF301|TERMINAL|POWER[-_ ]?(?:IN|JACK|HDR)|HEADER|HDR[-_ ]?TH|PIN[-_ ]?HEADER|排针|接线端子/i.test(
+          [c.device, c.name, c.footprint, /^[JPX]/.test(c.ref) ? c.role : ''].join(' '),
+        ),
+    );
   return { pins, slots, w: body.w, h: body.h, body, copper, minPitchMm, center: [body.x, body.y], isEdgeConnector };
 }
 
@@ -201,6 +204,8 @@ export function ccPullDownPad(component, pads) {
 }
 
 const oscillator = /HSE|OSC|XTAL/i;
+const powerInputPattern = /^(?:5V|VIN|VBUS|VCC|PWR|\+?(?:9|12|24)V)$/i;
+const isTwoPinPassive = (c, pins) => /^[RCDL]\d/i.test(c.ref) && pins.length === 2;
 function priority({ c, pins, isEdgeConnector }) {
   if (isEdgeConnector) return 0;
   if (pins.length >= 8 || /^U\d/.test(c.ref)) return 1;
@@ -208,29 +213,155 @@ function priority({ c, pins, isEdgeConnector }) {
   if (c.near || /^C\d/.test(c.ref)) return 3;
   return 4;
 }
-function targetFor(c, pads, usage) {
-  const nets = Object.values(c.pins).filter((net) => net && net !== 'GND');
-  const placed = Object.values(pads);
-  const crystal = /^C\d/.test(c.ref) && placed.find(p =>
-    /^[YX]\d/.test(p.ref) && oscillator.test(p.net) && nets.includes(p.net));
-  const near = crystal?.ref ?? c.near;
-  const host = placed.filter((p) => (near ? p.ref === near : /^U\d/.test(p.ref)));
-  if (!host.length || (!c.near && !/^[CYX]\d/.test(c.ref))) return;
-  let matching = host.filter((p) => nets.includes(p.net));
-  const preferred = matching.filter(
-    (p) => /^(?:VDD|VCC|VIN|VOUT)|OSC|HSE|XTAL/i.test(p.pinName) || oscillator.test(p.net),
-  );
-  if (preferred.length) matching = preferred;
-  if (!matching.length && c.near) matching = host;
-  if (!matching.length) return;
-  // Distribute bypass caps across supply banks rather than clustering all at the package origin.
-  if (/^C\d/.test(c.ref) && !nets.some((n) => oscillator.test(n))) {
-    const distance = (p) => (usage.get(p.id) ?? 0) * 1000 + Math.hypot(p.x - c.x, p.y - c.y);
-    matching.sort((a, b) => distance(a) - distance(b));
-    usage.set(matching[0].id, (usage.get(matching[0].id) ?? 0) + 1);
-    matching.length = 1;
+function connectedNetCount(c, placedNets) {
+  let count = 0;
+  const seen = new Set();
+  for (const net of Object.values(c.pins || {})) {
+    if (!net || net === 'GND' || seen.has(net)) continue;
+    seen.add(net);
+    if (placedNets.has(net)) count++;
   }
-  return ['x', 'y'].map((k) => snap(matching.reduce((sum, p) => sum + p[k], 0) / matching.length));
+  return count;
+}
+function chooseEdgeRotation(raw, c, edge) {
+  if (c.locked || c.fixed) return c.rotation ?? 0;
+  const base = extents(raw, c);
+  if (base.pins.length < 2) return c.rotation ?? 0;
+  const span = (ext) => {
+    const xs = ext.pins.map((p) => p.x),
+      ys = ext.pins.map((p) => p.y);
+    return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  };
+  const wantVertical = edge === 'left' || edge === 'right';
+  const [bx, by] = span(base);
+  if ((wantVertical && by >= bx - 1e-4) || (!wantVertical && bx >= by - 1e-4)) return c.rotation ?? 0;
+  for (const r of [0, 90, 180, 270]) {
+    if (r === (c.rotation ?? 0)) continue;
+    const ext = extents(raw, { ...c, rotation: r });
+    const [sx, sy] = span(ext);
+    if ((wantVertical && sy >= sx - 1e-4) || (!wantVertical && sx >= sy - 1e-4)) return r;
+  }
+  return c.rotation ?? 0;
+}
+function outwardFromHost(ax, ay, hostBox, selfW, selfH, gap = 2.0) {
+  const dx = ax - hostBox.x,
+    dy = ay - hostBox.y;
+  if (Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) return [ax, ay];
+  const rx = Math.abs(dx) / Math.max(hostBox.w / 2, 0.5);
+  const ry = Math.abs(dy) / Math.max(hostBox.h / 2, 0.5);
+  if (rx >= ry) {
+    const side = dx >= 0 ? 1 : -1;
+    return [snapHalf(hostBox.x + side * (hostBox.w / 2 + selfW / 2 + gap)), snapHalf(ay)];
+  }
+  const side = dy >= 0 ? 1 : -1;
+  return [snapHalf(ax), snapHalf(hostBox.y + side * (hostBox.h / 2 + selfH / 2 + gap))];
+}
+function targetFor(c, pads, usage, footprints = {}, selfBody = { w: 2, h: 2 }) {
+  const nets = Object.values(c.pins).filter((net) => net && net !== 'GND');
+  if (!nets.length) return;
+  const placed = Object.values(pads);
+  const crystal =
+    /^C\d/.test(c.ref) &&
+    placed.find((p) => /^[YX]\d/.test(p.ref) && oscillator.test(p.net) && nets.includes(p.net));
+  if (crystal || c.near) {
+    const near = crystal?.ref ?? c.near;
+    const host = placed.filter((p) => p.ref === near);
+    let matching = host.filter((p) => nets.includes(p.net));
+    const preferred = matching.filter(
+      (p) => /^(?:VDD|VCC|VIN|VOUT)|OSC|HSE|XTAL/i.test(p.pinName) || oscillator.test(p.net),
+    );
+    if (preferred.length) matching = preferred;
+    if (!matching.length && c.near) matching = host;
+    if (!matching.length) return;
+    return ['x', 'y'].map((k) => snap(matching.reduce((sum, p) => sum + p[k], 0) / matching.length));
+  }
+  const isBulk =
+    /^C\d/.test(c.ref) &&
+    Object.values(c.pins).includes('GND') &&
+    /储能|输入|bulk|input/i.test(String(c.role || ''));
+  if (isBulk) {
+    const connPins = placed.filter((p) => p.isEdgeConnector && nets.includes(p.net));
+    if (connPins.length) {
+      const host = connPins[0].ref;
+      const hostBox = footprints[host]?.box;
+      const ax = connPins.reduce((s, p) => s + p.x, 0) / connPins.length;
+      const ay = connPins.reduce((s, p) => s + p.y, 0) / connPins.length;
+      return hostBox ? outwardFromHost(ax, ay, hostBox, selfBody.w, selfBody.h, 2.2) : [snapHalf(ax), snapHalf(ay)];
+    }
+  }
+  // Distribute bypass caps across IC supply banks rather than clustering all at the package origin.
+  if (/^C\d/.test(c.ref) && !nets.some((n) => oscillator.test(n))) {
+    const icHost = placed.filter((p) => /^U\d/.test(p.ref));
+    let matching = icHost.filter((p) => nets.includes(p.net));
+    const preferred = matching.filter(
+      (p) => /^(?:VDD|VCC|VIN|VOUT)|OSC|HSE|XTAL/i.test(p.pinName) || oscillator.test(p.net),
+    );
+    if (preferred.length) matching = preferred;
+    if (matching.length) {
+      const distance = (p) => (usage.get(p.id) ?? 0) * 1000 + Math.hypot(p.x - c.x, p.y - c.y);
+      matching.sort((a, b) => distance(a) - distance(b));
+      const pick = matching[0];
+      usage.set(pick.id, (usage.get(pick.id) ?? 0) + 1);
+      const hostBox = footprints[pick.ref]?.box;
+      if (hostBox && (hostBox.w >= 2 || hostBox.h >= 2)) {
+        return outwardFromHost(pick.x, pick.y, hostBox, selfBody.w, selfBody.h, 2.0);
+      }
+      return [snapHalf(pick.x), snapHalf(pick.y)];
+    }
+  }
+  // General topological placement for unlocked 2-pin/3-pin components.
+  if (!/^(?:[RCDLQ]|FB)\d/i.test(c.ref)) return;
+  const matched = placed.filter((p) => nets.includes(p.net));
+  if (!matched.length) return;
+  const refs = [...new Set(matched.map((p) => p.ref))];
+  if (refs.length === 1) {
+    const host = refs[0];
+    const ax = matched.reduce((s, p) => s + p.x, 0) / matched.length;
+    const ay = matched.reduce((s, p) => s + p.y, 0) / matched.length;
+    const hostBox = footprints[host]?.box;
+    if (hostBox) return outwardFromHost(ax, ay, hostBox, selfBody.w, selfBody.h, 2.0);
+    return [snapHalf(ax), snapHalf(ay)];
+  }
+  const centers = refs.map((ref) => {
+    const group = matched.filter((p) => p.ref === ref);
+    return [
+      group.reduce((s, p) => s + p.x, 0) / group.length,
+      group.reduce((s, p) => s + p.y, 0) / group.length,
+    ];
+  });
+  return [
+    snapHalf(centers.reduce((s, p) => s + p[0], 0) / centers.length),
+    snapHalf(centers.reduce((s, p) => s + p[1], 0) / centers.length),
+  ];
+}
+function scorePassivePose(x, y, pins, pads, hostCenter) {
+  const placed = Object.values(pads);
+  let cost = 0;
+  for (const p of pins) {
+    if (!p.net) continue;
+    const peers = placed.filter((o) => o.net === p.net);
+    if (!peers.length) continue;
+    const px = x + p.x,
+      py = y + p.y;
+    let nearest = peers[0],
+      bestD = Infinity;
+    for (const o of peers) {
+      const d = Math.abs(px - o.x) + Math.abs(py - o.y);
+      if (d < bestD) {
+        bestD = d;
+        nearest = o;
+      }
+    }
+    cost += bestD * (p.net === 'GND' ? 0.35 : 2.5);
+    if (p.net !== 'GND' && hostCenter) {
+      const cx = x + (pins[0].x + pins[1].x) / 2;
+      const cy = y + (pins[0].y + pins[1].y) / 2;
+      const padDist = Math.hypot(px - nearest.x, py - nearest.y);
+      const centerDist = Math.hypot(cx - nearest.x, cy - nearest.y);
+      if (padDist > centerDist + 0.15) cost += 2.2;
+    }
+  }
+  return cost;
 }
 
 // For a DIP40 module the generated 1x20 headers are a single mechanical
@@ -278,7 +409,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
   }
   const grow = dual || design.fixedSize || repair.widenBoard === false ? 0 : attempt * 4;
   const extra = new Set(repair.extraGapRefs);
-  const width = design.width + grow,
+  let width = design.width + grow,
     height = design.height + grow;
   const holes = design.mountingHoles
     ? [-1, 1].flatMap((i) => [-1, 1].map((k) => [i * (width / 2 - 4), k * (height / 2 - 4)]))
@@ -290,102 +421,211 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     notes = [],
     footprints = {},
     footprintHoles = [],
-    usage = new Map();
+    usage = new Map(),
+    placedNets = new Set(),
+    placedPassives = [];
   const items = design.parts
     .map((c) => ({ c, ...extents(raw, c) }))
     .sort((a, b) => priority(a) - priority(b) || b.w * b.h - a.w * a.h);
+  const primaryIc = !dual
+    ? items
+        .filter((it) => !it.isEdgeConnector && /^U\d/i.test(it.c.ref) && it.pins.length >= 4 && !it.c.locked && !it.c.fixed && !it.c.edge)
+        .sort((a, b) => b.pins.length - a.pins.length || b.w * b.h - a.w * a.h)[0]?.c.ref
+    : undefined;
   while (items.length) {
-    const ready = items.findIndex(({ c }) => !c.near || pos[c.near]);
-    const { c, pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = items.splice(
-      Math.max(0, ready),
-      1,
-    )[0];
-    let best,
-      score = Infinity;
-    const target = dual && c.bulk ? null : targetFor(c, pads, usage);
+    const minPrio = Math.min(...items.map((it) => priority(it)));
+    let pickIdx = items.findIndex((it) => priority(it) === minPrio && (!it.c.near || pos[it.c.near]));
+    if (pickIdx === -1) pickIdx = items.findIndex(({ c }) => !c.near || pos[c.near]);
+    if (pickIdx === -1) pickIdx = 0;
+    if (minPrio >= 3) {
+      let bestScore = -1;
+      for (let idx = 0; idx < items.length; idx++) {
+        const it = items[idx];
+        if (priority(it) !== minPrio || (it.c.near && !pos[it.c.near])) continue;
+        const conn = connectedNetCount(it.c, placedNets);
+        if (conn > bestScore) {
+          bestScore = conn;
+          pickIdx = idx;
+        }
+      }
+    }
+    let item = items.splice(pickIdx, 1)[0];
+    let { c, pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item;
     let [sx, sy] = [(c.x * width) / design.width, (c.y * height) / design.height];
+    const isPowerConn =
+      isEdgeConnector &&
+      (Object.values(c.pins || {}).some((n) => powerInputPattern.test(n)) ||
+        /电源|power|vin|vbus|5v/i.test(String(c.role || '')));
+    let edge =
+      c.edge === false
+        ? undefined
+        : c.edge ||
+          (isEdgeConnector &&
+            (c.autoCoord
+              ? isPowerConn
+                ? 'left'
+                : 'right'
+              : Math.abs(sx / width) > Math.abs(sy / height)
+                ? sx < 0
+                  ? 'left'
+                  : 'right'
+                : sy > 0
+                  ? 'top'
+                  : 'bottom'));
+    if (edge && isEdgeConnector && !dual) {
+      const rot = chooseEdgeRotation(raw, c, edge);
+      if (rot !== (c.rotation ?? 0)) {
+        c = { ...c, rotation: rot };
+        item = { c, ...extents(raw, c) };
+        ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item);
+      }
+      if (c.autoCoord && !c.edge) sy = 0;
+    }
     const ccPad = ccPullDownPad(c, pads);
+    const target =
+      dual && c.bulk
+        ? null
+        : ccPad
+          ? null
+          : c.ref === primaryIc && (c.autoCoord || Math.hypot(sx, sy) > Math.min(width, height) * 0.25)
+            ? [0, 0]
+            : targetFor(c, pads, usage, footprints, { w, h });
     // Share the space with power fan-out. Preserve part of the requested placement
     // instead of packing the two CC resistors against the connector body.
     if (ccPad) [sx, sy] = [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
-    [sx, sy] = target ?? [snap(sx), snap(sy)];
-    const anchor=dual?.rows.includes(c.ref)
-    if(anchor){sx=c.x;sy=c.y}
-    const edge =
-      c.edge ||
-      (isEdgeConnector &&
-        (Math.abs(sx / width) > Math.abs(sy / height)
-          ? sx < 0
-            ? 'left'
-            : 'right'
-          : sy > 0
-            ? 'top'
-            : 'bottom'));
-    const limits = {};
-    for (const [side, size, sign] of [
-      ['left', width, -1],
-      ['right', width, 1],
-      ['bottom', height, -1],
-      ['top', height, 1],
-    ]) {
-      const flush = side === edge;
-      const axis = side === 'left' || side === 'right' ? 'x' : 'y';
-      const access = Math.max(...pins.map((p) => sign * p[axis] + (p.net ? 0.6 : 0)));
-      limits[side] =
-        sign *
-        (size / 2 -
-          Math.max(
-            sign * copper[side] + (flush ? 0.42 : 0.55),
-            sign * body[side] - (flush ? 0.55 : 0),
-            access,
-          ));
+    const passiveOpt =
+      !dual && !edge && !c.locked && !c.fixed && isTwoPinPassive(c, pins);
+    [sx, sy] = target ?? [passiveOpt ? snapHalf(sx) : snap(sx), passiveOpt ? snapHalf(sy) : snap(sy)];
+    const anchor = dual?.rows.includes(c.ref);
+    if (anchor) {
+      sx = c.x;
+      sy = c.y;
     }
-    if (edge === 'left' || edge === 'right') sx = clean(limits[edge]);
-    if (edge === 'top' || edge === 'bottom') sy = clean(limits[edge]);
+    const computeLimits = (extPins, extCopper, extBody, marginMm) => {
+      const lim = {};
+      for (const [side, size, sign] of [
+        ['left', width, -1],
+        ['right', width, 1],
+        ['bottom', height, -1],
+        ['top', height, 1],
+      ]) {
+        const flush = side === edge;
+        const axis = side === 'left' || side === 'right' ? 'x' : 'y';
+        const access = Math.max(...extPins.map((p) => sign * p[axis] + (p.net ? 0.6 : 0)));
+        lim[side] =
+          sign *
+          (size / 2 -
+            Math.max(
+              sign * extCopper[side] + (flush ? 0.42 : marginMm),
+              sign * extBody[side] - (flush ? 0.55 : 0),
+              access,
+            ));
+      }
+      return lim;
+    };
+    const safeEdgeMargin = !dual && !edge ? Math.min(2.0, Math.max(0.65, Math.min(width, height) * 0.08)) : 0.55;
+    const marginsToTry = safeEdgeMargin > 0.56 ? [safeEdgeMargin, 0.55] : [0.55];
+    const rotations = passiveOpt ? [c.rotation ?? 0, ...[0, 90, 180, 270].filter((r) => r !== (c.rotation ?? 0))] : [c.rotation ?? 0];
+    const variants = rotations.map((rotation) => {
+      const ext = rotation === (c.rotation ?? 0) ? item : extents(raw, { ...c, rotation });
+      return { rotation, ext };
+    });
+    const hostRef = passiveOpt
+      ? Object.values(pads).find((p) => p.net && p.net !== 'GND' && Object.values(c.pins).includes(p.net))?.ref
+      : undefined;
+    const hostCenter = hostRef ? footprints[hostRef]?.center : undefined;
     const small = target && Math.max(w, h) <= 3.5;
-    function candidate(x, y) {
-      if (
-        x < limits.left - 0.0001 ||
-        x > limits.right + 0.0001 ||
-        y < limits.bottom - 0.0001 ||
-        y > limits.top + 0.0001
-      )
-        return;
-      const box = rect(x + body.x, y + body.y, w, h);
-      for (const other of boxes) {
-        const gap = dual ? 0.62 : (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
-        if (hits(box, other, gap + (!dual&&(extra.has(c.ref) || extra.has(other.ref)) ? 0.6 : 0))) return;
-      }
-      const value = (x - sx) ** 2 + (y - sy) ** 2 + (x !== sx && y !== sy ? 0.35 : 0);
-      if (value < score) {
-        score = value;
-        best = { x, y, box };
-      }
-    }
-    const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
-    for (let d = 0; d <= max && (d * d) / 4 <= score; d++) {
-      if (edge) {
-        for (const v of [d / 2, -d / 2]) {
-          if (edge === 'left' || edge === 'right') candidate(sx, sy + v);
-          else candidate(sx + v, sy);
+    let best,
+      score = Infinity;
+    for (const marginMm of marginsToTry) {
+      if (best) break;
+      const variantLimits = variants.map((v) => ({ ...v, limits: computeLimits(v.ext.pins, v.ext.copper, v.ext.body, marginMm) }));
+      const baseLim = variantLimits[0].limits;
+      let tsx = sx,
+        tsy = sy;
+      if (edge === 'left' || edge === 'right') tsx = clean(baseLim[edge]);
+      if (edge === 'top' || edge === 'bottom') tsy = clean(baseLim[edge]);
+      let firstBestD = Infinity;
+      function candidate(x, y, d) {
+        for (const { rotation, ext, limits } of variantLimits) {
+          if (
+            x < limits.left - 0.0001 ||
+            x > limits.right + 0.0001 ||
+            y < limits.bottom - 0.0001 ||
+            y > limits.top + 0.0001
+          )
+            continue;
+          const box = rect(x + ext.body.x, y + ext.body.y, ext.w, ext.h);
+          let blocked = false;
+          for (const other of boxes) {
+            const gap = dual ? 0.62 : (small || other.small) && other.ref ? 1.05 + attempt * 0.3 : 1.15 + attempt * 0.35;
+            if (hits(box, other, gap + (!dual && (extra.has(c.ref) || extra.has(other.ref)) ? 0.6 : 0))) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
+          let value;
+          if (passiveOpt) {
+            const padCost = scorePassivePose(x, y, ext.pins, pads, hostCenter);
+            const anchorDist = Math.hypot(x - tsx, y - tsy);
+            const alignBonus = placedPassives.some((p) => Math.abs(x - p.x) < 0.05 || Math.abs(y - p.y) < 0.05) ? -0.45 : 0;
+            const dY = height / 2 - Math.abs(y),
+              dX = width / 2 - Math.abs(x);
+            const mlccEdgeBonus =
+              /^C\d/i.test(c.ref) && Math.min(dX, dY) < 3.5
+                ? dY < dX
+                  ? ext.w >= ext.h
+                    ? -0.25
+                    : 0.15
+                  : ext.h >= ext.w
+                    ? -0.25
+                    : 0.15
+                : 0;
+            value = anchorDist * 0.8 + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
+          } else {
+            value = (x - tsx) ** 2 + (y - tsy) ** 2 + (x !== tsx && y !== tsy ? 0.35 : 0);
+          }
+          if (value < score) {
+            score = value;
+            best = { x, y, box, rotation, ext };
+          }
+          if (firstBestD === Infinity) firstBestD = d;
         }
-        continue;
       }
-      for (let k = -d; k <= d; k++) {
-        candidate(sx + d / 2, sy + k / 2);
-        if (d) candidate(sx - d / 2, sy + k / 2);
-        if (Math.abs(k) !== d) {
-          candidate(sx + k / 2, sy + d / 2);
-          candidate(sx + k / 2, sy - d / 2);
+      const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
+      for (let d = 0; d <= max; d++) {
+        if (passiveOpt) {
+          if (firstBestD !== Infinity && d > firstBestD + 6) break;
+        } else if ((d * d) / 4 > score) {
+          break;
+        }
+        if (edge) {
+          for (const v of [d / 2, -d / 2]) {
+            if (edge === 'left' || edge === 'right') candidate(tsx, tsy + v, d);
+            else candidate(tsx + v, tsy, d);
+          }
+          continue;
+        }
+        for (let k = -d; k <= d; k++) {
+          candidate(tsx + d / 2, tsy + k / 2, d);
+          if (d) candidate(tsx - d / 2, tsy + k / 2, d);
+          if (Math.abs(k) !== d) {
+            candidate(tsx + k / 2, tsy + d / 2, d);
+            candidate(tsx + k / 2, tsy - d / 2, d);
+          }
         }
       }
     }
     if (!best) throw new LayoutConflict('空间不足，无法保证 ' + c.ref + ' 与其他器件、固定孔和板边的间距');
-    const { x, y, box } = best;
-    boxes.push({ ...box, ref: c.ref, small });
+    const { x, y, box, rotation, ext } = best;
+    c = { ...c, rotation };
+    ({ pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = ext);
+    boxes.push({ ...box, ref: c.ref, small, edge });
+    if (isTwoPinPassive(c, pins)) placedPassives.push({ x, y, ref: c.ref });
     pos[c.ref] = [x, y, c.rotation];
     const center = [box.x, box.y];
-    footprints[c.ref] = { center, minPitchMm, isEdgeConnector, edge, box };
+    footprints[c.ref] = { center, minPitchMm, isEdgeConnector, edge, box, body, copper, pins };
     for (const s of slots) {
       if (s.kind === 'disc') footprintHoles.push({ ...s, ref: c.ref, x: clean(x + s.x), y: clean(y + s.y) });
       else
@@ -401,6 +641,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     if (x !== c.x || y !== c.y) notes.push(c.ref + ' 已根据封装、引脚或板边调整位置');
     const count = new Map();
     for (const p of pins) {
+      if (p.net && p.net !== 'GND') placedNets.add(p.net);
       const n = (count.get(p.num) ?? 0) + 1;
       count.set(p.num, n);
       const id = c.ref + '.' + p.num + (n > 1 ? '#' + n : '');
@@ -417,6 +658,130 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         isEdgeConnector,
         fine: minPitchMm <= 0.65 || p.minDim <= 0.36,
       };
+    }
+  }
+  // Global recentering and optional compact board fit before silkscreen generation.
+  if (!dual && !holes.length && !design.parts.some((p) => p.locked || p.fixed)) {
+    const partBoxes = boxes.filter((b) => b.ref);
+    const shiftRef = (ref, dx, dy) => {
+      if (!dx && !dy) return;
+      pos[ref][0] = clean(pos[ref][0] + dx);
+      pos[ref][1] = clean(pos[ref][1] + dy);
+      const fp = footprints[ref];
+      fp.center = [clean(fp.center[0] + dx), clean(fp.center[1] + dy)];
+      fp.box = rect(clean(fp.box.x + dx), clean(fp.box.y + dy), fp.box.w, fp.box.h);
+      const b = partBoxes.find((o) => o.ref === ref);
+      if (b) {
+        b.x = fp.box.x;
+        b.y = fp.box.y;
+      }
+      for (const p of Object.values(pads)) {
+        if (p.ref !== ref) continue;
+        p.x = clean(p.x + dx);
+        p.y = clean(p.y + dy);
+        p.anchorX = clean(p.anchorX + dx);
+        p.anchorY = clean(p.anchorY + dy);
+        p.center = fp.center;
+      }
+      for (const s of footprintHoles) {
+        if (s.ref !== ref) continue;
+        if (s.kind === 'disc') {
+          s.x = clean(s.x + dx);
+          s.y = clean(s.y + dy);
+        } else {
+          s.x0 = clean(s.x0 + dx);
+          s.x1 = clean(s.x1 + dx);
+          s.y0 = clean(s.y0 + dy);
+          s.y1 = clean(s.y1 + dy);
+        }
+      }
+    };
+    const bboxOf = (list) => {
+      const left = Math.min(...list.map((b) => b.x - b.w / 2));
+      const right = Math.max(...list.map((b) => b.x + b.w / 2));
+      const bottom = Math.min(...list.map((b) => b.y - b.h / 2));
+      const top = Math.max(...list.map((b) => b.y + b.h / 2));
+      return { left, right, bottom, top, w: right - left, h: top - bottom, cx: (left + right) / 2, cy: (top + bottom) / 2 };
+    };
+    if (partBoxes.length) {
+      const bb = bboxOf(partBoxes);
+      const edgeBoxes = partBoxes.filter((b) => b.edge);
+      const hasLR = edgeBoxes.some((b) => b.edge === 'left' || b.edge === 'right');
+      const hasTB = edgeBoxes.some((b) => b.edge === 'top' || b.edge === 'bottom');
+      const utilization = (bb.w * bb.h) / (width * height);
+      const avgMargin = ((width - bb.w) / 2 + (height - bb.h) / 2) / 2;
+      if (design.autoFitBoard && !design.fixedSize && (utilization < 0.45 || avgMargin > 5.5)) {
+        const nextW = Math.min(width, Math.max(20, Math.ceil((bb.w + 8.5) / 2) * 2));
+        const nextH = Math.min(height, Math.max(16, Math.ceil((bb.h + 8.5) / 2) * 2));
+        if (nextW < width || nextH < height) {
+          const proposedShifts = new Map();
+          const nonEdge = partBoxes.filter((b) => !b.edge);
+          const core = nonEdge.length ? bboxOf(nonEdge) : bb;
+          const dcX = snapHalf(-core.cx);
+          const dcY = snapHalf(-core.cy);
+          for (const b of partBoxes) {
+            const fp = footprints[b.ref];
+            let dx = dcX,
+              dy = dcY;
+            if (b.edge === 'left' || b.edge === 'right') {
+              const sign = b.edge === 'left' ? -1 : 1;
+              const access = Math.max(...fp.pins.map((p) => sign * p.x + (p.net ? 0.6 : 0)));
+              const targetX = sign * (nextW / 2 - Math.max(sign * fp.copper.left * (sign < 0 ? 1 : 0) + sign * fp.copper.right * (sign > 0 ? 1 : 0) + 0.42, sign * (sign < 0 ? fp.body.left : fp.body.right) - 0.55, access));
+              dx = clean(targetX - pos[b.ref][0]);
+            }
+            if (b.edge === 'top' || b.edge === 'bottom') {
+              const sign = b.edge === 'bottom' ? -1 : 1;
+              const access = Math.max(...fp.pins.map((p) => sign * p.y + (p.net ? 0.6 : 0)));
+              const targetY = sign * (nextH / 2 - Math.max(sign * (sign < 0 ? fp.copper.bottom : fp.copper.top) + 0.42, sign * (sign < 0 ? fp.body.bottom : fp.body.top) - 0.55, access));
+              dy = clean(targetY - pos[b.ref][1]);
+            }
+            proposedShifts.set(b.ref, [dx, dy]);
+          }
+          const movedBoxes = partBoxes.map((b) => {
+            const [dx, dy] = proposedShifts.get(b.ref);
+            return { ...b, x: b.x + dx, y: b.y + dy };
+          });
+          const fitsBoard = movedBoxes.every((b) => {
+            const padM = b.edge ? 0.3 : 1.0;
+            return (
+              Math.abs(b.x) + b.w / 2 <= nextW / 2 - padM + 0.05 &&
+              Math.abs(b.y) + b.h / 2 <= nextH / 2 - padM + 0.05
+            );
+          });
+          const noClash = movedBoxes.every((a, i) =>
+            movedBoxes.slice(0, i).every((b) => !hits(a, b, 1.05)),
+          );
+          if (fitsBoard && noClash) {
+            width = nextW;
+            height = nextH;
+            for (const b of partBoxes) {
+              const [dx, dy] = proposedShifts.get(b.ref);
+              shiftRef(b.ref, dx, dy);
+            }
+          }
+        }
+      } else {
+        const safeMargin = Math.min(2.0, Math.max(0.65, Math.min(width, height) * 0.08));
+        const dxRaw = hasLR ? 0 : snapHalf(-bb.cx);
+        const dyRaw = hasTB ? 0 : snapHalf(-bb.cy);
+        const clampShift = (delta, axis, size) => {
+          if (!delta) return 0;
+          let lo = -Infinity,
+            hi = Infinity;
+          for (const b of partBoxes) {
+            const half = (axis === 'x' ? b.w : b.h) / 2;
+            const m = b.edge ? 0.55 : Math.min(safeMargin, size / 2 - half - Math.abs(b[axis]) >= safeMargin ? safeMargin : 0.55);
+            const limit = size / 2 - half - m;
+            if (limit < 0) continue;
+            lo = Math.max(lo, -limit - b[axis]);
+            hi = Math.min(hi, limit - b[axis]);
+          }
+          return clean(Math.max(lo, Math.min(hi, delta)));
+        };
+        const dx = clampShift(dxRaw, 'x', width);
+        const dy = clampShift(dyRaw, 'y', height);
+        if (dx || dy) for (const b of partBoxes) shiftRef(b.ref, dx, dy);
+      }
     }
   }
   if(dual)verifyRows(dual.rows,pads)

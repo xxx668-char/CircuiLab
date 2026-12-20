@@ -188,7 +188,7 @@ test('local manufacturing pack, SHA-256 manifest, active CPL, BOM enrichment and
   const {projectId,workspaceDir}=await open(api),route='projects/'+projectId+'/'
   fs.writeFileSync(path.join(workspaceDir,'agent/bom.json'),JSON.stringify([{ref:'R1,R2',part:'C21190'}]))
   await api('boards/edit-component',{projectId,ref:'R1',dxMm:2,dyMm:1,rotateDeg:90})
-  const dfm=await api(route+'dfm',{})
+  const {verification,revision,...dfm}=await api(route+'dfm',{})
   assert.equal(dfm.bomAnalysis.basicCount,2)
   assert.equal(dfm.bomAnalysis.items[0].qty,2)
   assert.deepEqual(await api(route+'exports'),[])
@@ -198,6 +198,9 @@ test('local manufacturing pack, SHA-256 manifest, active CPL, BOM enrichment and
   assert.equal(pack.nativeGerber,false)
   const read=n=>fs.readFileSync(path.join(pack.exportDir,n))
   const manifest=JSON.parse(read('manifest.json'))
+  assert.equal(manifest.revision,revision)
+  assert.equal(verification.manufacturing.status,'passed')
+  assert.equal(pack.verification.manufacturing.packId,pack.packId)
   assert.equal(sha256(read('manifest.json')),pack.manifestSha256)
   assert.deepEqual(manifest.dfmSummary,dfm.summary)
   assert.deepEqual(JSON.parse(read('DFM_Report.json')),dfm)

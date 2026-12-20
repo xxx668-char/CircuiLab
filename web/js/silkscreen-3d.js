@@ -17,7 +17,7 @@ export function silkStrokes(marking,draw){
   const {text,height,width=height,angle=0,align,vertical,mirror}=marking
   if(typeof text!=='string'||!text||text.length>24||!(height>0&&width>0))return
   const label=text.toUpperCase()
-  const letterWidth=.58*width,spacing=.23*width,weight=Math.min(width,height)*.105
+  const letterWidth=.58*width,spacing=.23*width,weight=Math.min(width,height)*.135
   const extent=label.length*(letterWidth+spacing)-spacing
   const left=align==='left'?0:align==='right'?-extent:-extent/2
   const top=vertical==='top'?0:vertical==='bottom'?-height:-height/2

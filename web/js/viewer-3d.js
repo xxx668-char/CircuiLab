@@ -43,9 +43,58 @@ function buildPackage(c,pads,part,boardThickness){
   }
   function markPinOne(width,depth,pin){
     if(!pin)return
-    const [x,z]=local(pin),size=Math.min(width,depth)*.085
+    const [x,z]=local(pin),size=clamp(Math.min(width,depth)*.11,.35,.9)
     if(x===0||z===0)return
-    body(size,size,.988*t,t,'#A8AFB0',Math.sign(x)*width*.32,Math.sign(z)*depth*.32,'round')
+    body(size,size,.985*t,t+.02,'#D2D6DC',Math.sign(x)*width*.32,Math.sign(z)*depth*.32,'round')
+  }
+  function dualRowLeads(bodyW,bodyD,dipMode=false){
+    const locals=pads.map(p=>({p,xz:local(p)}))
+    const maxAbsX=Math.max(0,...locals.map(o=>Math.abs(o.xz[0])))
+    const maxAbsZ=Math.max(0,...locals.map(o=>Math.abs(o.xz[1])))
+    const alongX=maxAbsX>=maxAbsZ
+    const half=(alongX?bodyW:bodyD)/2
+    for(const {p,xz:[x,z]} of locals){
+      const across=alongX?x:z
+      if(Math.abs(across)<half*.7)continue
+      const side=Math.sign(across)||1
+      const rotation=((p.angle||0)-(c.angle||0))*rad
+      const landW=Math.abs(p.w*Math.cos(rotation))+Math.abs(p.h*Math.sin(rotation))
+      const landD=Math.abs(p.w*Math.sin(rotation))+Math.abs(p.h*Math.cos(rotation))
+      const leadW=dipMode?.52:clamp((alongX?landD:landW)*.76,.22,.56)
+      const put=(from,to,lo,hi)=>{
+        const mid=(from+to)/2*side,len=Math.max(.08,Math.abs(to-from))
+        if(alongX)metal(len,leadW,lo,hi,mid,z)
+        else metal(leadW,len,lo,hi,x,mid)
+      }
+      if(dipMode){
+        const end=Math.abs(across)
+        put(half*.92,end+.12,.38*t,.52*t)
+        if(alongX)metal(.46,leadW,-boardThickness-.45,.52*t,end*side,z)
+        else metal(leadW,.46,-boardThickness-.45,.52*t,x,end*side)
+      }else{
+        const toe=Math.max(half+.18,Math.abs(across)+(alongX?landW:landD)*.34)
+        const knee=half+Math.max(.12,(toe-half)*.42)
+        put(half*.92,knee,.36*t,.5*t)
+        put(Math.max(half*.9,knee-.14),knee+.04,.06*t,.5*t)
+        put(knee-.08,toe,0,.14*t)
+      }
+    }
+    return alongX
+  }
+  function dualRowBody(defaultAlongRatio=.68){
+    const locals=pads.map(p=>({p,xz:local(p)}))
+    const maxAbsX=Math.max(0,...locals.map(o=>Math.abs(o.xz[0])))
+    const maxAbsZ=Math.max(0,...locals.map(o=>Math.abs(o.xz[1])))
+    const alongX=maxAbsX>=maxAbsZ
+    const rowSpanAlong=alongX?Math.max(0,...locals.map(o=>Math.abs(o.xz[0]))):Math.max(0,...locals.map(o=>Math.abs(o.xz[1])))
+    const pinSpread=alongX?Math.max(0,...locals.map(o=>Math.abs(o.xz[1]))):Math.max(0,...locals.map(o=>Math.abs(o.xz[0])))
+    const nL=namedSize?Number(namedSize[1]):0,nW=namedSize?Number(namedSize[2]):0
+    const acrossMax=Math.max(.8,rowSpanAlong*1.58)
+    const across=c.bodyWidthMm&&alongX?c.bodyWidthMm:c.bodyHeightMm&&!alongX?c.bodyHeightMm:
+      nW?Math.min(nW,acrossMax):Math.max(1.2,rowSpanAlong*2*defaultAlongRatio)
+    const length=c.bodyHeightMm&&alongX?c.bodyHeightMm:c.bodyWidthMm&&!alongX?c.bodyWidthMm:
+      nL?Math.max(nL,pinSpread*2+1.0):Math.max(pinSpread*2+1.15,alongX?d:w)
+    return alongX?[across,length]:[length,across]
   }
   switch(kind){
     case 'micro-b':{
@@ -115,6 +164,25 @@ function buildPackage(c,pads,part,boardThickness){
       for(let i=0;i<12;i++)metal(w*.025,d*.23,.6*t,.62*t,(i-5.5)*w*.05,.34*d,gold)
       break
     case 'header':{
+      const shroud=/XH|PH2|JST/i.test([footprint,c.device,c.name,c.role].join(' '))
+      if(shroud){
+        const hw=Math.max(w+1.4,4.8),hd=Math.max(d+2.2,5.0)
+        const base=Math.max(1.2,t*.22)
+        body(hw,hd,0,base,'#EAE6DC',0,0,'bevel')
+        const wall=.55
+        body(hw,wall,base,t,'#EAE6DC',0,-hd/2+wall/2)
+        body(wall,hd,base,t,'#EAE6DC',-hw/2+wall/2,0)
+        body(wall,hd,base,t,'#EAE6DC',hw/2-wall/2,0)
+        body(hw*.68,wall,base,t*.85,'#EAE6DC',0,hd/2-wall/2)
+        body(hw-wall*2,hd-wall*2,base-.05,base+.06,'#CBC5B8',0,0)
+        for(const p of pads){
+          const [x,z]=local(p)
+          metal(.64,.64,base,t*.82,x,z,silver)
+          metal(.64,.64,t*.82,t*.88,x,z,gold,'bevel')
+          if(p.drill)metal(.64,.64,-boardThickness-.48,base,x,z,silver)
+        }
+        break
+      }
       const base=Math.max(.15*t,t-5.5)
       body(w,d,0,base,dark,0,0,'bevel')
       const pin=(x,z)=>{
@@ -197,10 +265,41 @@ function buildPackage(c,pads,part,boardThickness){
       metal(.94*width,.92*depth,.7*t,t,0,0,'#DFE5EC','bevel')
       break
     }
-    case 'led':
-      body(w,d,0,.4*t,'#EAE4CD')
-      body(.75*w,.9*d,.38*t,t,'#FFA31F',0,0,'lens','amber')
+    case 'soic':{
+      const [bw,bd]=dualRowBody(.68)
+      body(bw,bd,.1*t,t,color,0,0,'bevel')
+      markPinOne(bw,bd,pads.find(p=>String(p.num)==='1'))
+      dualRowLeads(bw,bd,false)
       break
+    }
+    case 'dip':{
+      const [bw,bd]=dualRowBody(.78)
+      body(bw,bd,.32*t,t,color,0,0,'bevel')
+      markPinOne(bw,bd,pads.find(p=>String(p.num)==='1'))
+      dualRowLeads(bw,bd,true)
+      break
+    }
+    case 'led':{
+      const ledText=[c.value,c.footprintLabel,c.footprint,c.role,c.name].join(' ')
+      const lensColor=/RED|\bRD\b|红/i.test(ledText)?'#E53935':/GREEN|GRN|绿/i.test(ledText)?'#43A047':/BLUE|蓝/i.test(ledText)?'#1E88E5':'#FFA31F'
+      const [x1,z1]=pads.length?local(pads[0]):[-1,0],[x2,z2]=pads.length>1?local(pads[1]):[1,0]
+      const alongX=Math.abs(x2-x1)>=Math.abs(z2-z1)
+      const lw=alongX?Math.max(w,1.6):Math.max(w,.85)
+      const ld=alongX?Math.max(d,.85):Math.max(d,1.6)
+      body(lw,ld,0,.4*t,'#EAE4CD')
+      for(const side of [-1,1]){
+        metal(alongX?lw*.17:lw,alongX?ld:ld*.17,0,.44*t,alongX?side*.415*lw:0,alongX?0:side*.415*ld)
+      }
+      // Pin 1 cathode polarity band (green marking on cathode end).
+      const p1=pads.find(p=>String(p.num)==='1')
+      if(p1){
+        const [px,pz]=local(p1)
+        const s=alongX?(Math.sign(px)||-1):(Math.sign(pz)||-1)
+        body(alongX?lw*.12:lw*.92,alongX?ld*.92:ld*.12,.39*t,.48*t,'#2E7D32',alongX?s*.28*lw:0,alongX?0:s*.28*ld)
+      }
+      body(alongX?lw*.62:lw*.86,alongX?ld*.86:ld*.62,.38*t,t,lensColor,0,0,'lens','amber')
+      break
+    }
     case 'ecap':{
       const size=Math.min(w,d)
       body(w,d,0,t*.1,dark)
@@ -222,10 +321,24 @@ function buildPackage(c,pads,part,boardThickness){
       body(w,d,0,t*.86)
       body(w*.8,d*.8,.86*t,t,'#505765',0,0,'round')
       break
-    default:
-      metal(w,.89*d,0,t*.18)
-      body(.82*w,d,.13*t,.99*t)
-      markPinOne(.82*w,d,pads.find(p=>String(p.num)==='1'))
+    default:{
+      const twoRow=pads.length>=4&&(()=>{
+        const locals=pads.map(p=>local(p))
+        const mx=Math.max(0,...locals.map(o=>Math.abs(o[0]))),mz=Math.max(0,...locals.map(o=>Math.abs(o[1])))
+        if(mx>=mz)return locals.some(o=>o[0]<-mx*.4)&&locals.some(o=>o[0]>mx*.4)
+        return locals.some(o=>o[1]<-mz*.4)&&locals.some(o=>o[1]>mz*.4)
+      })()
+      if(twoRow){
+        const [bw,bd]=dualRowBody(.68)
+        body(bw,bd,.1*t,t,color,0,0,'bevel')
+        markPinOne(bw,bd,pads.find(p=>String(p.num)==='1'))
+        dualRowLeads(bw,bd,false)
+      }else{
+        metal(w,.89*d,0,t*.18)
+        body(.82*w,d,.13*t,.99*t)
+        markPinOne(.82*w,d,pads.find(p=>String(p.num)==='1'))
+      }
+    }
   }
 }
 
@@ -272,10 +385,20 @@ function boardMesh(scene){
     transform.updateMatrix()
     batches.get(key).items.push({matrix:transform.matrix.clone(),color,ref})
   }
+  const joints=new Map()
   for(const {x1,y1,x2,y2,width,layer} of scene.tracks){
     if(layer!=='TOP'&&layer!=='BOTTOM')continue
-    add('box','trace',null,(x1+x2)/2-cx,layer==='TOP' ? .01 : -t-.01,(y1+y2)/2-cy,
+    const y=layer==='TOP' ? .01 : -t-.01
+    add('box','trace',null,(x1+x2)/2-cx,y,(y1+y2)/2-cy,
       Math.hypot(x2-x1,y2-y1),.02,width,Math.atan2(y2-y1,x2-x1))
+    for(const [jx,jy] of [[x1,y1],[x2,y2]]){
+      const key=layer+':'+jx.toFixed(3)+':'+jy.toFixed(3)
+      const prev=joints.get(key)
+      if(!prev||width>prev.w)joints.set(key,{x:jx,y:jy,layer,w:width})
+    }
+  }
+  for(const j of joints.values()){
+    add('round','trace',null,j.x-cx,j.layer==='TOP' ? .01 : -t-.01,j.y-cy,j.w,.02,j.w)
   }
   function pad(p,unplated=false){
     const x=p.x-cx,z=p.y-cy,w=p.w||p.drill,d=p.h||w
@@ -294,8 +417,8 @@ function boardMesh(scene){
   for(const p of scene.vias)pad(p)
   for(const p of scene.holes)pad(p,true)
   for(const marking of scene.silkscreen??[]){
-    const y=marking.layer==='BOTTOM'?-t-.031:.031
-    silkStrokes(marking,(x,z,w,d,angle)=>add('box','silk',null,x-cx,y,z-cy,w,.01,d,angle))
+    const y=marking.layer==='BOTTOM'?-t-.034:.034
+    silkStrokes(marking,(x,z,w,d,angle)=>add('box','silk',null,x-cx,y,z-cy,w,.016,d,angle))
   }
   for(const c of scene.components){
     const a=(c.angle||0)*rad,cos=Math.cos(a),sin=Math.sin(a)
@@ -315,7 +438,9 @@ function boardMesh(scene){
   }
   function paint(key,selected,collisions){
     mask.color.set(masks[key])
-    const trace=mask.color.clone().lerp(new THREE.Color(key==='white'?'#546478':'#89996A'),key==='black' ? .055 : .095)
+    const trace=key==='green'
+      ? mask.color.clone().lerp(new THREE.Color('#7CB56B'),.18)
+      : mask.color.clone().lerp(new THREE.Color(key==='white'?'#546478':'#89996A'),key==='black' ? .055 : .095)
     const silk=new THREE.Color(key==='white'?'#28303A':'#F0EFE2')
     for(const mesh of group.children){
       if(!mesh.isInstancedMesh)continue

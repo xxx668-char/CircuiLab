@@ -58,10 +58,69 @@ export function snapshot(root,dir,file,{parent,design=false,check={},project}={}
   }
   if(fs.existsSync(sch))projectFiles[path.relative(dir,sch)]=sha256(fs.readFileSync(sch))
   const verified=check.passed===true&&check.drcCount===0&&check.ratlineCount===0&&(!check.pcbHash||check.pcbHash===hash)
-  const proof={hash,verified,files,project,projectFiles,from:parent?.revision,
-    drcCount:check.drcCount??null,ratlineCount:check.ratlineCount??null}
-  atomicWrite(path.join(dir,'proof.json'),JSON.stringify(proof))
+  const nativeStatus=check.available===false?'not_run':verified?'passed':'failed'
+  const ercStatus=check.erc==='passed'?'passed':check.erc==='failed'?'failed':check.ercPassed===true?'passed':'not_run'
+  const verification={
+    native:{
+      status:nativeStatus,
+      erc:ercStatus,
+      ercErrorCount:check.ercErrorCount??null,
+      ercWarningCount:check.ercWarningCount??null,
+      drcCount:check.drcCount??null,
+      ratlineCount:check.ratlineCount??null,
+      edaVersion:check.edaVersion||'unknown',
+      checkedAt:check.checkedAt||new Date().toISOString()
+    },
+    manufacturing:{
+      status:check.manufacturing?.status||'not_run',
+      checkedAt:check.manufacturing?.checkedAt??null
+    },
+    hardware:{
+      status:check.hardware?.status||'not_run',
+      checkedAt:check.hardware?.checkedAt??null
+    }
+  }
+  const proof={schema:'circuilab.revision-proof.v2',hash,verified,files,project,projectFiles,from:parent?.revision,
+    drcCount:check.drcCount??null,ratlineCount:check.ratlineCount??null,edaVersion:verification.native.edaVersion,
+    checkedAt:verification.native.checkedAt,verification}
+  atomicWrite(path.join(dir,'proof.json'),JSON.stringify(proof,null,2))
   return proof
+}
+export function recordManufacturingCheck(workspace,revision,fileSha256,{passed,score,nativeGerber,step3D,packId}){
+  if(!/^[a-f0-9]{64}$/.test(fileSha256))throw Error('板图 SHA-256 无效')
+  const file=workspaceFile(workspace,revisionPath(workspace,revision),'proof.json')
+  const proof=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):
+    {schema:'circuilab.revision-proof.v2',hash:fileSha256,verified:false,files:{},projectFiles:{}}
+  if(proof.hash!==fileSha256)throw Error('制造检查与修订 SHA-256 不匹配')
+  proof.verification={
+    ...verifyProofBinding(proof,fileSha256).verification,
+    manufacturing:{status:passed?'passed':'failed',score,nativeGerber:Boolean(nativeGerber),step3D:Boolean(step3D),
+      packId:packId||null,checkedAt:new Date().toISOString()}
+  }
+  atomicWrite(file,JSON.stringify(proof,null,2))
+  return proof.verification
+}
+export function verifyProofBinding(proof,actualSha256){
+  if(!proof)return {valid:false,status:'missing',reason:'缺少验收报告',verification:{
+    native:{status:'not_run',erc:'not_run',drcCount:null,ratlineCount:null,edaVersion:'unknown',checkedAt:null},
+    manufacturing:{status:'not_run',checkedAt:null},
+    hardware:{status:'not_run',checkedAt:null}
+  }}
+  const verification=proof.verification??{
+    native:{status:proof.verified?'passed':proof.drcCount==null?'not_run':'failed',erc:'not_run',
+      drcCount:proof.drcCount??null,ratlineCount:proof.ratlineCount??null,edaVersion:proof.edaVersion||'unknown',checkedAt:proof.checkedAt??null},
+    manufacturing:{status:'not_run',checkedAt:null},
+    hardware:{status:'not_run',checkedAt:null}
+  }
+  if(proof.hash!==actualSha256){
+    return {valid:false,status:'invalidated',reason:'候选文件已改动，原验收报告已失效',expectedHash:proof.hash,actualHash:actualSha256,
+      verification:{
+        native:{...verification.native,status:'invalidated'},
+        manufacturing:{...verification.manufacturing,status:'invalidated'},
+        hardware:{...verification.hardware,status:verification.hardware.status==='not_run'?'not_run':'invalidated'}
+      },proof}
+  }
+  return {valid:true,status:verification.native.status,proof,verification}
 }
 export async function checkEdit({root,file,dir,project,withEdaLock,signal}){
   const hash=sha256(fs.readFileSync(file))

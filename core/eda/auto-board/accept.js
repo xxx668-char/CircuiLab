@@ -5,6 +5,7 @@ import { hashFile, validateFile, sheet, manifest, member, withBoard } from './na
 import { mm } from './format.js';
 import { checkSheet } from './sheet.js';
 import { LayoutConflict } from './router.js';
+import { verifyGuides } from './routing-guidance.js';
 
 const fail = (m) => {
   throw Error(m);
@@ -128,6 +129,7 @@ function sameRectangle(path, expected) {
 }
 
 export function verifyPrimitives(text, model, original, ids) {
+  const native = new Map();
   const lines = text.trim().split(/\r?\n/),
     i = lines.findLastIndex((l) => l.startsWith('{"type":"DOCHEAD"'));
   const rows = lines.slice(i).map((l) => {
@@ -150,6 +152,8 @@ export function verifyPrimitives(text, model, original, ids) {
           (here(p.b, t.startX, t.startY) && here(p.a, t.endX, t.endY))),
     );
     check(q, '走线回读不一致');
+    if(q.branch!=null)check(t.locked===true,'已确认走线的原生锁定状态丢失')
+    if(q.branch!=null)native.set(q,{a:[mm(t.startX),mm(t.startY)],b:[mm(t.endX),mm(t.endY)],layer:t.layerId,width:mm(t.width)})
     paths.delete(q);
   }
   for (const t of all('VIA')) {
@@ -161,6 +165,8 @@ export function verifyPrimitives(text, model, original, ids) {
         near(p.diam, mm(t.viaDiameter)),
     );
     check(q, '过孔回读不一致');
+    if(q.branch!=null)check(t.locked===true,'已确认过孔的原生锁定状态丢失')
+    if(q.branch!=null)native.set(q,{x:mm(t.centerX),y:mm(t.centerY),diam:mm(t.viaDiameter)})
     vias.delete(q);
   }
   for (const t of all('PAD')) {
@@ -213,6 +219,7 @@ export function verifyPrimitives(text, model, original, ids) {
     ),
     '原厂焊盘记录发生变化',
   );
+  if(model.branches?.length)return verifyGuides(model,model.branches,native)
 }
 
 // Serialized into the owned board session. Keep this independent of Node globals.
@@ -308,7 +315,7 @@ export async function signoff(ctx, model, design, original, schHash) {
   signal.throwIfAborted();
   const sha = await hashFile(pcb);
   const text = await readFile(pcb, 'utf8');
-  verifyPrimitives(text, model, original, ids);
+  const guides=verifyPrimitives(text, model, original, ids);
   await validateFile(cli, pcb);
   await progress(10, '在嘉立创重开并检查', '逐脚对照原理图，核对飞线、孔位和 DRC。');
   await withBoard(ctx, async (call) => {
@@ -324,5 +331,5 @@ export async function signoff(ctx, model, design, original, schHash) {
     isDeepStrictEqual(start, await stamp(dir, ids)) && sha === (await hashFile(pcb)),
     '验收期间工程发生变化',
   );
-  return { sha, text };
+  return { sha, text, guides };
 }

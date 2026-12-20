@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {parseKicadFootprint} from '../kicad-bridge.js'
-import {placeBoard} from './placement.js'
+import {chooseLayout} from './layout-candidates.js'
 import {routeBoard,LayoutConflict} from './router.js'
 import {tidyRoutes,widenPowerRoutes} from './layout-review.js'
 import {planSchematicTopology} from './schematic-layout.js'
@@ -106,7 +106,7 @@ export async function synthesizeKicad(design,catalog,signal){
   const power=design.innerPowerNet??design.powerNet??['PWR','3V3','VDD','VCC','5V','VBUS'].find(net=>nets.includes(net))
   for(let attempt=0;attempt<3;attempt++){
     try{
-      layout=placeBoard(raw,{...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit,innerPowerNet:power},attempt)
+      layout=chooseLayout(raw,{...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit,innerPowerNet:power},attempt,{},{signal})
       layout.diffPairs=design.diffPairs
       layout.plane=four && layout.plane
       layout.stitchGnd=design.stitchGnd
@@ -114,6 +114,7 @@ export async function synthesizeKicad(design,catalog,signal){
       tidyRoutes(layout)
       if(attempt===0)widenPowerRoutes(layout)
       geometry=checkLayout(layout)
+      geometry.placement=layout.placementSummary
       if(geometry.errors.length)throw new LayoutConflict('KiCad 几何预检未通过 '+JSON.stringify(geometry.errors.slice(0,2)))
       break
     }catch(e){if(attempt===2||!(e instanceof LayoutConflict))throw e}

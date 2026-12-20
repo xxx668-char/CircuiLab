@@ -9,7 +9,7 @@ const gemini=['gemini-4-neon','gemini-4-carbon','gemini-4-hydrogen','gemini-3.5-
 const claude=['claude-5.5-opus','claude-5.5-sonnet','claude-5.5-haiku']
 const relayDeepSeek='deepseek-v4-pro' // Relays use separate model identifiers.
 const agyLabels={
-  'gemini-4-neon-high':'Gemini 4 Neon (High) · 推荐主力',
+  'gemini-4-neon-high':'Gemini 4 Neon (High) · 推荐',
   'gemini-4-neon-xhigh':'Gemini 4 Neon (XHigh) · 复杂攻坚',
   'gemini-4-neon-medium':'Gemini 4 Neon (Medium)',
   'gemini-4-neon-low':'Gemini 4 Neon (Low) · 快速',
@@ -66,20 +66,20 @@ const registry=[
     ['MiniMax-M2.5','MiniMax-M2.5-highspeed'],'MiniMax-M2.5',{modelLabels:{
       'MiniMax-M2.5':'MiniMax M2.5 · 通用推理','MiniMax-M2.5-highspeed':'MiniMax M2.5 · 高速版'
     }}),
-  preset('siliconflow','硅基流动 SiliconFlow','relay','https://api.siliconflow.cn/v1',
+  preset('siliconflow','硅基流动 SiliconFlow','api','https://api.siliconflow.cn/v1',
     ['deepseek-ai/DeepSeek-V4.1-Flash','deepseek-ai/DeepSeek-V4-Pro','Qwen/Qwen4-35B-A3B','THUDM/GLM-5.3','moonshotai/Kimi-K2.5']),
   preset('xai','xAI Grok','api','https://api.x.ai/v1',['grok-4','grok-4-fast']),
-  preset('openrouter','OpenRouter 聚合','relay','https://openrouter.ai/api/v1',
+  preset('openrouter','OpenRouter API','api','https://openrouter.ai/api/v1',
     ['openai/'+gpt[0],'google/'+gemini[0],'anthropic/'+claude[1],'deepseek/'+relayDeepSeek,
       'deepseek/'+flash,'qwen/qwen-4-max','z-ai/glm-5.3','moonshotai/kimi-k2.5']),
-  preset('relay','兼容中转站（New API / One API）','relay','',
-    [gpt[0],claude[1],gemini[0],relayDeepSeek,flash,'qwen-4-max','glm-5.3','kimi-k2.5'],''),
-  preset('custom','自定义 OpenAI 兼容接口','relay','',[],'')
+  preset('custom','自定义 API（可接其他兼容接口）','api','',
+    [gpt[0],claude[1],gemini[0],flash,relayDeepSeek,'qwen-4-max','glm-5.3','kimi-k2.5'],'')
 ]
 export const providers=()=>registry.map(p=>({...p,models:[...p.models],...(p.group==='cli-account'&&accountStatus(p.id))}))
 
 function config(opts){
-  const p=registry.find(p=>p.id===opts.provider)
+  const providerId=opts.provider==='relay'?'custom':opts.provider
+  const p=registry.find(p=>p.id===providerId)
   if(!p)throw Error('请选择模型服务')
   for(const field of ['apiKey','model','baseUrl','profileId']){
     if(opts[field]!=null&&typeof opts[field]!=='string')throw Error('模型配置格式无效')
@@ -89,7 +89,7 @@ function config(opts){
   if(!['low','medium','high'].includes(reasoningEffort))throw Error('思考强度无效')
   if(p.group==='cli-account')return {p,id:p.id,model,reasoningEffort}
   const url=new URL(opts.baseUrl||p.baseUrl)
-  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('中转站必须使用 HTTPS')
+  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('接口地址必须使用 HTTPS')
   if(url.search||url.hash||url.username||url.password)throw Error('服务地址不能包含凭据或查询参数')
   const path=url.pathname.replace(/\/+$/,'')
   const native=p.id==='anthropic'&&url.hostname==='api.anthropic.com'&&!path.endsWith('/chat/completions')

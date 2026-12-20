@@ -183,7 +183,10 @@ export async function readCloudDevices(eda,queries){
         .find(n=>positive(n)&&n<=100)
       const has3DModel=Boolean(d.model3dUuid||d.footprint?.model3dUuid||p['3D Model'])
       const [bodyWidthMm,bodyHeightMm]=envelope(fp?.bbox,previewPads)
+      const manufacturer=[p.Manufacturer,p['Manufacturer Name'],p['制造商'],d.manufacturer]
+        .find(v=>typeof v==='string'&&v.trim()&&v.length<=100)?.trim()
       found.push({part,deviceUuid:d.uuid,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
+        ...(manufacturer?{manufacturer}:{}),
         ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm}:{}),
         model3dUuid:d.model3dUuid||d.footprint?.model3dUuid||null,
         photoUrl:p.Image||p.Thumbnail||d.thumb||null,source:'LCSC / JLCEDA Cloud',
@@ -206,7 +209,7 @@ export async function retryCatalogRead(read,{signal,wait=sleep}={}){
     }
   }
 }
-export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/catalog',signal}={}){
+export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/catalog',signal,onProgress}={}){
   const terms=[...new Set(queries.map(q=>String(q).trim()).filter(Boolean))]
   if(!terms.length)return []
   if(terms.length>48||terms.some(q=>q.length>180))throw Error('器件查询过长')
@@ -234,6 +237,8 @@ export async function lookupCatalog(queries,{withEdaLock=direct,dataDir='tmp/cat
             if(d.pins.every(p=>/^[\w+.-]{1,24}$/.test(p.pinNumber)&&Number.isFinite(p.x+p.y))&&
               new Set(d.pins.map(p=>p.pinNumber)).size===d.pins.length)items.set(d.part,d)
           }
+          // Count only finished batches, after retries, validation and deduplication.
+          onProgress?.({completed:i+group.length,total:terms.length,candidates:items.size})
         }
         return [...items.values()]
       }finally{await close()}

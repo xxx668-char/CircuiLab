@@ -3,11 +3,11 @@ import {fillModelSelectors} from './providers.js'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
 const STAGES=[
-  ['import','1','导入与板框'],
-  ['constraints','2','意图与约束'],
-  ['monitor','3','自动布局布线'],
-  ['review','4','候选审阅与微调'],
-  ['signoff','5','核验与交付']
+  ['import','1','导入与板框','导入'],
+  ['constraints','2','意图与约束','约束'],
+  ['monitor','3','自动布局布线','布线'],
+  ['review','4','候选审阅','审阅'],
+  ['signoff','5','核验与交付','交付']
 ]
 const STAGE_IDS=new Set(STAGES.map(([id])=>id))
 const STATUS_TEXT={paused:'已暂停',awaiting_approval:'等待确认',queued:'排队中',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消'}
@@ -103,6 +103,8 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
   let lastDfmKey=''
   let lastFit=null
   let lastFitKey=''
+  let checkTab='all'
+  let checkQuery=''
 
   const stepper=$('#pipelineStepper')
   const stagePanels={
@@ -146,6 +148,10 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     }
     const showRail=stage==='review'&&reviewRailOpen&&Boolean(state.board)&&state.view!=='sch'
     if(reviewRail)reviewRail.hidden=!showRail
+    const expandBtn=$('#expandReviewBtn')
+    if(expandBtn){
+      expandBtn.hidden=!(stage==='review'&&!showRail&&Boolean(state.board)&&state.view!=='sch'&&$('#liveDesign').hidden&&$('#planPreview').hidden)
+    }
     if(reviewRailBtn){
       reviewRailBtn.classList.toggle('active',showRail)
       reviewRailBtn.setAttribute('aria-pressed',String(showRail))
@@ -156,6 +162,7 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       const singleBtn=$('#overlaySingleBtn')
       if(singleBtn)singleBtn.classList.toggle('active',Boolean(state.singleLayer))
     }
+    actions.onRailToggle?.()
   }
 
   function renderStepper(state){
@@ -173,13 +180,13 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       review:false,
       signoff:verifiedOk
     }
-    stepper.innerHTML=STAGES.map(([id,num,label])=>{
+    stepper.innerHTML=STAGES.map(([id,num,label,shortLabel])=>{
       const classes=['v1-step']
       if(stage===id)classes.push('is-current')
       else if(done[id])classes.push('is-done')
       const badge=id==='monitor'&&runningCount?'<b class="v1-step-badge">'+runningCount+'</b>':''
-      return '<button type="button" class="'+classes.join(' ')+'" data-stage="'+id+'" aria-pressed="'+(stage===id)+'">'+
-        '<span class="v1-step-num">'+num+'</span><span>'+label+'</span>'+badge+'</button>'
+      return '<button type="button" class="'+classes.join(' ')+'" data-stage="'+id+'" aria-pressed="'+(stage===id)+'" title="'+esc(label)+'">'+
+        '<span class="v1-step-num">'+num+'</span><span class="v1-step-full">'+label+'</span><span class="v1-step-short">'+shortLabel+'</span>'+badge+'</button>'
     }).join('<span class="v1-step-sep" aria-hidden="true">›</span>')
   }
 
@@ -440,9 +447,11 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       const n=v?.native||{}
       const nStatus=n.status||'not_run'
       groups.push({
+        tab:'erc_drc',
         title:'原生 ERC / DRC',
         badge:nStatus==='passed'?'is-pass':nStatus==='failed'||nStatus==='invalidated'?'is-fail':'is-unrun',
         badgeText:VERIFY_TEXT[nStatus]||'未运行',
+        count:nStatus==='failed'?Math.max(1,Number(n.drcCount||0)):nStatus==='invalidated'?1:0,
         items:(n.status&&n.status!=='not_run')&&(n.checkedAt||n.drcCount!=null)
           ?[{label:'DRC '+esc(n.drcCount??'—')+' · 飞线 '+esc(n.ratlineCount??'—')+(n.edaVersion&&n.edaVersion!=='unknown'?' · EDA '+esc(n.edaVersion):''),ref:''}]
           :[{label:'当前修订尚未运行原生检查',ref:''}]
@@ -455,9 +464,11 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
           ...(review.bypass||[]).filter(b=>b.mm>3).map(b=>({label:b.pin+' ('+b.net+') → '+(b.ref||'待核对')+' '+b.mm+' mm',ref:b.ref||b.pin?.split('.')[0]||''}))
         ]
         groups.push({
+          tab:'erc_drc',
           title:'静态布局与布线审查',
           badge:warnItems.length?'is-warn':'is-pass',
           badgeText:warnItems.length?warnItems.length+' 条提醒':'无提醒',
+          count:warnItems.length,
           items:warnItems.length?warnItems.slice(0,12):[{label:'最小异网间距 '+(review.minGapMm??'—')+' mm · '+review.nets.length+' 个网络',ref:''}]
         })
       }
@@ -465,35 +476,43 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       if(lastFit&&lastFitKey===key){
         const cols=lastFit.fit?.collisions||[]
         groups.push({
+          tab:'dfm',
           title:'3D 装壳干涉预检',
           badge:lastFit.fit?.passed?'is-pass':'is-fail',
           badgeText:lastFit.fit?.passed?'通过':cols.length+' 处干涉',
+          count:lastFit.fit?.passed?0:cols.length,
           items:cols.length?cols.slice(0,12).map(c=>({label:c.ref+' '+(c.layer==='TOP'?'顶盖':'底盖')+' +'+c.excessMm+' mm',ref:c.ref,view:'view3d'})):[{label:'最小余量 '+Number(lastFit.fit.minEdgeMarginMm||0).toFixed(2)+' mm',ref:''}]
         })
       }
       if(lastDfm&&lastDfmKey===key){
         const bad=lastDfm.checks.filter(c=>c.status!=='pass')
         groups.push({
+          tab:'dfm',
           title:'DFM 制造检查',
           badge:!lastDfm.passed?'is-fail':bad.length?'is-warn':'is-pass',
           badgeText:lastDfm.score+' / 100',
+          count:bad.length,
           items:(bad.length?bad:lastDfm.checks.slice(0,4)).slice(0,8).map(c=>({label:c.label+' · '+c.detail,ref:''}))
         })
       }else{
         const mStatus=v?.manufacturing?.status||'not_run'
         groups.push({
+          tab:'dfm',
           title:'DFM 制造检查',
           badge:mStatus==='passed'?'is-pass':mStatus==='failed'?'is-fail':'is-unrun',
           badgeText:VERIFY_TEXT[mStatus]||'未运行',
+          count:mStatus==='failed'?1:0,
           items:[{label:'点击 ⑤ 核验与交付 或“交付与 DFM”执行检查',ref:''}]
         })
       }
       const obs=activeTask?.nearbyObstacles||[]
       if(obs.length){
         groups.push({
+          tab:'erc_drc',
           title:'附近障碍观测（非根因）',
           badge:'is-warn',
           badgeText:obs.length+' 项',
+          count:obs.length,
           items:obs.slice(0,8).map(o=>({label:(o.id||o.kind)+' · '+(o.net||'')+' '+o.distMm+' mm',ref:String(o.id||'').split('.')[0]}))
         })
       }
@@ -501,20 +520,72 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       if(evidence.length){
         const issues=evidence.filter(p=>p.status!=='verified')
         groups.push({
+          tab:'erc_drc',
           title:'器件依据核验',
           badge:issues.some(p=>p.status==='conflict')?'is-fail':issues.length?'is-warn':'is-pass',
           badgeText:issues.length?issues.length+' 项待核':'已核验',
+          count:issues.length,
           items:(issues.length?issues:evidence).slice(0,8).map(p=>({label:p.ref+' · '+(p.mpn||p.part||'—')+' ('+(p.status==='verified'?'已核验':p.status==='conflict'?'冲突':'未确认')+')',ref:p.ref}))
         })
       }
-      groups.push({title:'阻抗匹配',badge:'is-off',badgeText:'未接入',items:[{label:'仅静态规则，未做场求解',ref:''}]})
-      groups.push({title:'载流与温升',badge:'is-off',badgeText:'未接入',items:[{label:'未做热仿真计算',ref:''}]})
+      groups.push({tab:'erc_drc',title:'阻抗匹配',badge:'is-off',badgeText:'未接入',count:0,items:[{label:'仅静态规则，未做场求解',ref:''}]})
+      groups.push({tab:'erc_drc',title:'载流与温升',badge:'is-off',badgeText:'未接入',count:0,items:[{label:'未做热仿真计算',ref:''}]})
 
-      checksTree.innerHTML=groups.map(g=>'<details class="v1-check-group" open>'+
-        '<summary><span>'+esc(g.title)+'</span><span class="v1-chip '+g.badge+'">'+esc(g.badgeText)+'</span></summary>'+
-        '<ul>'+g.items.map(item=>item.ref
-          ?'<li><button type="button" class="v1-check-hit" data-v1-hit="'+escapeAttr(esc,item.ref)+'" data-v1-view="'+(item.view||'pcb')+'">'+esc(item.label)+'</button></li>'
-          :'<li class="v1-check-note">'+esc(item.label)+'</li>').join('')+'</ul></details>').join('')
+      const failCount=groups.filter(g=>g.badge==='is-fail').reduce((s,g)=>s+(g.count||1),0)
+      const warnCount=groups.filter(g=>g.badge==='is-warn').reduce((s,g)=>s+(g.count||1),0)
+      const nativeLabel=VERIFY_TEXT[nStatus]||'未运行'
+      const railCount=$('#v1RailCount')
+      if(railCount)railCount.textContent=failCount+warnCount?(failCount+warnCount)+' 项待核':nativeLabel
+
+      const controls=$('#v1ChecksControls')
+      if(controls){
+        if(!$('#v1CheckSearch')){
+          controls.innerHTML='<div class="v1-check-tabs" role="tablist" aria-label="检查类别">'+
+            [['all','全部'],['erc_drc','ERC/DRC'],['dfm','DFM']].map(([id,label])=>
+              '<button type="button" role="tab" data-v1-check-tab="'+id+'" aria-selected="'+(checkTab===id)+'">'+label+'</button>').join('')+
+            '</div>'+
+            '<div class="v1-check-summary">'+
+              '<div><b class="mono is-fail" data-v1-sum="fail">0</b><span>阻断</span></div>'+
+              '<div><b class="mono is-warn" data-v1-sum="warn">0</b><span>提醒</span></div>'+
+              '<div><b class="mono" data-v1-sum="native">未运行</b><span>原生检查</span></div>'+
+            '</div>'+
+            '<input id="v1CheckSearch" type="search" placeholder="筛选规则、位号或网络…" aria-label="筛选核验项" autocomplete="off">'
+          $('#v1CheckSearch').addEventListener('input',e=>{
+            checkQuery=e.target.value
+            renderReviewRail(getState())
+          })
+        }
+        for(const b of controls.querySelectorAll('[data-v1-check-tab]')){
+          const active=b.dataset.v1CheckTab===checkTab
+          b.classList.toggle('active',active)
+          b.setAttribute('aria-selected',String(active))
+        }
+        const sf=controls.querySelector('[data-v1-sum=fail]')
+        const sw=controls.querySelector('[data-v1-sum=warn]')
+        const sn=controls.querySelector('[data-v1-sum=native]')
+        if(sf){sf.textContent=String(failCount);sf.classList.toggle('is-zero',failCount===0)}
+        if(sw){sw.textContent=String(warnCount);sw.classList.toggle('is-zero',warnCount===0)}
+        if(sn){sn.textContent=nativeLabel;sn.className='mono is-'+esc(nStatus)}
+        const qInput=$('#v1CheckSearch')
+        if(qInput&&document.activeElement!==qInput&&qInput.value!==checkQuery)qInput.value=checkQuery
+      }
+
+      const q=checkQuery.trim().toLowerCase()
+      const visible=groups.filter(g=>checkTab==='all'||g.tab===checkTab).map(g=>{
+        if(!q)return g
+        if(g.title.toLowerCase().includes(q))return g
+        const items=g.items.filter(item=>String(item.label).toLowerCase().includes(q)||String(item.ref||'').toLowerCase().includes(q))
+        return items.length?{...g,items}:null
+      }).filter(Boolean)
+
+      checksTree.innerHTML=visible.length
+        ?visible.map(g=>'<details class="v1-check-group '+esc(g.badge)+'" data-severity="'+esc(g.badge)+'" open>'+
+          '<summary><span>'+esc(g.title)+'</span><span class="v1-chip '+g.badge+'">'+esc(g.badgeText)+'</span></summary>'+
+          '<ul>'+g.items.map(item=>item.ref
+            ?'<li class="v1-check-row"><button type="button" class="v1-check-hit" data-v1-hit="'+escapeAttr(esc,item.ref)+'" data-v1-view="'+(item.view||'pcb')+'"><span>'+esc(item.label)+'</span><i class="v1-hit-arrow" aria-hidden="true">↗</i></button>'+
+              '<button type="button" class="v1-check-ai" data-v1-ask-ref="'+escapeAttr(esc,item.ref)+'" data-v1-ask-label="'+escapeAttr(esc,item.label)+'" data-v1-view="'+(item.view||'pcb')+'" title="发给 AI 副驾分析">副驾</button></li>'
+            :'<li class="v1-check-note">'+esc(item.label)+'</li>').join('')+'</ul></details>').join('')
+        :'<div class="v1-check-empty"><p>当前筛选下无匹配条目</p><button type="button" class="subtle" data-v1-reset-filter>重置筛选</button></div>'
     }
   }
 
@@ -658,6 +729,8 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     if(btn)setStage(btn.dataset.stage)
   })
   reviewRailBtn?.addEventListener('click',()=>toggleReviewRail())
+  $('#closeReviewRail')?.addEventListener('click',()=>toggleReviewRail(false))
+  $('#expandReviewBtn')?.addEventListener('click',()=>toggleReviewRail(true))
   document.addEventListener('click',e=>{
     const btn=e.target.closest('button')
     if(!btn)return
@@ -671,6 +744,13 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       actions.focusTarget(d.v1Focus,'pcb')
     }
     if(d.v1Hit)actions.focusTarget(d.v1Hit,d.v1View||'pcb')
+    if(d.v1AskRef)actions.askCopilot?.('请结合画布分析并提出局部处理建议：'+d.v1AskLabel,d.v1AskRef,d.v1View||'pcb')
+    if(d.v1CheckTab){checkTab=d.v1CheckTab;renderReviewRail(getState())}
+    if('v1ResetFilter' in d){
+      checkTab='all';checkQuery=''
+      const q=$('#v1CheckSearch');if(q)q.value=''
+      renderReviewRail(getState())
+    }
     if(d.v1Rev)actions.selectRevision(d.v1Rev)
     if('v1ClearCtx' in d)actions.clearContext()
     if(d.v1CtxAct==='local')actions.openLocalEdit()

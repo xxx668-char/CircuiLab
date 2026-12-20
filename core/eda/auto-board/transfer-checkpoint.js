@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import {atomicWrite,workspaceFile,redact} from '../../runtime/project-store.js'
 import {DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
 import {digest,manifest,member,sheet} from './native.js'
+import {sealRoutingCheckpoint,readRoutingCheckpoint} from './routing-checkpoint.js'
 
 const stage='jlc_schematic_transferred'
 const schema='circuilab.layout-checkpoint.v1'
@@ -73,4 +74,16 @@ export function restoreLayoutBoard(workspace,dir,transfer){
     if(fs.existsSync(target))throw Error('续跑目标目录已有工程文件')
   }
   for(const name of projectFiles)atomicWrite(workspaceFile(workspace,dir,name),transfer.boardFiles.get(name))
+}
+
+// Used only for a guided handoff into a newly allocated revision. Source files
+// remain unchanged. Bind both checkpoints to the child before the job is queued.
+export function stageGuidedHandoff(target,transfer,checkpoint){
+  const dir=workspaceFile(target.workspace,target.revisionDir,'board')
+  restoreLayoutBoard(target.workspace,dir,transfer)
+  const layoutSeal=sealLayoutCheckpoint({...target,...transfer,dir})
+  const {sealHash:routingSeal}=sealRoutingCheckpoint({...checkpoint,...target})
+  readLayoutCheckpoint({...target,sealHash:layoutSeal})
+  readRoutingCheckpoint({...target,sealHash:routingSeal})
+  return {layoutSeal,routingSeal,guided:true}
 }

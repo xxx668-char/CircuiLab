@@ -63,6 +63,8 @@ export function sealRoutingCheckpoint({
   routedPaths = [],
   routedVias = [],
   remainingNets = [],
+  branches = [],
+  editor,
   retryParams = {},
   failure = null,
   draftText = null
@@ -86,6 +88,8 @@ export function sealRoutingCheckpoint({
     routedPaths,
     routedVias,
     remainingNets,
+    ...(editor?{editor}:{}),
+    ...(branches.length?{branches}:{}),
     retryParams,
     failure,
     draftHash,

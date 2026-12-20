@@ -12,6 +12,7 @@ const base=smoke?process.env.CIRCUILAB_SMOKE_DIR||path.join(root,'tmp','smoke'):
 const profile=path.join(base,'profile')
 fs.mkdirSync(profile,{recursive:true})
 app.setName('CircuiLab')
+if(process.platform==='win32')app.setAppUserModelId('com.circuilab.desktop')
 app.setPath('userData',profile)
 if(!smoke){
   if(!app.requestSingleInstanceLock()){
@@ -36,8 +37,12 @@ async function launch(){
   session.defaultSession.setPermissionRequestHandler((_,__,cb)=>cb(false))
   const runtime=await startServer({dataDir:base,smoke})
   server=runtime.server
+  const initialTheme=fs.existsSync(preferences)?JSON.parse(fs.readFileSync(preferences,'utf8')).theme:'dark'
+  const overlayColors=t=>({color:t==='light'?'#FAFBFD':'#131722',symbolColor:t==='light'?'#1E293B':'#CBD5E1',height:32})
   win=new BrowserWindow({width:1500,height:960,minWidth:980,minHeight:680,title:'CircuiLab',
-    autoHideMenuBar:true,show:false,backgroundColor:'#0D1117',webPreferences:{
+    icon:path.join(here,process.platform==='win32'?'icon.ico':'icon.png'),
+    ...(process.platform==='win32'?{titleBarStyle:'hidden',titleBarOverlay:overlayColors(initialTheme)}:{}),
+    autoHideMenuBar:true,show:false,backgroundColor:initialTheme==='light'?'#EFF2F6':'#0B0E14',webPreferences:{
       preload:path.join(here,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}})
   win.removeMenu()
   const web=win.webContents
@@ -46,7 +51,11 @@ async function launch(){
   web.on('console-message',(_,d)=>{if(d.level==='error')pageErrors.push(d.message)})
   ipcMain.on('page-error',(_,message)=>pageErrors.push(message))
   ipcMain.on('read-theme',e=>{e.returnValue=fs.existsSync(preferences)?JSON.parse(fs.readFileSync(preferences,'utf8')).theme:'dark'})
-  ipcMain.on('set-theme',(_,theme)=>atomicWrite(preferences,JSON.stringify({theme:theme==='light'?'light':'dark'})))
+  ipcMain.on('set-theme',(_,theme)=>{
+    const next=theme==='light'?'light':'dark'
+    atomicWrite(preferences,JSON.stringify({theme:next}))
+    if(process.platform==='win32')win?.setTitleBarOverlay?.(overlayColors(next))
+  })
   ipcMain.handle('open-path',async(event,target)=>{
     if(event.sender!==web||event.senderFrame!==web.mainFrame)throw Error('请求来源无效')
     const dir=runtime.resolveFolder(target)

@@ -148,7 +148,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   const frame=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))))
   async function overflow(){
     const overflowPx=await page.evaluate(()=>Math.max(...[document.documentElement,document.body,document.querySelector('section:not([hidden])'),
-      ...document.querySelectorAll('#providerSettings,#providers,#roleRoutingCard,.role-routing-grid,.composer .actions,#edaSettings:not([hidden]),#edaSettings .panel,#edaSettings article,dialog[open],.hud,#tools,.delivery-grid,.delivery-panel,.dfm-bom,.pack-files')].map(e=>e.scrollWidth-e.clientWidth)))
+      ...document.querySelectorAll('#providerSettings,#providers,.composer .actions,#edaSettings:not([hidden]),#edaSettings .panel,#edaSettings article,dialog[open],.hud,#tools,.delivery-grid,.delivery-panel,.dfm-bom,.pack-files')].map(e=>e.scrollWidth-e.clientWidth)))
     assert.equal(overflowPx,0)
   }
   async function shot(name){
@@ -167,9 +167,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.9.1')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.1')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.1'})
+  assert.equal(await $('.brand small').innerText(),'v0.9.2')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.2')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.2'})
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
   assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
@@ -240,10 +240,13 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       const migrated=fresh.waitForResponse(r=>r.url().endsWith('/api/providers/store')&&r.request().method()==='PUT')
       await fresh.reload()
       assert.ok((await migrated).ok())
-      assert.deepEqual(mem.profiles,[legacy])
+      assert.equal(mem.profiles[0].provider,'custom')
+      assert.equal(mem.profiles[0].group,'api')
+      assert.equal(mem.profiles[0].label,legacy.label)
+      assert.equal(mem.profiles[0].model,legacy.model)
       await fresh.locator('#runtime .row').first().waitFor()
       await fresh.locator('#launchComposer .manage-providers').click()
-      await fresh.locator('#rolePlanner').selectOption(legacy.id)
+      assert.equal(await fresh.locator('#roleRoutingCard').count(),0)
       await fresh.locator('#rail [data-nav=launchpad]').click()
       await fresh.locator('#launchComposer .service').selectOption(legacy.id)
       await fresh.locator('#launchComposer .mode').selectOption('design')
@@ -256,8 +259,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       const payload=(await designRequest).postDataJSON()
       assert.equal(payload.layers,4)
       assert.equal(payload.profileId,legacy.id)
-      assert.equal(payload.roleRouting.plannerProfileId,legacy.id)
-      assert.equal(payload.roleRouting.fastProfileId,legacy.id)
+      assert.equal(payload.provider,'custom')
+      assert.deepEqual(payload.roleRouting,{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''})
       assert.equal(mem.roleRouting.fastProfileId,'')
     }
     await fresh.close()
@@ -326,20 +329,21 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#telemetry').filter({hasText:'ΔX'}).waitFor()
   await page.keyboard.press('b')
   await page.mouse.move(530,290);await page.mouse.down();await page.mouse.move(870,590,{steps:8});await page.mouse.up()
-  await $('#copilotComposer .scope').filter({hasText:/框选区 [1-9]/}).waitFor()
-  await click('#copilotComposer .scope')
+  await $('#contextChipBar .v1-ctx-chip').filter({hasText:/框选区 [1-9]/}).waitFor()
+  await click('#contextChipBar .v1-ctx-chip')
   await checkLayers('copilot')
   await click('#copilotComposer .manage-providers')
-  const relay='.provider-card[data-provider=relay]',deep='.provider-card[data-provider=deepseek]'
+  const relay='.provider-card[data-provider=custom]',deep='.provider-card[data-provider=deepseek]'
   const endpoint='http://127.0.0.1:'+peer.address().port+'/v1'
   await click('#addProvider')
   await $('#addProviderModal').waitFor()
   assert.equal(await $('#presetList button').count(),presets.length)
-  await click('[data-filter=relay]')
-  await $('#presetSearch').fill('兼容中转站')
+  assert.equal(await $('#presetFilters button').count(),3)
+  await click('[data-filter=api]')
+  await $('#presetSearch').fill('自定义 API')
   assert.equal(await $('#presetList button').count(),1)
-  await click('[data-preset=relay]')
-  await $('#profileLabel').fill('主力中转站')
+  await click('[data-preset=custom]')
+  await $('#profileLabel').fill('自定义接口')
   await $('#profileUrl').fill(endpoint)
   await $('#profileKey').fill('sk-integration')
   await click('#fetchModels')
@@ -367,13 +371,17 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     {ok:true,latencyMs:26904,model:'deepseek-flash'}:{error:'鉴权失败'}})
   await page.route('**/api/llm/test',mockTest)
   await click(deep+' [data-action=test]')
-  await $(deep+' .latency.measured').filter({hasText:'良好 · 26904 ms'}).waitFor()
+  await $(deep+' .latency.measured').filter({hasText:'良好'}).waitFor()
+  assert.equal((await $(deep+' .latency.measured').innerText()).trim(),'良好')
+  assert.doesNotMatch(await $(deep+' .latency.measured').innerText(),/\d+\s*ms/)
   assert.equal(await $(deep+' .latency:is(.warm,.slow)').count(),0)
+  assert.equal(await $('#roleRoutingCard').count(),0)
+  assert.doesNotMatch(await $('#providerSettings').innerText(),/主力|中转站/)
   const deepModels=$(deep+' .model')
   await deepModels.evaluate(select=>select.size=3)
   try{
     await $(deep).scrollIntoViewIfNeeded()
-    await shot('v091-providers-good')
+    await shot('v092-providers-clean')
   }finally{await deepModels.evaluate(select=>select.removeAttribute('size'))}
   testStatus=401
   await click(deep+' [data-action=test]')
@@ -384,7 +392,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await deepModels.selectOption('deepseek-flash')
   testStatus=200
   await click(deep+' [data-action=test]')
-  await $(deep+' .latency.measured').filter({hasText:'良好 · 26904 ms'}).waitFor()
+  await $(deep+' .latency.measured').filter({hasText:'良好'}).waitFor()
   await page.unroute('**/api/llm/test',mockTest)
   await click(deep+' [data-action=activate]')
   assert.match(await $(deep+' .profile-status').innerText(),/使用中/)
@@ -402,24 +410,23 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#customModel').fill('other-model')
   await click('#saveProvider')
   assert.equal(await copy.locator('.model').inputValue(),'other-model')
-  await $('#rolePlanner').selectOption(await copy.getAttribute('data-profile'))
   page.once('dialog',dialog=>dialog.accept())
   await copy.locator('[data-action=delete]').click()
   await copy.waitFor({state:'detached'})
-  assert.equal(await $('#rolePlanner').inputValue(),'')
   await click(relay+' [data-action=fetch]')
   await $('#toast').filter({hasText:'已载入 2 个模型'}).waitFor()
   assert.deepEqual(modelQueries,[true,true])
   assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('providerProfiles')),/sk-integration|mock-backup|mock-copy/)
   await click(relay+' [data-action=test]')
-  await $(relay+' .measured').filter({hasText:/\d+ ms/}).waitFor()
+  await $(relay+' .latency.measured').filter({hasText:'良好'}).waitFor()
+  assert.doesNotMatch(await $(relay+' .latency.measured').innerText(),/\d+\s*ms/)
   assert.deepEqual(checks,[{model:'gpt-6.3-astra',authorized:true}])
   assert.doesNotMatch(await $('#providers').innerText(),/sk-integration|mock-backup/)
   assert.equal(await $('.provider-card').count(),seeded.length+2)
   for(const selector of ['#launchComposer .service','#copilotComposer .service']){
     assert.equal(await $(selector+' option').count(),seeded.length+3)
     assert.equal(await $(selector).inputValue(),relayId)
-    assert.equal(await $(selector+' option:checked').textContent(),'主力中转站 · gpt-6.3-astra')
+    assert.equal(await $(selector+' option:checked').textContent(),'自定义接口 · gpt-6.3-astra')
   }
   await click('[aria-controls=edaSettings]')
   await $('#edaTools').filter({hasText:'KiCad CLI'}).waitFor()
@@ -501,24 +508,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await shot('providers-ccswitch')
   await $(relay+' .model').selectOption('integration')
   assert.equal(await $(relay+' .latency').innerText(),'未测')
-  assert.equal(await $('#copilotComposer .service option:checked').textContent(),'主力中转站 · integration')
+  assert.equal(await $('#copilotComposer .service option:checked').textContent(),'自定义接口 · integration')
   const deepId=await $(deep).getAttribute('data-profile')
-  async function setReviewRoles(id){
-    const saved=page.waitForResponse(r=>{
-      if(!r.url().endsWith('/api/providers/store')||r.request().method()!=='PUT')return false
-      const roles=r.request().postDataJSON().roleRouting
-      return roles.fastProfileId===id&&roles.fallbackProfileId===id
-    })
-    await $('#roleFast').selectOption({value:id})
-    await $('#roleFallback').selectOption({value:id})
-    const response=await saved
-    assert.ok(response.ok())
-    const store=await response.json()
-    assert.ok(store.updatedAt)
-    assert.deepEqual(store.roleRouting,{plannerProfileId:'',fastProfileId:id,fallbackProfileId:id})
-  }
-  await $('#roleRoutingCard').waitFor()
-  await setReviewRoles(deepId)
+  assert.equal(await $('#roleRoutingCard').count(),0)
   await page.evaluate(()=>localStorage.clear())
   await page.reload()
   await $('#runtime .row').first().waitFor()
@@ -527,14 +519,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(await $(relay).getAttribute('data-profile'),relayId)
   assert.equal(await $(deep).getAttribute('data-profile'),deepId)
   assert.equal(await $(relay+' .model').inputValue(),'integration')
-  assert.equal(await $('#rolePlanner').inputValue(),'')
-  assert.equal(await $('#roleFast').inputValue(),deepId)
-  assert.equal(await $('#roleFallback').inputValue(),deepId)
-  assert.equal(await $('#roleFast option:checked').textContent(),'备用 DeepSeek · deepseek-flash')
-  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('providerRoleRouting')).fastProfileId),deepId)
   for(const width of [1600,1024,900,1440]){
     await page.setViewportSize({width,height:900});await frame();await overflow()
-    assert.equal(await $('.role-routing-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),width<=900?1:3)
   }
   await $('[data-view=settings]').evaluate(el=>el.scrollTop=el.scrollHeight)
   assert.equal(await $('html').getAttribute('data-theme'),'dark')
@@ -544,7 +530,6 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await shot('v06-routing-light')
   await click('#themeToggle')
   // Restore the loopback peer and reopen the in-memory board lost on reload.
-  await setReviewRoles('')
   await click('#rail [data-nav=launchpad]')
   await click('#fixture')
   await $('#metrics').filter({hasText:'150 器件'}).waitFor()
@@ -556,7 +541,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await click('#copilotComposer .run')
     const body=(await submitted).postDataJSON()
     assert.equal(body.profileId,relayId)
-    assert.equal(body.provider,'relay')
+    assert.equal(body.provider,'custom')
     assert.deepEqual(body.roleRouting,{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''})
     await $('#stream .step.active').filter({hasText:'分析工程请求'}).waitFor()
     if(title.startsWith('电源'))await click('#newTask')
@@ -763,6 +748,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     assert.equal(await follow.getAttribute('aria-pressed'),'true')
     await page.route('**/api/tasks/hold-frame/resume-layout',route=>{
       assert.equal(route.request().method(),'POST')
+      assert.equal(route.request().postDataJSON().live,true)
       return route.fulfill({status:409,json:{error:'转板检查点 SHA-256 校验失败'}})
     },{times:1})
     const fallback={...task,layoutSeal:undefined}
@@ -883,6 +869,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     nets:[{net:'USB_DP',lengthMm:11.53,minWidthMm:0.18,vias:0}],minGapMm:0.2,tidy:{removed:2,savedMm:0.4},
     bypass:[{pin:'U1.1',ref:'C1',net:'VDD',mm:4}],parts:4,modelLinks:3,knownHeights:2,warnings:['检查 U1.1'] }},
     repairHistory:[{attempt:0,passed:false},{attempt:1,passed:true}]}
+  report.geometry.placement={selected:'local',reason:'按布局预检选择',candidates:[
+    {strategy:'balanced',label:'功能分区',metrics:{width:42,height:36,largestEmptyRatio:.213,crossings:6}},
+    {strategy:'local',label:'引脚就近',metrics:{width:38,height:32,largestEmptyRatio:.129,crossings:2}}]}
   await page.route('**/api/tasks',route=>route.fulfill({json:[{
     id:'layout-review',title:'USB-C 布局复核',status:'completed',progress:100,output:'',
     steps:[{node:'failover',label:'自动容灾切换 · spare',status:'done'}],
@@ -898,6 +887,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#dock [data-id=layout-review] [data-jump]')
   await click('#stream .layout-review summary')
   assert.match(await $('#stream .layout-review').innerText(),/U1.1 · VDD → C1 · 4 mm/)
+  assert.match(await $('#stream .layout-review').innerText(),/引脚就近 · 采用 · 38 × 32 mm · 最大空白 12.9% · 预计交叉 2 处/)
   assert.match(await $('#stream .layout-review').innerText(),/USB_DP/)
   await overflow()
   await click('#rail [data-nav=launchpad]')

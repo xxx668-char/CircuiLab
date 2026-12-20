@@ -145,12 +145,14 @@ export function encodeBoard(
     });
   for (const {
     net,
+    locked,
     width,
     layer,
     a: [x, y],
     b: [u, v],
   } of paths)
     add('LINE', {
+      locked: locked===true,
       netName: net,
       layerId: layer,
       width: m(width),
@@ -159,8 +161,9 @@ export function encodeBoard(
       endX: m(u),
       endY: m(v),
     });
-  for (const { x, y, net, diam, hole } of vias)
+  for (const { x, y, net, diam, hole, locked } of vias)
     add('VIA', {
+      locked: locked===true,
       netName: net,
       ruleName: '',
       centerX: m(x),

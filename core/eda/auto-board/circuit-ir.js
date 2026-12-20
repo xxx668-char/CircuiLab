@@ -1,4 +1,4 @@
-import {dip40Contract,dip40Pitch,dip40Spacing,stm32Model,isStm32F103Chip} from './package-fit.js'
+import {dip40Contract,dip40Pitch,dip40Spacing,stm32Model,isStm32F103Chip,checkF103PinMap} from './package-fit.js'
 
 // Serializable connectivity shared by the schematic inspector and revision checks.
 export function circuitGraph(design,catalog){
@@ -20,7 +20,18 @@ export function circuitGraph(design,catalog){
   return {version:1,layers:design.layers,pins,nets:Object.fromEntries(nets),issues}
 }
 export function requirements(prompt){
-  const dims=prompt.match(/(\d+(?:\.\d+)?)\s*(?:mm)?\s*[×x*]\s*(\d+(?:\.\d+)?)\s*mm/i)
+  // Package, connector and cutout dimensions are not board constraints.
+  const spans=[...prompt.matchAll(/(\d+(?:\.\d+)?)\s*(?:mm|毫米)?\s*[×x*]\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)/gi)]
+  const choices=spans.map(m=>{
+    const left=prompt.slice(0,m.index).split(/[，。,；;\n]/).at(-1).slice(-32)
+    const right=prompt.slice(m.index+m[0].length).split(/[，。,；;\n]/)[0].slice(0,18)
+    const board=/(?:板框|板子|板卡|板尺寸|外形尺寸|PCB|board(?: size)?)\s*(?:尺寸|为|设为|为约|[:：=])?\s*$/i.test(left)||
+      /^\s*(?:的)?(?:板框|电路板|板子|PCB|board)/i.test(right)
+    const other=/(?:QFP|QFN|BGA|SOP|封装|器件|芯片|晶振|安装孔|孔距|开窗|开槽|焊盘|连接器|预留|禁布|package|pad|cutout|keepout)/i.test(left)||
+      /^\s*(?:的)?(?:封装|芯片|晶振|连接器|焊盘|开窗|禁布区|预留区|package|pad)/i.test(right)
+    return {m,board,other}
+  })
+  const dims=choices.find(c=>c.board)?.m??choices.find(c=>!c.other)?.m
   const dip40=/(?:\bDIP\s*[-－]?\s*40(?!\d)|(?:2\s*[×x*]\s*20|[双兩两]排[^。\n]{0,8}40\s*[针脚]))/i.test(prompt)&&stm32Model.test(prompt)
   const dipSpacing=prompt.match(/(?:排距|row\s+spacing)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)|(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*排距/i)
   const dipPitch=prompt.match(/(?:脚距|pin\s+pitch)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)|(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*脚距/i)
@@ -47,6 +58,10 @@ export function verifyRequest(design,catalog,input){
     if(stm32Model.test(input.model))return isStm32F103Chip(c)
     return [c?.manufacturerPart,c?.name].some(n=>n?.toUpperCase().includes(input.model.toUpperCase()))
   }))throw Error(stm32Model.test(input.model)?'需要 '+input.model+' 的 LQFP-48 主控与 48 脚器件记录':'缺少指定型号 '+input.model)
+  if(!input.dip40)for(const c of design.parts){
+    const item=catalog.find(d=>d.part===c.part)
+    if(isStm32F103Chip(item))checkF103PinMap(c,item)
+  }
   if(input.fixedSize&&[input.width,input.height].some(n=>n<6||n>200))throw Error('固定板框超出支持范围')
   if(input.fixedSize)Object.assign(design,{width:input.width,height:input.height,fixedSize:true})
   if(input.dip40){

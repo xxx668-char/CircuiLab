@@ -1,0 +1,79 @@
+/* A single overlay anchored to the live PCB viewport. Keep the pan/zoom
+   surface transparent to pointer input between its two control strips. */
+#liveDesign[data-route] {cursor:crosshair}
+/* The paper is a camera reference. Keep room for the bottom controls even
+   before pause so that taking over cannot jump underneath the pointer. */
+#liveDesign[data-medium=pcb] .paper {inset:0 0 min(86px,15%)}
+#liveDesign > canvas {inset:0;object-fit:fill;pointer-events:none}
+#liveDesign[data-route] .sequence {display:none}
+#liveDesign [data-route-editor] {display:contents}
+#liveDesign :is(.route-pins,.route-dock,.route-take) {
+  position:absolute;
+  display:flex;
+  gap:6px;
+  align-items:center;
+  max-width:calc(100% - 24px);
+  border-radius:9px;
+  padding:5px;
+  background:var(--surface);
+  color:var(--text);
+  box-shadow:var(--shadow-md,0 6px 22px #0003);
+  border:1px solid var(--border);
+  font-size:12px;
+  cursor:default;
+}
+#liveDesign .route-take {top:58px;left:12px;padding:3px}
+#liveDesign .route-take small:empty {display:none}
+#liveDesign .route-take small {overflow-wrap:anywhere}
+#liveDesign [data-route-ui] :is(button,select) {
+  font-size:12px;
+  padding:4px 8px;
+  min-height:29px;
+  border-radius:6px;
+  line-height:1.4;
+  white-space:nowrap;
+}
+#liveDesign [data-route-ui] select {padding-right:24px;text-overflow:ellipsis;min-width:0}
+#liveDesign .route-pins {top:12px;left:12px;max-width:calc(100% - 154px)}
+#liveDesign [data-route-from] {width:175px}
+#liveDesign [data-route-to] {width:95px}
+#liveDesign [data-route-start-layer] {font-weight:600}
+#liveDesign .route-dock {
+  max-width:min(695px,calc(100% - 24px));
+  bottom:12px;
+  flex-direction:column;
+  padding:7px;
+  align-items:stretch;
+}
+#liveDesign .route-tools,#liveDesign .route-region {
+  display:flex;gap:4px;align-items:center;flex-wrap:wrap;
+}
+#liveDesign .route-region {padding-top:5px;border-top:1px solid var(--border)}
+#liveDesign .route-region select {flex:1 1 auto}
+#liveDesign [data-route-check] {margin-left:auto}
+#liveDesign [data-route-editor] button[aria-pressed=true] {
+  background:color-mix(in srgb,var(--blue) 12%,var(--surface));
+  border-color:color-mix(in srgb,var(--blue) 44%,var(--border));
+  color:var(--blue);
+}
+#liveDesign [data-route-status] {
+  padding-inline:3px;
+  line-height:1.45;
+  color:var(--muted);
+  overflow-wrap:anywhere;
+  max-height:5.8em;
+  overflow:auto;
+}
+#liveDesign [data-route-status][data-level=error] {color:var(--bad)}
+#liveDesign [data-route-status][data-level=warning] {color:var(--warn)}
+#liveDesign [data-route-status][data-level=ok] {color:var(--pass)}
+@container(max-width:530px){
+  #liveDesign[data-route] .zoom-drawing {top:62px}
+  #liveDesign[data-medium=pcb] .paper {inset:52px 0 min(143px,24%)}
+  #liveDesign .route-pins {max-width:calc(100% - 24px)}
+  #liveDesign [data-route-ui] button {padding-inline:6px}
+}
+@container(max-width:310px){
+  #liveDesign .route-take {top:98px}
+  #liveDesign .route-dock {max-height:40%;overflow:auto}
+}

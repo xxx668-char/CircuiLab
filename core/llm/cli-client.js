@@ -145,6 +145,20 @@ export function buildCliArgs({ id, model, reasoningEffort = 'medium', probe = fa
     probe ? 'Reply OK only.' : '思考强度 ' + effectiveEffort + '。仅根据标准输入返回 JSON。',
   ]
 }
+// Codex rejects open objects and optional fields in --output-schema before it
+// reads the prompt. The generic design contract has variable pin-number keys.
+// Keep it in the prompt and run the same parser and engineering checks after.
+export function acceptsStrictOutput(schema){
+  if(!schema||typeof schema!=='object')return false
+  if(schema.type==='object'||schema.properties){
+    const entries=Object.entries(schema.properties||{})
+    if(schema.additionalProperties!==false||!Array.isArray(schema.required)||
+       entries.length!==schema.required.length||entries.some(([key,value])=>!schema.required.includes(key)||!acceptsStrictOutput(value)))return false
+  }
+  if(schema.type==='array'&&!acceptsStrictOutput(schema.items))return false
+  if(schema.anyOf&&!schema.anyOf.every(acceptsStrictOutput))return false
+  return true
+}
 export async function cliInvoke({ id, model, reasoningEffort = 'medium', probe = false, responseSchema, signal, workspace, prompt, onDelta }) {
   const cli = detectCli(id)
   if (!cli) throw Error('未检测到所选命令行工具')
@@ -158,7 +172,7 @@ export async function cliInvoke({ id, model, reasoningEffort = 'medium', probe =
     if (cli.exe === process.execPath) env.ELECTRON_RUN_AS_NODE = '1'
     else delete env.ELECTRON_RUN_AS_NODE
     let tmpFile, schemaFile, cwd = emptyCliCwd()
-    if (!probe && responseSchema && typeof responseSchema === 'object' && (id === 'agy-cli' || id === 'codex-cli')) {
+    if (!probe && responseSchema && typeof responseSchema === 'object' && (id === 'agy-cli' || id === 'codex-cli'&&acceptsStrictOutput(responseSchema))) {
       schemaFile = path.join(baseDir, '.circuilab-schema-' + randomUUID() + '.json')
       fs.writeFileSync(schemaFile, JSON.stringify(responseSchema), 'utf8')
       cwd = baseDir

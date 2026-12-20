@@ -1,9 +1,10 @@
 import {icon} from './art.js'
 
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
-const groups={'cli-account':'账号直连',api:'官方 API',relay:'中转站 / 聚合',custom:'自定义'}
-const category=p=>p.id==='custom'?'custom':p.group
+const groups={'cli-account':'账号模型',api:'API 接口'}
+const category=p=>p.group==='cli-account'?'cli-account':'api'
 const key='providerProfiles',routingKey='providerRoleRouting'
+const emptyRouting={plannerProfileId:'',fastProfileId:'',fallbackProfileId:''}
 const glyph=p=>'<span class="vendor-icon '+p.group+'">'+icon(p.group==='cli-account'?'terminal':p.group==='api'?'ai':'link')+'</span>'
 const defaults=p=>({id:crypto.randomUUID(),provider:p.id,label:p.name,group:p.group,model:p.model,
   baseUrl:p.baseUrl,apiKey:'',fetchedModels:[],lastLatencyMs:null,active:false})
@@ -34,11 +35,6 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
   const label=$('#profileLabel'),url=$('#profileUrl'),secret=$('#profileKey')
   const model=$('#profileModel'),custom=$('#customModel'),fetchButton=$('#fetchModels')
   const list=$('#providers'),services=all('select.service')
-  const roles=[
-    ['plannerProfileId',$('#rolePlanner'),'跟随当前启用供应商'],
-    ['fastProfileId',$('#roleFast'),'跟随主力模型'],
-    ['fallbackProfileId',$('#roleFallback'),'不启用自动切换']
-  ]
   const tabs=all('.settings-tabs button')
   function show(tab){
     for(const button of tabs){
@@ -63,7 +59,9 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
     catch{toast('供应商配置读取失败，请重新配置')}
   }
   function localProfiles(saved){
-    if(Array.isArray(saved))return saved.filter(row=>row?.id&&preset(row.provider)&&
+    if(Array.isArray(saved))return saved
+      .map(row=>row?.provider==='relay'?{...row,provider:'custom',group:'api'}:row)
+      .filter(row=>row?.id&&preset(row.provider)&&
       typeof row.label==='string'&&typeof row.model==='string'&&Array.isArray(row.fetchedModels??[]))
       .map(row=>({...row,fetchedModels:row.fetchedModels??[]}))
     if(saved!==null)return []
@@ -74,12 +72,9 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
   }
   const stored=initialStore?.updatedAt!=null
   const previous=stored?null:readLocal(key)
-  let profiles=stored?initialStore.profiles:localProfiles(previous)
+  let profiles=(stored?initialStore.profiles:localProfiles(previous)).map(row=>row?.provider==='relay'?{...row,provider:'custom',group:'api'}:row)
   const find=id=>profiles.find(p=>p.id===id)
-  function prune(routing){
-    return Object.fromEntries(roles.map(([name])=>[name,find(routing?.[name])?.id||'']))
-  }
-  let roleRouting=prune(stored?initialStore.roleRouting:readLocal(routingKey))
+  let roleRouting={...emptyRouting}
   let pending=Promise.resolve(!!initialStore)
   function persist(sync=true){
     try{
@@ -106,7 +101,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
   function commit(next){
     const countChanged=next.length!==profiles.length||next.some((p,i)=>p.group!==profiles[i].group)
     profiles=next
-    roleRouting=prune(roleRouting)
+    roleRouting={...emptyRouting}
     const saved=persist()
     render()
     if(countChanged)refresh()
@@ -119,15 +114,10 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
     return commit(profiles.map(p=>({...p,active:p.id===id})))
   }
   for(const select of services)select.onchange=safe(()=>activate(select.value))
-  for(const [name,select] of roles)select.onchange=safe(()=>{
-    roleRouting={...roleRouting,[name]:select.value}
-    select.title=select.selectedOptions[0].text
-    return persist()
-  })
   window.addEventListener('storage',e=>{
     if(e.key===key||e.key===routingKey){
       profiles=localProfiles(readLocal(key))
-      roleRouting=prune(readLocal(routingKey))
+      roleRouting={...emptyRouting}
       render()
       refresh()
     }
@@ -166,8 +156,8 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
     const tested=Number.isFinite(p.lastLatencyMs)
     const failed=!tested&&failedTests.has(p.id+'|'+p.model)
     const speed=tested?' measured':failed?' slow':''
-    const latencyText=tested?'良好 · '+p.lastLatencyMs+' ms':failed?'连接失败':'未测'
-    const speedTitle=tested?(cli?'连接良好（CLI 含本地进程拉起与思考推理耗时）':'连接良好'):
+    const latencyText=tested?'良好':failed?'连接失败':'未测'
+    const speedTitle=tested?'连接良好':
       failed?'上次连接测试失败，请检查账号、网络或密钥':''
     const masked=cli?'CLI 账号免 Key':(p.apiKey||p.hasKey)?'sk-••••':'无需密钥'
     const action=(name,text,disabled=false)=>'<button data-action="'+name+'" '+(disabled?'disabled':'')+'>'+text+'</button>'
@@ -197,10 +187,10 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
       const missing=presets.filter(p=>p.group==='cli-account'&&p.available&&!profiles.some(row=>row.provider===p.id))
       detected.hidden=!missing.length
       detected.innerHTML=missing.map(p=>'<div class="cli-detected panel"><span>检测到本机可用 <strong>'+esc(p.name)+'</strong></span>'+
-        '<button class="primary" data-quick-add="'+esc(p.id)+'">'+icon('plus')+'一键添加到供应商</button></div>').join('')
+        '<button class="primary" data-quick-add="'+esc(p.id)+'">'+icon('plus')+'一键添加到模型列表</button></div>').join('')
     }
     list.innerHTML=profiles.length?profiles.map(card).join(''):
-      '<div class="empty panel">'+icon('layers')+'<strong>尚未配置供应商</strong>点击「+ 添加供应商」连接账号或 API，也可以继续使用本地几何检查。</div>'
+      '<div class="empty panel">'+icon('layers')+'<strong>尚未配置模型或 API</strong>点击「+ 添加模型 / API」连接账号模型或 API 接口，也可以继续使用本地几何检查。</div>'
     function fill(select,placeholder,value){
       select.replaceChildren(new Option(placeholder,''),...profiles.map(p=>new Option(p.label+' · '+p.model,p.id)))
       select.value=value
@@ -208,7 +198,6 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
     }
     const active=profiles.find(p=>p.active)?.id||''
     for(const select of services)fill(select,'本地几何检查',active)
-    for(const [name,select,placeholder] of roles)fill(select,placeholder,roleRouting[name])
     onModelChange?.()
   }
   list.onchange=safe(e=>{
@@ -264,7 +253,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
       [p.name,p.id,p.baseUrl].some(v=>v.toLowerCase().includes(term))).map(p=>
         '<button data-preset="'+p.id+'" aria-pressed="'+(draft.provider===p.id)+'">'+glyph(p)+'<span>'+esc(p.name)+
         '<small>'+esc(p.baseUrl||(p.group==='cli-account'?(p.available?'已检测到 CLI':'未检测到 CLI'):'OpenAI compatible'))+'</small></span></button>'
-      ).join('')||'<p class="empty">未找到匹配的供应商</p>'
+      ).join('')||'<p class="empty">未找到匹配的模型或 API</p>'
   }
   filters.innerHTML=Object.entries({'':'全部',...groups}).map(([id,name])=>'<button data-filter="'+id+'">'+name+'</button>').join('')
   filters.onclick=e=>{
@@ -305,7 +294,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
   }
   function openEditor(row,manual=false){
     editing=row
-    $('#providerTitle').textContent=row?'编辑供应商':'添加供应商'
+    $('#providerTitle').textContent=row?'编辑模型 / API':'添加模型 / API'
     filter=search.value=''
     populate(row||defaults(preset('openai')))
     modal.showModal()
@@ -391,8 +380,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
     activeProfile:()=>listProfiles().find(p=>p.active)||null,
     activateProfile:activate,
     setProfileModel,
-    // An empty fast role follows the planner for this task, without pinning the saved choice.
-    roleRouting:()=>({...roleRouting,fastProfileId:roleRouting.fastProfileId||roleRouting.plannerProfileId}),
+    roleRouting:()=>({...emptyRouting}),
     flush:()=>pending,
     showProviders:()=>show(tabs[0]),
     apiCount:()=>profiles.filter(p=>p.group!=='cli-account').length

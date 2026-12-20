@@ -3,8 +3,10 @@ import {applyCopper} from '../core/eda/modular-edit.js'
 import {checkEdit,snapshot,evidence,revisionPath,verifyProofBinding,recordManufacturingCheck} from '../core/eda/revision-proof.js'
 import {previewLocalEdit,confirmLocalEdit,LocalEditError} from '../core/agent/local-edit-session.js'
 import {readRoutingCheckpoint,claimRoutingCheckpoint} from '../core/eda/auto-board/routing-checkpoint.js'
+import {openEditor,planBranch} from '../core/eda/auto-board/routing-guidance.js'
+import {GuideError} from '../core/eda/auto-board/route-zone.js'
 import {requirements,localDesignTarget} from '../core/eda/auto-board/circuit-ir.js'
-import {readLayoutCheckpoint} from '../core/eda/auto-board/transfer-checkpoint.js'
+import {readLayoutCheckpoint,stageGuidedHandoff} from '../core/eda/auto-board/transfer-checkpoint.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
 import {errorResult} from '../core/agent/contracts.js'
 import http from 'node:http'
@@ -240,9 +242,10 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     return board
   }
   let cliFocus
-  function publicFrame(id,event){
+  function publicFrame(id,event,n){
     if(!event?.svg)return event
-    return {type:'frame',caption:event.caption,focus:event.focus,serial:event.serial,svg:'/api/drawing/'+id+'?v='+event.serial}
+    return {type:'frame',caption:event.caption,focus:event.focus,serial:event.serial,sequence:event.sequence,activitySeq:event.activitySeq,
+      svg:'/api/drawing/'+id+'?v='+event.serial+(n||event.activitySeq?'&seq='+(n||event.activitySeq):'')}
   }
   const server=http.createServer(async(req,res)=>{
     const send=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
@@ -420,7 +423,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.9.1'})
+        case 'GET /api/health':return send({ok:true,version:'0.9.2'})
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -542,18 +545,19 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
       }
       if(req.method==='GET'&&url.startsWith('/api/drawing/')){
-        const svg=tasks.frame(url.slice('/api/drawing/'.length))?.svg
+        const svg=tasks.frame(url.slice('/api/drawing/'.length),searchParams.has('seq')?Number(searchParams.get('seq')):undefined)?.svg
         if(!svg)return send({error:'画面已更新'},404)
         res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"})
         return res.end(svg)
       }
-      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|resume-layout|resume-routing))?$/)
+      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|activity|resume-layout|resume-routing|routing-editor))?$/)
       if(match&&tasks.get(match[1])){
         const [,id,op]=match
         if(!op)return send(tasks.get(id))
         if(req.method==='POST'&&op==='resume-layout'){
           const job=tasks.get(id)
           const fallback=error=>send({error,code:'LAYOUT_CHECKPOINT_UNAVAILABLE',task:tasks.get(id)},409)
+          if(job.guided&&job.routingSeal)return fallback('本修订包含已确认走线，请从布线断点恢复')
           if(job.mode!=='design'||job.status!=='failed'||!job.layoutSeal||!job.retryPrompt)
             return fallback('没有可用的转板检查点，请取回原需求重新提交。')
           if(!tasks.claimResume(id))return send({error:'该检查点正在恢复或已恢复，请勿重复点击。',code:'CHECKPOINT_ALREADY_CONSUMED'},409)
@@ -575,7 +579,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             }
             if(!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
             const resumed=tasks.start({continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
-              mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,
+              mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,waitForCanvas:body.live===true,
               prepare:()=>transfer.prepared},async ctx=>{
               const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer:transfer})
               return {...result,projectId:ctx.projectId}
@@ -584,11 +588,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             return send(tasks.get(resumed.id),202)
           }finally{tasks.finishResume(id,claimedFor)}
         }
-        if(req.method==='POST'&&op==='resume-routing'){
+        if(req.method==='POST'&&op==='resume-routing'||['POST','GET'].includes(req.method)&&op==='routing-editor'){
           const job=tasks.get(id)
           if(!job.routingSeal||!['failed','paused'].includes(job.status))
             return send({error:'没有可用的布线断点，请重新运行。',code:'ROUTING_CHECKPOINT_UNAVAILABLE'},409)
-          if(!tasks.claimResume(id))
+          const editing=op==='routing-editor'
+          if(job.checkpointConsumedBy||!editing&&!tasks.claimResume(id))
             return send({error:'该布线断点正在恢复或已恢复，请勿重复点击。',code:'CHECKPOINT_ALREADY_CONSUMED'},409)
           let claimedFor=null
           try{
@@ -609,35 +614,66 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             }catch(err){
               return send({error:err.message,code:err.code||'ROUTING_CHECKPOINT_INVALID',details:err.details||{}},409)
             }
+            if(editing||Object.hasOwn(body,'guide')){
+              if(!layoutTransfer)return send({error:'缺少已校验的原理图转板断点，不能接手'},409)
+              try{
+                if(req.method==='GET')return send(openEditor(saved.checkpoint,job.routingSeal))
+                const {next,preview}=await planBranch(saved.checkpoint,job.routingSeal,editing?body:body.guide)
+                if(editing)return send(preview)
+                saved.checkpoint=next
+              }catch(e){
+                if(!(e instanceof GuideError))throw e
+                if(editing)return send(e.issue)
+                return send({...e.issue,error:e.message},409)
+              }
+            }
             if(!layoutTransfer&&tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
             if(layoutTransfer&&!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
             const resumeId='resume-'+randomUUID().slice(0,12)
-            claimRoutingCheckpoint({workspace,revisionDir:revDir,sealHash:job.routingSeal,taskId:resumeId})
-            claimedFor=resumeId
+            const guided=!!saved.checkpoint.branches?.length
+            if(guided&&!layoutTransfer)return send({error:'缺少转板断点，已保留手绘分支'},409)
             const stopping=tasks.stopPausedForResume(id)
             if(stopping)await stopping
             const resumed=tasks.start({id:resumeId,continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
-              mode:job.mode||'design',title:'续跑布线 · '+job.title,request:job.retryPrompt||job.title,layoutRecovery:true,
+              mode:job.mode||'design',title:'续跑布线 · '+job.title,request:job.retryPrompt||job.title,layoutRecovery:true,waitForCanvas:body.live===true,
+              seedRecovery:guided?target=>stageGuidedHandoff(target,layoutTransfer,saved.checkpoint):undefined,
               prepare:layoutTransfer?()=>layoutTransfer.prepared:undefined},async ctx=>{
               if(layoutTransfer){
+                if(guided){
+                  const seals=tasks.get(ctx.id)
+                  const target={workspace,revisionDir:ctx.revisionDir,identity:{taskId:ctx.id,projectId:ctx.projectId,revision:ctx.revision}}
+                  readLayoutCheckpoint({...target,sealHash:seals.layoutSeal})
+                  saved=readRoutingCheckpoint({...target,sealHash:seals.routingSeal})
+                  ctx.stagedTransfer=true
+                }
                 const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer,routingTransfer:saved.checkpoint})
                 return {...result,resumedFrom:id,projectId:ctx.projectId}
               }
-              return {summary:'已从布线断点恢复（剩余 '+(saved.checkpoint.remainingNets?.length??0)+' 个网络）',
+              return {verified:false,summary:'仅恢复布线记录，未生成或验证新板（剩余 '+(saved.checkpoint.remainingNets?.length??0)+' 个网络）',
                 resumedFrom:id,remainingNets:saved.checkpoint.remainingNets??[],routedNets:saved.checkpoint.routedNets??[],
                 projectId:ctx.projectId}
             })
-            return send(tasks.get(resumed.id),202)
-          }finally{tasks.finishResume(id,claimedFor)}
+            claimedFor=resumeId
+            claimRoutingCheckpoint({workspace,revisionDir:revDir,sealHash:job.routingSeal,taskId:resumeId})
+            return send({...tasks.get(resumed.id),resumedFrom:id},202)
+          }finally{if(!editing)tasks.finishResume(id,claimedFor)}
         }
-        if(req.method==='GET'&&op==='frame')return send(publicFrame(id,tasks.frame(id))||{})
+        if(req.method==='GET'&&op==='activity'){
+          const after=Number(searchParams.get('after')||0)
+          if(!Number.isSafeInteger(after)||after<0)throw Error('记录序号无效')
+          return send(tasks.activity(id,after))
+        }
+        if(req.method==='GET'&&op==='frame'){
+          const seq=searchParams.has('seq')?Number(searchParams.get('seq')):undefined
+          return send(publicFrame(id,tasks.frame(id,seq),seq)||{})
+        }
         if(req.method==='POST'&&op==='pause')return tasks.pause(id)?send({ok:true}):send({error:'当前步骤已结束或不支持暂停'},409)
         if(req.method==='POST'&&op==='approve'){
           let rollback,approved=false
           try{
             if(Object.hasOwn(body,'modelOverride')&&['awaiting_approval','paused'].includes(tasks.get(id).status))
               rollback=taskModelUpdaters.get(id)?.(body.modelOverride)
-            approved=tasks.approve(id,{note:body.note})
+            approved=tasks.approve(id,{note:body.note,pinEvidence:body.pinEvidence})
           }finally{if(!approved)rollback?.()}
           if(!approved)return send({error:'当前任务不在等待确认'},409)
           return send({ok:true})

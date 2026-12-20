@@ -1,4 +1,4 @@
-# CircuiLab v0.7.7
+# CircuiLab
 
 [![Windows CI](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml/badge.svg)](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml)
 
@@ -57,6 +57,10 @@ flowchart LR
 See the [v1 schemas and examples](docs/PCB_AGENT_CONTRACT.md) and [Harness scaffold](adapters/harness/README.md).
 
 ## Status
+
+**Development snapshot v0.9.2.** This branch adds per-revision drawing history, compact and detailed progress views, a pin-to-net review table, guided routing and automatic outline comparison. See the [layout and routing verification report](docs/LAYOUT_AND_HANDOFF_VERIFICATION.md) for the native checks and remaining limits. The portable download above is still v0.7.7.
+
+For AI-generated JLCEDA designs, public research is on by default. It searches public catalog identifiers using manufacturer sites, LCSC, Bing, GitHub and Electronics Stack Exchange. Turn off **检索公开资料** to disable these lookups. The model and EDA library have separate network requirements. Search matches alone cannot verify a pinout.
 
 CircuiLab is under active development. The current release (v0.7.7) covers
 module design, schematic and PCB generation for JLCEDA Pro and KiCad,

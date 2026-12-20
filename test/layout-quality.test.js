@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import fs from 'node:fs'
+import path from 'node:path'
+import { prepareDesign } from '../core/eda/auto-board/index.js'
+import { safeCleanup } from '../core/runtime/project-store.js'
 import { placeBoard } from '../core/eda/auto-board/placement.js'
 import { routeBoard } from '../core/eda/auto-board/router.js'
 import { checkLayout } from '../core/eda/auto-board/measure.js'
@@ -217,6 +221,114 @@ function lqfpHeaderFixture() {
   }
   return { design, raw }
 }
+
+test('sparse boards balance input, IC and LED without stretching the timing circuit', async () => {
+  const { raw, design } = ne555Fixture()
+  const large = { ...design, width: 72, height: 48, fixedSize: true }
+  const layout = placeBoard(raw, large)
+  assert.deepEqual([layout.width, layout.height], [72, 48])
+  assert.deepEqual(layout.pos.U1.slice(0, 2), [0, 0])
+  assert.ok(layout.pos.J1[0] < -28 && layout.pos.D1[0] > 24)
+  assert.equal(layout.pos.R3[1], layout.pos.D1[1])
+  assert.ok(Math.abs(layout.pos.R1[0]) < 8)
+  const pos = layout.pads['C1.1'], vcc = layout.pads['U1.8']
+  assert.ok(Math.hypot(pos.x - vcc.x, pos.y - vcc.y) < 3)
+  await routeBoard(layout)
+  const geometry = checkLayout(layout)
+  assert.deepEqual(geometry.errors, [])
+  const { aesthetics } = layoutReview(layout, large, geometry)
+  assert.ok(aesthetics.centroidOffsetMm < 3)
+  assert.ok(aesthetics.boardUtilization > 0.35)
+  const compact = placeBoard(raw, { ...large, fixedSize: false })
+  assert.ok(compact.width < 72 && compact.height < 48)
+})
+
+test('bypass assignments use distinct power pins even when all initial hints coincide', () => {
+  const { raw, design } = lqfpHeaderFixture()
+  const caps = ['C2', 'C3', 'C4']
+  const pins = ['24', '36', '48']
+  design.parts = design.parts.filter(p => p.ref === 'U1' || caps.includes(p.ref))
+  design.width = 40
+  design.height = 30
+  for (const [i,ref] of caps.entries()) {
+    Object.assign(design.parts.find(p => p.ref === ref),
+      { x: -6, y: 4, near: 'U1', nearPin: pins[i], role: '100 nF' })
+  }
+  const { pads } = placeBoard(raw, design)
+  for (const [i,ref] of caps.entries()) {
+    const power = pads['U1.' + pins[i]]
+    const bypass = pads[ref + '.1']
+    assert.equal(bypass.net, power.net)
+    assert.ok(Math.hypot(power.x - bypass.x, power.y - bypass.y) < 3, ref)
+  }
+})
+
+test('model plans correct invalid bypass hints and retain requested dimensions and orientation', async t => {
+  const {design} = ne555Fixture()
+  fs.mkdirSync('tmp', {recursive:true})
+  const workspace = fs.mkdtempSync(path.resolve('tmp/placement-model-'))
+  t.after(() => safeCleanup(workspace))
+  const catalog = design.parts.map(c => ({
+    part: c.part, name: c.device, footprint: c.footprint,
+    pins: Object.entries(c.pinNames).map(([pinNumber,pinName]) => ({pinNumber,pinName})),
+  }))
+  const parts = design.parts.map(({ref,part,role,pins}) => ({ref,part,role,pins}))
+  Object.assign(parts.find(c => c.ref === 'J1'), {rotation:90,autoRotation:false})
+  const bypass = parts.find(c => c.ref === 'C1')
+  Object.assign(bypass, {near:'U1',nearPin:3})
+  const corrected = structuredClone(parts)
+  corrected.find(c => c.ref === 'C1').nearPin = 8
+  const replies = [{queries:['NE555']}, {design:{parts}}, {design:{parts:corrected}}]
+  const prompts = []
+  const {design:plan} = await prepareDesign({
+    workspace, target:'jlc', prompt:'画一块 72毫米 × 48毫米 的闪烁灯板',
+    lookup:async () => catalog, client:async ({prompt}) => {
+      prompts.push(prompt)
+      return replies.shift()
+    },
+  })
+  assert.equal(prompts.length, 3)
+  assert.match(prompts[2], /C1 的 nearPin/)
+  assert.deepEqual([plan.width, plan.height, plan.fixedSize], [72, 48, true])
+  assert.equal(plan.parts.find(c => c.ref === 'C1').nearPin, 8)
+  assert.equal(plan.parts.find(c => c.ref === 'J1').autoRotation, false)
+})
+
+test('fixed poses survive resizing and the layout cannot displace a locked part', () => {
+  const {raw, design} = ne555Fixture()
+  const cap = design.parts.find(p => p.ref === 'C1')
+  const jack = design.parts.find(p => p.ref === 'J1')
+  Object.assign(cap, {locked:true, near:'U1', nearPin:8, x:12.1, y:-8, rotation:90, autoCoord:false})
+  Object.assign(jack, {fixed:true, x:-9.2, y:4.3, rotation:0, autoCoord:false})
+  for (const attempt of [0, 1]) {
+    const layout = placeBoard(raw, design, attempt)
+    assert.deepEqual(layout.pos.C1, [12.1,-8,90])
+    assert.deepEqual(layout.pos.J1, [-9.2,4.3,0])
+  }
+  Object.assign(cap, {x:jack.x, y:jack.y})
+  assert.throws(() => placeBoard(raw, design), /锁定位置/)
+})
+
+test('multiple IC stages follow their signal ports, ignoring shared rails', async () => {
+  const { raw, design } = ne555Fixture()
+  const ic = design.parts.find(p => p.ref === 'U1')
+  const port = design.parts.find(p => p.ref === 'J1')
+  design.parts = [
+    { ...ic, pins:{1:'GND', 2:'A', 3:'B', 4:'', 5:'', 6:'', 7:'', 8:'5V'} },
+    { ...ic, ref:'U2', pins:{1:'GND', 2:'IN', 3:'A', 4:'', 5:'', 6:'', 7:'', 8:'5V'} },
+    { ...ic, ref:'U3', pins:{1:'GND', 2:'B', 3:'OUT', 4:'', 5:'', 6:'', 7:'', 8:'5V'} },
+    { ...port, edge:'left', pins:{1:'IN', 2:'GND'} },
+    { ...port, ref:'J2', edge:'right', pins:{1:'OUT', 2:'GND'} },
+  ]
+  raw.pads.U2 = makeSop8Pads()
+  raw.pads.U3 = makeSop8Pads()
+  raw.pads.J2 = makeXh2PinPads()
+  const layout = placeBoard(raw, {...design, width:80, height:40, fixedSize:true})
+  assert.ok(layout.pos.U2[0] < -15 && layout.pos.U3[0] > 15)
+  assert.equal(layout.pos.U1[0], 0)
+  await routeBoard(layout)
+  assert.deepEqual(checkLayout(layout).errors, [])
+})
 
 test('LQFP-48 with thirteen four-pin headers routes all 41 nets within 30 seconds', async () => {
   const { design, raw } = lqfpHeaderFixture()

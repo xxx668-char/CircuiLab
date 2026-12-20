@@ -204,12 +204,17 @@ export function ccPullDownPad(component, pads) {
 }
 
 const oscillator = /HSE|OSC|XTAL/i;
+const commonRail = /^(?:GND|VCC|VDD|VDDA|VIN|VBUS|VOUT|3V3|5V|12V|1V8|3\.3V|\+\d+V)$/i;
 const powerInputPattern = /^(?:5V|VIN|VBUS|VCC|PWR|\+?(?:9|12|24)V)$/i;
-const isTwoPinPassive = (c, pins) => /^[RCDL]\d/i.test(c.ref) && pins.length === 2;
+const isTwoPinPassive = (c, pins) => /^(?:[RCDL]|LED)\d/i.test(c.ref) && pins.length === 2;
 function priority({ c, pins, isEdgeConnector }) {
+  if (c.locked || c.fixed) return -1;
   if (isEdgeConnector) return 0;
   if (pins.length >= 8 || /^U\d/.test(c.ref)) return 1;
   if (/^[YX]\d/.test(c.ref)) return 2;
+  if (/^C\d/.test(c.ref) && c.near && c.nearPin != null) return 2.5;
+  if (/^C\d/.test(c.ref) && /去耦|旁路|bypass|decoupl/i.test(c.role) &&
+      !/储能|bulk|reservoir/i.test(c.role) && (c.near || /(?:引脚|pin)\s*#?\s*\d+/i.test(c.role))) return 2.5;
   if (c.near || /^C\d/.test(c.ref)) return 3;
   return 4;
 }
@@ -223,10 +228,28 @@ function connectedNetCount(c, placedNets) {
   }
   return count;
 }
-function chooseEdgeRotation(raw, c, edge) {
-  if (c.locked || c.fixed) return c.rotation ?? 0;
+function chooseEdgeRotation(raw, c, edge, zoned=false) {
+  if (c.locked || c.fixed || c.keepRotation) return c.rotation ?? 0;
   const base = extents(raw, c);
   if (base.pins.length < 2) return c.rotation ?? 0;
+  if (zoned && c.autoRotation && c.autoCoord) {
+    // USB-C receptacles have CC contacts behind the mouth. Put their land row
+    // on the board side, leaving the shield and insertion opening at the edge.
+    const cc = base.pins.filter(p=>!p.through && /^CC[12]$/i.test(p.pinName));
+    if (cc.length===2 && cc[0].pinName!==cc[1].pinName) {
+      const axis = edge==='left'||edge==='right'?'x':'y';
+      const inward = edge==='left'||edge==='bottom'?1:-1;
+      let best=c.rotation??0,depth=0;
+      for (const rotation of [0,90,180,270]) {
+        const ext=extents(raw,{...c,rotation});
+        const row=ext.pins.filter(p=>!p.through && /^CC[12]$/i.test(p.pinName));
+        if (Math.abs(row[0][axis]-row[1][axis])>0.05) continue;
+        const d=inward*(row[0][axis]-ext.body[axis]);
+        if(d>depth){best=rotation;depth=d}
+      }
+      if(depth>0.1)return best;
+    }
+  }
   const span = (ext) => {
     const xs = ext.pins.map((p) => p.x),
       ys = ext.pins.map((p) => p.y);
@@ -344,12 +367,46 @@ function targetFor(c, pads, usage, footprints = {}, selfBody = { w: 2, h: 2 }) {
     snapHalf(centers.reduce((s, p) => s + p[1], 0) / centers.length),
   ];
 }
-function scorePassivePose(x, y, pins, pads, hostCenter) {
+// A shared rail can have dozens of pads. Resolve the load pin once, before
+// scoring poses, so another capacitor cannot become a substitute for its IC.
+function functionalAnchor(c, pads, usage) {
+  if (c.locked || c.fixed || c.edge) return;
+  const nets = Object.values(c.pins).filter(n => n && n !== 'GND');
+  const peers = Object.values(pads).filter(p => nets.includes(p.net) && (!c.near || p.ref === c.near));
+  const ic = peers.filter(p => /^U\d/i.test(p.ref));
+  if (/^U\d/i.test(c.ref) && !c.near && /LDO|稳压|regulator/i.test(c.role)) {
+    const sources = peers.filter(p => p.isEdgeConnector && /^(VIN|VBUS|5V|12V|\+5V)$/i.test(p.net));
+    if (sources.length === 1) return sources[0];
+  }
+  if (/^C\d/i.test(c.ref) && nets.length === 1 && Object.values(c.pins).includes('GND')) {
+    const supply = ic.filter(p => /^(?:VDD|VCC|VDDA|VBAT|PVDD|AVDD|VIN|VOUT)(?:_?\d+)?$/i.test(p.pinName));
+    const role = c.role ?? '';
+    const pin = c.near && c.nearPin != null ? String(c.nearPin) : role.match(/(?:引脚|pin)\s*#?\s*(\d+)\b/i)?.[1];
+    const exact = (c.near && c.nearPin != null ? ic : supply).filter(p => p.num === pin);
+    if (exact.length === 1) return exact[0];
+    if (!c.near && /输入|输出|input|output/i.test(role)) {
+      const port = /输出|output/i.test(role) ? 'VOUT' : 'VIN';
+      const ports = supply.filter(p => p.pinName.toUpperCase() === port);
+      if (ports.length && ports.every(p => p.ref === ports[0].ref))
+        return ports.sort((a,b) => Math.hypot(a.x,a.y) - Math.hypot(b.x,b.y))[0];
+    }
+    if (supply.length > 1 && /去耦|旁路|bypass|decoupl/i.test(role) && !/储能|bulk|reservoir/i.test(role)) {
+      const loads = supply.filter(p => !/^(VOUT|VBAT)/i.test(p.pinName));
+      if (loads.length && loads.every(p => p.ref === loads[0].ref)) {
+        return loads.sort((a,b) => (usage.get(a.id) ?? 0) - (usage.get(b.id) ?? 0)
+          || Math.hypot(a.x-c.x, a.y-c.y) - Math.hypot(b.x-c.x, b.y-c.y))[0];
+      }
+    }
+  }
+  if (/^LED\d/i.test(c.ref) && !c.near && peers.length === 1) return peers[0];
+}
+
+function scorePassivePose(x, y, pins, pads, hostCenter, anchor, local) {
   const placed = Object.values(pads);
   let cost = 0;
   for (const p of pins) {
     if (!p.net) continue;
-    const peers = placed.filter((o) => o.net === p.net);
+    const peers = anchor?.net === p.net ? [anchor] : placed.filter((o) => o.net === p.net);
     if (!peers.length) continue;
     const px = x + p.x,
       py = y + p.y;
@@ -362,7 +419,7 @@ function scorePassivePose(x, y, pins, pads, hostCenter) {
         nearest = o;
       }
     }
-    cost += bestD * (p.net === 'GND' ? 0.35 : 2.5);
+    cost += bestD * (p.net === 'GND' ? 0.35 : local && p.net === anchor?.net ? 5 : 2.5);
     if (p.net !== 'GND' && hostCenter) {
       const cx = x + (pins[0].x + pins[1].x) / 2;
       const cy = y + (pins[0].y + pins[1].y) / 2;
@@ -383,7 +440,10 @@ export function dualRowPlan(design){
   const pair=rows.slice().sort((a,b)=>a.ref.localeCompare(b.ref,undefined,{numeric:true}))
   const parts=design.parts.map(c=>{
     const i=pair.indexOf(c)
+    if(i!==-1 && c.keepRotation && ((c.rotation??0)-i*180)%360!==0)
+      throw Error(c.ref+' 的锁定方向与 DIP40 机械接口冲突')
     if(i!==-1)return {...c,x:0,y:i?7.62:-7.62,rotation:i?180:0}
+    if(c.keepRotation)return c
     if(design.dip40&&!c.locked&&!c.fixed&&!c.edge){
       // Keep the oscillator exits clear and place the larger reservoir cap
       // near a supply entry instead of making it compete with local bypasses.
@@ -411,8 +471,242 @@ export function verifyRows(rows,pads){
   }
 }
 
-export function placeBoard(raw, design, attempt = 0, repair = {}) {
+// Give simple, sparsely populated boards a direction of flow. Reserve the
+// opposite side for the output indicator and its series resistor. Critical
+// passives still use the host pad and all candidates pass the same fit checks.
+function planSignalFlow(items, primary, width, height) {
+  const anchors = new Map();
+  const area = items.reduce((sum, it) => sum + (it.w + 1) * (it.h + 1), 0);
+  if (!primary || area > width * height * 0.45 || items.some(it => it.c.locked || it.c.fixed)) return anchors;
+  const ports = items.filter(it => it.isEdgeConnector);
+  const chips = items.filter(it => /^U\d/.test(it.c.ref));
+  if (chips.length > 1) {
+    // Work out which peripheral belongs to each external signal port before
+    // considering shared supply nets. Never split a controller's bypass group.
+    if (ports.length > 4 || area > width * height * 0.22) return anchors;
+    const controller = chips.find(it => it.c.ref === primary);
+    if (!controller.c.near && controller.c.autoCoord) anchors.set(primary, [0, 0]);
+    const groups = new Map();
+    for (const { c } of chips) {
+      if (c.ref === primary || c.near || c.edge || !c.autoCoord) continue;
+      const signals = new Set(Object.values(c.pins).filter(n => n && !commonRail.test(n)));
+      const matches = ports.filter(({ pins }) => pins.some(p => signals.has(p.net)));
+      if (matches.length !== 1) continue;
+      const port = matches[0].c.ref;
+      if (!groups.has(port)) groups.set(port, []);
+      groups.get(port).push(c.ref);
+    }
+    for (const [port, refs] of groups) {
+      for (const [i, ref] of refs.entries()) {
+        anchors.set(ref, { port, index: i, count: refs.length });
+      }
+    }
+    return anchors;
+  }
+  if (ports.length !== 1 || chips.length !== 1) return anchors;
+  const port = ports[0].c;
+  const edge = port.edge || 'left';
+  if (!Object.values(port.pins).some(n => powerInputPattern.test(n) || /^3V3$/i.test(n))) return anchors;
+  const vertical = edge === 'bottom' || edge === 'top';
+  const direction = edge === 'left' || edge === 'bottom' ? 1 : -1;
+  const span = vertical ? height : width;
+  const across = vertical ? width : height;
+  const orient = (d, t) => vertical ? [snapHalf(t), snapHalf(d * direction)] : [snapHalf(d * direction), snapHalf(t)];
+  if (!port.edge && !port.near) anchors.set(port.ref, [0, 0]);
+  if (!chips[0].c.near) anchors.set(primary, [0, 0]);
+  const free = c => !c.near && !c.edge;
+  const leds = items.filter(({c}) => free(c) && /^(?:D|LED)\d/.test(c.ref) && /LED|指示|发光/i.test(c.role));
+  for (const [i, {c}] of leds.entries()) {
+    const nets = Object.values(c.pins).filter(n => n && !commonRail.test(n));
+    const series = items.filter(({c:r}) => free(r) && /^R\d/.test(r.ref) && Object.values(r.pins).some(n => nets.includes(n)));
+    if (series.length !== 1) continue;
+    const resistor = series[0].c;
+    const drivers = chips[0].pins.filter(p => p.net && Object.values(resistor.pins).includes(p.net));
+    const track = drivers.length === 1 ? (vertical ? drivers[0].x : drivers[0].y) : 0;
+    const row = leds.length === 1 ? Math.sign(track) * Math.min(across * 0.2, Math.max(Math.abs(track) + 1.5, across * 0.18))
+      : (i - (leds.length - 1) / 2) * Math.min(4, across / (leds.length + 1));
+    if (leds.length === 1 && anchors.has(port.ref) && across > 30)
+      anchors.set(port.ref, orient(0, -row));
+    const position = Math.max(span * 0.3, span / 2 - 4);
+    anchors.set(c.ref, orient(position, row));
+    anchors.set(resistor.ref, orient(position - 4.5, row));
+  }
+  return anchors;
+}
+
+// Inversions depend on orientation but never on the candidate translation.
+function bankCrossingCost(pins, peers, axis) {
+  const tangent = axis === 'x' ? 'y' : 'x';
+  const bank = pins.filter(p => peers.has(p.num));
+  let inversions = 0;
+  for (let i = 0; i < bank.length; i++) {
+    const a = bank[i], pa = peers.get(a.num);
+    for (let j = i + 1; j < bank.length; j++) {
+      const b = bank[j], pb = peers.get(b.num);
+      if (Math.abs(pa[axis] - pb[axis]) > 0.05) continue;
+      if ((a[tangent] - b[tangent]) * (pa[tangent] - pb[tangent]) < 0) inversions++;
+    }
+  }
+  return 3 * inversions / Math.max(1, bank.length);
+}
+
+// Peripheral ICs are assigned to their actual connector/controller signals.
+// A shared rail must never pull every block to the same corner of the board.
+function channelTarget(c, pins, pads, footprints, w, h) {
+  if (!c.autoCoord || c.near || !/^U\d/.test(c.ref)) return;
+  const sources = Object.values(pads);
+  const targets = [];
+  for (const p of pins) {
+    if (!p.net || commonRail.test(p.net)) continue;
+    const matches = sources.filter(o => o.net === p.net);
+    if (matches.length !== 1) continue;
+    const o = matches[0];
+    if (!o.isEdgeConnector && !/^U\d/.test(o.ref)) continue;
+    // Keep peripheral blocks between the MCU and the matching port. For an
+    // internal bus, leave the controller's escape corridor free.
+    if (o.isEdgeConnector) targets.push([o.x * 0.58, o.y * 0.58]);
+    else targets.push(outwardFromHost(o.x, o.y, footprints[o.ref].box, w, h, 3.0));
+  }
+  if (!targets.length) return;
+  return [0, 1].map(axis => snapHalf(targets.reduce((s, t) => s + t[axis], 0) / targets.length));
+}
+
+// An edge choice only constrains its normal axis. Never let the provisional
+// coordinates assigned by the schematic row order set its position along it.
+function distributePorts(items, width, height, spread, primary) {
+  const targets = new Map();
+  const sides = ['left','right','bottom','top'];
+  const ports = items.filter(({c}) => c.edge && c.autoCoord && !c.fixed && !c.locked);
+  const at = side => ports.filter(({c})=>c.edge===side);
+  for (const side of sides) {
+    const bank = at(side);
+    if (!bank.length) continue;
+    const vertical = side==='left' || side==='right';
+    const span = vertical ? height : width;
+    const delta = vertical ? at('bottom').length-at('top').length : at('left').length-at('right').length;
+    const shift = Math.sign(delta)*Math.min(span*spread, span*0.5/(bank.length+1));
+    bank.forEach(({c,pins},i)=>{
+      let t = snapHalf((0.5-(i+1)/(bank.length+1))*span + shift);
+      // A short, single interface can follow the controller's own signal bank.
+      // Do not use a supply pin to infer the location of a data connector.
+      if (primary && bank.length===1 && !shift) {
+        const axis=vertical?'y':'x';
+        const peers=primary.pins.filter(p=>p.net && !commonRail.test(p.net) && pins.some(o=>o.net===p.net));
+        if (peers.length) t=snapHalf(peers.reduce((s,p)=>s+p[axis],0)/peers.length);
+      }
+      targets.set(c.ref,vertical?[0,t]:[t,0]);
+    });
+  }
+  return targets;
+}
+
+// Keep an interface IC inside its own port, with its matching pins facing
+// outwards. Ground is shared across the board and gives no direction.
+function portBlock(raw, item, host, placed, compact) {
+  const {c} = item;
+  if (!host?.edge || !c.autoCoord || c.fixed || c.locked || c.edge || !/^U\d/.test(c.ref)) return;
+  const axis = ['left','right'].includes(host.edge)?'x':'y';
+  const sign = ['left','bottom'].includes(host.edge)?-1:1;
+  const nets = new Set(Object.values(placed).filter(p=>p.ref===c.near && p.net && p.net!=='GND').map(p=>p.net));
+  const links = item.pins.filter(p=>nets.has(p.net)).length;
+  if (!links) return;
+  const gap = compact && links===1 ? 2.5 : 3.8;
+  const side = axis==='x'?'w':'h';
+  const score = ext => ext.pins.reduce((s,p)=>s+(nets.has(p.net)?sign*(p[axis]-ext.body[axis]):0),0);
+  let best = item;
+  if (c.autoRotation && !c.keepRotation) {
+    for (const rotation of [0,90,180,270]) {
+      const rot = {...c, rotation};
+      const trial = {c:rot,...extents(raw,rot)};
+      if (score(trial)>score(best)+0.001) best = trial;
+    }
+  }
+  const center = {...host.box};
+  center[axis] -= sign*((host.box[side]+best[side])/2+gap);
+  return {item:best,target:[snapHalf(center.x-best.body.x),snapHalf(center.y-best.body.y)]};
+}
+
+// A solver-suggested outline can be resized only when no absolute mechanical
+// features or user coordinates would move with its boundary.
+export function canAutoSize(design, attempt = 0, repair = {}) {
+  return design.autoFitBoard===true && !attempt && !design.fixedSize && !design.mountingHoles &&
+    !design.dip40 && !design.moduleFit && !design.holes?.length && !design.keepouts?.length &&
+    !repair.repairAvoid?.length && design.parts.every(c=>c.autoCoord===true && !c.fixed && !c.locked);
+}
+
+// Size a sparse board from the real footprints, allowing a routing margin
+// at each edge. The initial width/height are upper bounds, not target aspect
+// ratios. A very wide suggestion cannot stretch a two-port circuit.
+function sparseSpan(items, width, height) {
+  const area = items.reduce((sum,it)=>sum+(it.w+2.2)*(it.h+2.2),0);
+  if (area*3>=width*height) return;
+  const ports = items.filter(({c})=>c.edge);
+  const sideways = ports.some(({c})=>['left','right'].includes(c.edge));
+  const aspect = sideways?1.35:1/1.35;
+  function span(first,second,axis,ratio,limit) {
+    const longPort = side => ports.filter(({c})=>c.edge===side)
+      .reduce((sum,p)=>sum+Math.max(p.w,p.h)+1.5,0);
+    const ideal = Math.max(18,Math.sqrt(area*1.6*ratio),
+      longPort(first)+3,longPort(second)+3,...items.map(it=>it[axis]+5));
+    return Math.min(limit,Math.ceil(ideal/2)*2);
+  }
+  return [span('top','bottom','w',aspect,width),span('left','right','h',1/aspect,height)];
+}
+
+// Reduce each edge by whole millimetres while retaining its mating offset.
+// Move the connector and its immediate passives together. Board coordinates
+// remain centred. No footprint, drill, pad or pitch is ever scaled.
+function trimEdges(parts,boxes,pads,slots,shift,size,signal){
+  const changes=[]
+  for(const [side,axis,dim,key,minSize,sign] of [
+    ['top','y','h','height',16,1],['bottom','y','h','height',16,-1],
+    ['right','x','w','width',18,1],['left','x','w','width',18,-1]
+  ]){
+    signal?.throwIfAborted()
+    const group=new Set(boxes.filter(b=>b.edge===side).map(b=>b.ref))
+    for(const c of parts)if(!c.edge&&group.has(c.near)&&/^[RCD]\d/.test(c.ref))group.add(c.ref)
+    const fixed=boxes.filter(b=>!group.has(b.ref))
+    if(!fixed.length)continue
+    let room=size[key]-minSize
+    const bound=(ref,outer,gap)=>{
+      if(!group.has(ref))room=Math.min(room,size[key]/2-outer-gap)
+    }
+    for(const b of fixed)bound(b.ref,sign*b[axis]+b[dim]/2,1.75)
+    for(const pad of Object.values(pads))bound(pad.ref,sign*pad[axis]+pad[dim]/2,1.25)
+    for(const h of slots)bound(h.ref,h.kind==='disc'?sign*h[axis]+h.r:sign*h[axis+(sign>0?'1':'0')],1.5)
+    const other=axis==='x'?'y':'x',span=axis==='x'?'h':'w'
+    for(const a of boxes.filter(b=>group.has(b.ref))){
+      // A port perpendicular to the moving edge must keep its original slot.
+      if(a.edge&&a.edge!==side){room=0;break}
+      for(const b of fixed){
+        if(Math.abs(a[other]-b[other])>=(a[span]+b[span])/2+1.65)continue
+        const delta=sign*(a[axis]-b[axis])
+        if(delta>=0)room=Math.min(room,delta-(a[dim]+b[dim])/2-1.65)
+      }
+    }
+    const cut=Math.floor(room+1e-6)
+    if(!(cut>0))continue
+    for(const b of boxes){
+      const d=sign*cut*(group.has(b.ref)?-0.5:0.5)
+      shift(b.ref,axis==='x'?d:0,axis==='y'?d:0)
+    }
+    size[key]-=cut
+    changes.push({side,mm:cut,refs:[...group]})
+  }
+  return changes
+}
+
+export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'balanced', signal} = {}) {
+  signal?.throwIfAborted();
+  const trim=strategy.startsWith('fit-')&&canAutoSize(design,attempt,repair)
+  if(trim)strategy=strategy.slice(4)
+  let cuts
   const dual=dualRowPlan(design)
+  if (design.autoFitBoard && !canAutoSize(design,attempt,repair)) design={...design,autoFitBoard:false};
+  const local = !dual && strategy === 'local';
+  const channels = !dual && strategy === 'channels';
+  const compact = !dual && (strategy==='compact'||strategy==='adaptive');
+  const sparse = !dual && strategy==='sparse' && design.autoFitBoard;
   if(dual){
     design={...design,parts:dual.parts}
     if(dual.rows.some(r=>!raw.pads[r]?.length))throw Error('缺少 DIP40 排针焊盘')
@@ -424,7 +718,22 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
   const items = design.parts
     .map((c) => ({ c, ...extents(raw, c) }))
     .sort((a, b) => priority(a) - priority(b) || b.w * b.h - a.w * a.h);
-  if (!dual && !design.fixedSize && repair.widenBoard !== false) {
+  // If the outline was only a size suggestion, avoid stretching a small
+  // circuit across an oversized blank before placing edge ports.
+  if (design.autoFitBoard && !dual && !design.fixedSize && !design.mountingHoles &&
+      !attempt && !items.some(it => it.c.fixed || it.c.locked || it.c.edge) &&
+      items.some(it => /^U\d/.test(it.c.ref)) &&
+      items.filter(it => it.isEdgeConnector).length <= 4) {
+    const occupiedArea = items.reduce((sum, it) => sum + (it.w + 2.2) * (it.h + 2.2), 0);
+    const scale = Math.sqrt((occupiedArea * 2.5) / (width * height));
+    if (scale < 0.75) {
+      const fitSide = (size, axis, minimum) => Math.min(size,
+        Math.max(minimum, Math.ceil(size * scale / 2) * 2, ...items.map(it => Math.ceil(it[axis] + 5))));
+      width = fitSide(width, 'w', 24);
+      height = fitSide(height, 'h', 20);
+    }
+  }
+  if (!dual && !design.fixedSize && (repair.widenBoard !== false || (design.autoFitBoard && attempt === 0))) {
     const sumArea = items.reduce((s, it) => s + (it.w + 2.2) * (it.h + 2.2), 0);
     const edgeCount = items.filter((it) => it.isEdgeConnector && it.c.edge !== false).length;
     const hasLargeIc = items.some((it) => !it.isEdgeConnector && it.pins.length >= 24);
@@ -440,6 +749,18 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     }
     if (height > width * 2.2) width = Math.ceil(height / 2.0 / 2) * 2;
     if (width > height * 2.2) height = Math.ceil(width / 2.0 / 2) * 2;
+  }
+  const suggested = sparse && sparseSpan(items,design.width,design.height);
+  const zoned = !dual && (strategy==='zones'||compact||!!suggested);
+  if (suggested) [width,height]=suggested;
+  if (compact && design.autoFitBoard) {
+    // Keep the user's requested span and more depth behind the busier pair of
+    // edges. Each alternative is packed and checked again, never scaled.
+    const horizontal = items.filter(({c})=>['left','right'].includes(c.edge)).length;
+    const vertical = items.filter(({c})=>['top','bottom'].includes(c.edge)).length;
+    const scale = (a,b)=>strategy==='adaptive' && a<b ? 0.8 : 0.86;
+    width = Math.min(width,Math.max(design.width,Math.ceil(width*scale(horizontal,vertical)/2)*2));
+    height = Math.min(height,Math.max(design.height,Math.ceil(height*scale(vertical,horizontal)/2)*2));
   }
   const holes = design.mountingHoles
     ? [-1, 1].flatMap((i) => [-1, 1].map((k) => [i * (width / 2 - 4), k * (height / 2 - 4)]))
@@ -460,21 +781,30 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         .filter((it) => !it.isEdgeConnector && /^U\d/i.test(it.c.ref) && it.pins.length >= 4 && !it.c.locked && !it.c.fixed && !it.c.edge)
         .sort((a, b) => b.pins.length - a.pins.length || b.w * b.h - a.w * a.h)[0]?.c.ref
     : undefined;
+  const flow = planSignalFlow(items, primaryIc, width, height);
+  const portTargets = zoned ? distributePorts(items,width,height,compact?0.25:0.22,
+    sparse && items.find(item=>item.c.ref===primaryIc)) : new Map();
   // A breakout's header positions should follow the IC pin banks. Place the
   // host first so routing can start with fewer crossings around its escapes.
   const autoHeaders = new Set(items.filter(({ c, pins, isEdgeConnector }) =>
     isEdgeConnector && c.edge === undefined && !c.locked && !c.fixed && pins.length > 1 && pins.every(p => p.through)
       && (pins.every(p => Math.abs(p.x - pins[0].x) < 0.01) || pins.every(p => Math.abs(p.y - pins[0].y) < 0.01)))
     .map(it => it.c.ref));
+  // Long GPIO banks compete for continuous edge space. Short service
+  // connectors can instead share an edge using the original distance score.
+  const longBanks = items.some(it => autoHeaders.has(it.c.ref) && it.pins.length > 4);
   const topologyEdges = Boolean(primaryIc && items.find(it => it.c.ref === primaryIc).pins.length >= 24
-    && autoHeaders.size >= 4);
+    && (autoHeaders.size >= 4 || (longBanks && autoHeaders.size >= 2)));
   while (items.length) {
+    signal?.throwIfAborted();
     const minPrio = Math.min(...items.map((it) => priority(it)));
     let pickIdx = items.findIndex((it) => priority(it) === minPrio && (!it.c.near || pos[it.c.near]));
     if (pickIdx === -1) pickIdx = items.findIndex(({ c }) => !c.near || pos[c.near]);
     if (pickIdx === -1) pickIdx = 0;
-    const hostIndex = topologyEdges ? items.findIndex(it => it.c.ref === primaryIc && (!it.c.near || pos[it.c.near])) : -1;
-    if (hostIndex >= 0) {
+    const hostIndex = minPrio >= 0 && topologyEdges ? items.findIndex(it => it.c.ref === primaryIc && (!it.c.near || pos[it.c.near])) : -1;
+    if (minPrio < 0) {
+      pickIdx = items.findIndex(({ c }) => c.locked || c.fixed);
+    } else if (hostIndex >= 0) {
       pickIdx = hostIndex;
     } else if (minPrio >= 3) {
       let bestScore = -1;
@@ -489,13 +819,19 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       }
     }
     let item = items.splice(pickIdx, 1)[0];
+    const block = zoned && item.c.ref!==primaryIc &&
+      portBlock(raw,item,footprints[item.c.near],pads,compact);
+    if (block) item=block.item;
     let { c, pins, slots, w, h, body, copper, isEdgeConnector, minPitchMm } = item;
     let [sx, sy] = [(c.x * width) / design.width, (c.y * height) / design.height];
     const isPowerConn =
       isEdgeConnector &&
       (Object.values(c.pins || {}).some((n) => powerInputPattern.test(n)) ||
         /电源|power|vin|vbus|5v/i.test(String(c.role || '')));
-    const isAutoEdge = isEdgeConnector && c.edge === undefined && !dual;
+    const pinned = c.fixed || c.locked;
+    if (pinned && (c.autoCoord || !Number.isFinite(c.x) || !Number.isFinite(c.y)))
+      throw Error(c.ref + ' 锁定位置需要明确给出 x 和 y 坐标');
+    const isAutoEdge = !pinned && isEdgeConnector && c.edge === undefined && !dual;
     const edgePeers = new Map();
     if (topologyEdges && autoHeaders.has(c.ref)) {
       const hostPins = Object.values(pads).filter(p => p.ref === primaryIc && p.net);
@@ -539,7 +875,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       sx = baseSx;
       sy = baseSy;
       if (edge && isEdgeConnector && !dual) {
-        const rot = chooseEdgeRotation(raw, c, edge);
+        const rot = chooseEdgeRotation(raw, c, edge, zoned);
         if (rot !== (c.rotation ?? 0)) {
           c = { ...c, rotation: rot };
           item = { c, ...extents(raw, c) };
@@ -551,19 +887,50 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         }
       }
       const ccPad = ccPullDownPad(c, pads);
-      const target =
+      const pinTarget = !dual && !edge && functionalAnchor(c, pads, usage);
+      const pinBox = pinTarget && footprints[pinTarget.ref].box;
+      let flowTarget = portTargets.get(c.ref) ?? block?.target ?? flow.get(c.ref);
+      if (channels && !pinned && !edge && !isEdgeConnector && c.ref !== primaryIc && !pinTarget) {
+        flowTarget = channelTarget(c, pins, pads, footprints, w, h) ?? flowTarget;
+      }
+      if (flowTarget?.port) {
+        const { port, index, count } = flowTarget;
+        const connector = footprints[port];
+        flowTarget = undefined;
+        if (connector?.edge) {
+          const vertical = connector.edge === 'left' || connector.edge === 'right';
+          const axis = vertical ? 0 : 1;
+          const across = vertical ? height : width;
+          const target = [0, 0];
+          target[axis] = snapHalf(connector.center[axis] * 0.6);
+          target[1 - axis] = snapHalf(connector.center[1 - axis] * 0.6 +
+            (index - (count - 1) / 2) * Math.min(12, across / (count + 1)));
+          flowTarget = target;
+        }
+      }
+      if (flow.size && !flowTarget && !c.near && /^R\d/.test(c.ref)) {
+        const signals = Object.values(c.pins).filter(n => n && !commonRail.test(n));
+        const host = Object.values(pads).filter(p => p.ref === primaryIc && signals.includes(p.net));
+        if (host.length === 1 && signals.length === 1 && !ccPad)
+          flowTarget = outwardFromHost(host[0].x, host[0].y, footprints[primaryIc].box, w, h, 1.5);
+      }
+      const target = pinned ? [c.x, c.y] : flowTarget ?? (
         dual && c.bulk
           ? null
           : ccPad
             ? null
             : c.ref === primaryIc && (c.autoCoord || Math.hypot(sx, sy) > Math.min(width, height) * 0.25)
               ? [0, 0]
-              : targetFor(c, pads, usage, footprints, { w, h });
-      if (ccPad) [sx, sy] = [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
+              : pinTarget
+                ? pinTarget.isEdgeConnector
+                  ? [snapHalf(pinTarget.x * 0.65), snapHalf(pinTarget.y * 0.65)]
+                  : outwardFromHost(pinTarget.x, pinTarget.y, pinBox, w, h, local ? 1.05 : 1.3)
+                : targetFor(c, pads, usage, footprints, { w, h }));
+      if (ccPad) [sx, sy] = local ? [ccPad.x, ccPad.y] : [(sx + ccPad.x) / 2, (sy + ccPad.y) / 2];
       const passiveOpt =
         !dual && !edge && !c.locked && !c.fixed && isTwoPinPassive(c, pins);
       [sx, sy] = target ?? [passiveOpt ? snapHalf(sx) : snap(sx), passiveOpt ? snapHalf(sy) : snap(sy)];
-      const anchor = dual?.rows.includes(c.ref);
+      const anchor = pinned || dual?.rows.includes(c.ref);
       if (anchor) {
         sx = c.x;
         sy = c.y;
@@ -594,11 +961,13 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       const marginsToTry = safeEdgeMargin > 0.56 ? [safeEdgeMargin, 0.55] : [0.55];
       const rotation = c.rotation ?? 0;
       const orientedEdge = Boolean(edge && edgePeers.size);
-      const rotations = passiveOpt ? [rotation, ...[0, 90, 180, 270].filter((r) => r !== rotation)]
+      const rotations = c.keepRotation ? [rotation] : passiveOpt ? [rotation, ...[0, 90, 180, 270].filter((r) => r !== rotation)]
         : orientedEdge && c.autoRotation !== false ? [rotation, (rotation + 180) % 360] : [rotation];
       const variants = rotations.map((rotation) => {
         const ext = rotation === (c.rotation ?? 0) ? item : extents(raw, { ...c, rotation });
-        return { rotation, ext };
+        const axis = edge === 'left' || edge === 'right' ? 'x' : 'y';
+        const crossingCost = longBanks && orientedEdge ? bankCrossingCost(ext.pins, edgePeers, axis) : 0;
+        return { rotation, ext, crossingCost };
       });
       const hostRef = passiveOpt
         ? Object.values(pads).find((p) => p.net && p.net !== 'GND' && Object.values(c.pins).includes(p.net))?.ref
@@ -612,11 +981,11 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         const baseLim = variantLimits[0].limits;
         let tsx = sx,
           tsy = sy;
-        if (edge === 'left' || edge === 'right') tsx = clean(baseLim[edge]);
-        if (edge === 'top' || edge === 'bottom') tsy = clean(baseLim[edge]);
+        if (!pinned && (edge === 'left' || edge === 'right')) tsx = clean(baseLim[edge]);
+        if (!pinned && (edge === 'top' || edge === 'bottom')) tsy = clean(baseLim[edge]);
         let firstBestD = Infinity;
         function candidate(x, y, d) {
-          for (const { rotation, ext, limits } of variantLimits) {
+          for (const { rotation, ext, limits, crossingCost } of variantLimits) {
             if (
               x < limits.left - 0.0001 ||
               x > limits.right + 0.0001 ||
@@ -636,9 +1005,10 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
             if (blocked) continue;
             let value;
             if (passiveOpt) {
-              const padCost = scorePassivePose(x, y, ext.pins, pads, hostCenter);
+              const padCost = scorePassivePose(x, y, ext.pins, pads, hostCenter, pinTarget || (local && ccPad), local);
               const anchorDist = Math.hypot(x - tsx, y - tsy);
-              const alignBonus = placedPassives.some((p) => Math.abs(x - p.x) < 0.05 || Math.abs(y - p.y) < 0.05) ? -0.45 : 0;
+              const alignBonus = placedPassives.some((p) => Math.abs(x - p.x) < 0.05 || Math.abs(y - p.y) < 0.05)
+                ? (channels && !pinTarget ? -1.8 : -0.45) : 0;
               const dY = height / 2 - Math.abs(y),
                 dX = width / 2 - Math.abs(x);
               const mlccEdgeBonus =
@@ -651,13 +1021,20 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
                       ? -0.25
                       : 0.15
                   : 0;
-              value = anchorDist * 0.8 + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
+              value = anchorDist * (flowTarget ? 5 : local ? 0.35 : 0.8) + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
+              if (channels && !pinTarget) {
+                // Reserve a little extra room in crowded fan-outs while leaving
+                // dedicated supply capacitors at the edge of their host IC.
+                for (const other of boxes) {
+                  if (other.ref && hits(box, other, 2.2)) value += 1.2;
+                }
+              }
             } else if (orientedEdge) {
               const axis = edge === 'left' || edge === 'right' ? 'x' : 'y';
               const tangent = axis === 'x' ? 'y' : 'x';
               const direction = edge === 'left' || edge === 'bottom' ? -1 : 1;
               const host = footprints[primaryIc].center;
-              value = edgeCounts[edge] * 3 + Math.hypot(x - tsx, y - tsy) * 0.15;
+              value = edgeCounts[edge] * 3 + crossingCost + Math.hypot(x - tsx, y - tsy) * (longBanks ? 0.025 : 0.15);
               for (const p of ext.pins) {
                 const peer = edgePeers.get(p.num);
                 if (!peer) continue;
@@ -665,6 +1042,9 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
                 const nx = peer.x - host[0], ny = peer.y - host[1];
                 const projection = direction * (axis === 'x' ? nx : ny) / Math.max(Math.abs(nx), Math.abs(ny), 0.01);
                 const along = tangent === 'x' ? dx : dy;
+                const offset = peer[tangent] - host[tangent === 'x' ? 0 : 1];
+                const acrossCenter = Math.sign(offset) * along;
+                if (longBanks && acrossCenter < 0) value += Math.abs(offset) * -acrossCenter * 0.15 / edgePeers.size;
                 value += (Math.hypot(dx, dy) + 20 * (1 - projection) + 0.15 * Math.abs(along)) / edgePeers.size;
               }
             } else {
@@ -672,13 +1052,14 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
             }
             if (value < score) {
               score = value;
-              edgeBest = { x, y, box, rotation, ext, small };
+              edgeBest = { x, y, box, rotation, ext, small, pinTarget };
             }
             if (firstBestD === Infinity) firstBestD = d;
           }
         }
         const max = anchor ? 0 : Math.ceil(Math.max(width, height) * 2);
         for (let d = 0; d <= max; d++) {
+          if (d % 16 === 0) signal?.throwIfAborted();
           if (passiveOpt) {
             if (firstBestD !== Infinity && d > firstBestD + 6) break;
           } else if (!orientedEdge && (d * d) / 4 > score) {
@@ -708,8 +1089,13 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
       }
       if (best && !orientedEdge) break;
     }
+    if (!best && pinned) throw Error(c.ref + ' 的锁定位置与其他器件、安装孔或板边冲突，请核对位置');
     if (!best) throw new LayoutConflict('空间不足，无法保证 ' + c.ref + ' 与其他器件、固定孔和板边的间距');
     const edge = chosenEdge;
+    if (best.pinTarget) {
+      const id = best.pinTarget.id;
+      usage.set(id, (usage.get(id) ?? 0) + 1);
+    }
     if (edge && Object.hasOwn(edgeCounts, edge)) edgeCounts[edge]++;
     const { x, y, box, rotation, ext, small } = best;
     c = { ...c, rotation };
@@ -855,8 +1241,8 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         }
       } else {
         const safeMargin = Math.min(2.0, Math.max(0.65, Math.min(width, height) * 0.08));
-        const dxRaw = hasLR ? 0 : snapHalf(-bb.cx);
-        const dyRaw = hasTB ? 0 : snapHalf(-bb.cy);
+        const dxRaw = hasLR || flow.size ? 0 : snapHalf(-bb.cx);
+        const dyRaw = hasTB || flow.size ? 0 : snapHalf(-bb.cy);
         const clampShift = (delta, axis, size) => {
           if (!delta) return 0;
           let lo = -Infinity,
@@ -874,6 +1260,12 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
         const dx = clampShift(dxRaw, 'x', width);
         const dy = clampShift(dyRaw, 'y', height);
         if (dx || dy) for (const b of partBoxes) shiftRef(b.ref, dx, dy);
+      }
+      if(trim){
+        const size={width,height}
+        cuts=trimEdges(design.parts,partBoxes,pads,footprintHoles,shiftRef,size,signal)
+        width=size.width
+        height=size.height
       }
     }
   }
@@ -943,6 +1335,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}) {
     holes,
     footprintHoles,
     ...(dual?{dualRow:true,compactModule:!!design.dip40}:{}),
+    ...(cuts?.length?{cuts}:{}),
     pos,
     pads,
     labels,

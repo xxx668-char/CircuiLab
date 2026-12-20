@@ -108,7 +108,7 @@ export function tidyRoutes(model){
   return {removed:0,savedMm:0}
 }
 
-const powerNet = /^(?:GND|VBUS|VIN|VOUT|VCC|VDD|VDDA|AVDD|PVDD|\+?(?:1V8|2V5|3V3|5V|9V|12V|24V))$/i;
+export const powerNet = /^(?:GND|VBUS|VIN|VOUT|VCC|VDD|VDDA|AVDD|AVCC|PVDD|\+?(?:1V8|2V5|3V3|5V|9V|12V|24V))(?:_[AD])?$/i;
 
 // Try a wider minimum on each supply only where the existing routed
 // geometry permits it. The route, topology and vias remain intact.
@@ -155,8 +155,10 @@ function computeAesthetics(layout){
   const boxes=entries.map(([ref,fp])=>({ref,...fp.box,isEdgeConnector:!!fp.isEdgeConnector,edge:fp.edge}))
   const left=Math.min(...boxes.map(b=>b.x-b.w/2)),right=Math.max(...boxes.map(b=>b.x+b.w/2))
   const bottom=Math.min(...boxes.map(b=>b.y-b.h/2)),top=Math.max(...boxes.map(b=>b.y+b.h/2))
+  // Legacy envelope metric. An overhanging connector is not extra board area.
+  const span=(lo,hi,size)=>Math.max(0,Math.min(size/2,hi)-Math.max(-size/2,lo))
   const boardUtilization=layout.width>0&&layout.height>0
-    ?Number(((right-left)*(top-bottom)/(layout.width*layout.height)).toFixed(3)):null
+    ?Number((span(left,right,layout.width)*span(bottom,top,layout.height)/(layout.width*layout.height)).toFixed(3)):null
   const centroidOffsetMm=round(Math.hypot((left+right)/2,(bottom+top)/2))
   const nonEdge=boxes.filter(b=>!b.isEdgeConnector&&!b.edge)
   const minEdgeClearanceMm=nonEdge.length&&layout.width>0&&layout.height>0
@@ -190,7 +192,7 @@ function computeAesthetics(layout){
   const issues=[]
   if(boardUtilization!==null&&boardUtilization<0.35){
     score-=15
-    issues.push('板面利用率偏低 ('+Math.round(boardUtilization*100)+'%)')
+    issues.push('器件包围框占比较低 ('+Math.round(boardUtilization*100)+'%)')
   }
   if(centroidOffsetMm!==null&&centroidOffsetMm>3){
     score-=Math.min(20,Math.round((centroidOffsetMm-3)*2.5))

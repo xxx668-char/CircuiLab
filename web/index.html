@@ -1,18 +1,19 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CircuiLab</title><link rel="stylesheet" href="/style.css"><script type="module" src="/js/app.js"></script></head>
+<title>CircuiLab</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/routing-editor.css"><script type="module" src="/js/app.js"></script></head>
 <body>
+<header id="titlebar" hidden><img src="/icon.svg" alt="" width="16" height="16"><span>CircuiLab</span></header>
 <nav id="rail"></nav>
 <main>
 <section data-view="launchpad" class="page">
 <div class="wrap">
-<header class="brand"><div><h1>CircuiLab <small>v0.9.1</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
+<header class="brand"><div><h1>CircuiLab <small>v0.9.2</small></h1><p>精密硬件工程 AI 工作台 · 多任务并行 &amp; 大板级审图改板</p></div><button class="quiet" id="themeName" data-theme-button></button></header>
 <div class="columns">
 <div class="stack">
 <div id="dropzone">
 <div><h2>打开本地工程</h2><p>拖入工程文件，或从本机选择</p>
 <button class="primary" data-open><i data-icon="folder"></i>选择工程</button><button id="openDir">打开目录</button>
-<div class="formats">.eprj3　.epcb2　.kicad_pcb　.PcbDoc　.epro2　.zip</div></div>
+<div class="formats"><span>.eprj3</span><span>.epcb2</span><span>.kicad_pcb</span><span>.PcbDoc</span><span>.epro2</span><span>.zip</span></div></div>
 </div>
 <button id="fixture" class="subtle"><i data-icon="chip"></i>加载 150 器件高密测试板<i data-icon="arrow"></i></button>
 <div class="section"><h3><i data-icon="ai"></i>新建工程任务</h3><div id="launchComposer"></div></div>
@@ -26,15 +27,13 @@
 </div>
 </section>
 <section data-view="workbench" hidden>
-<nav id="pipelineStepper" aria-label="设计流程阶段"></nav>
 <div class="hud">
 <div class="boardName"><strong id="boardTitle">工作台</strong><span id="metrics"></span></div>
-<div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="view3dTab"><i data-icon="cube"></i>3D 视图</button><button id="schTab" hidden>原理图</button></div>
+<nav id="pipelineStepper" aria-label="设计流程阶段"></nav>
 <label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
-<div id="tools"></div>
-<button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i>旋转 90°</button>
+<button id="focusCanvasBtn" type="button" title="专注画布 (\)" aria-pressed="false"><i data-icon="focus"></i><span>专注画布</span></button>
 <button id="reviewRailBtn" title="决策与核验栏" aria-pressed="false"><i data-icon="tasks"></i><span>审阅</span></button>
-<button id="layerBtn"><i data-icon="layers"></i>图层</button><button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
+<button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
 <button id="deliveryBtn" aria-haspopup="dialog" aria-controls="deliveryModal"><i data-icon="delivery"></i>交付与 DFM</button>
 </div>
 <div class="hud" id="revBar" hidden>
@@ -47,24 +46,44 @@
 </div>
 <div class="stage">
 <aside id="reviewRail" hidden aria-label="决策与核验">
+  <div class="v1-rail-head">
+    <h3>审阅与检查</h3>
+    <span id="v1RailCount" class="mono"></span>
+    <button type="button" id="closeReviewRail" class="quiet" title="收起审阅栏" aria-label="收起审阅栏">×</button>
+  </div>
   <div class="v1-rail-section">
     <h3>候选方案榜单 <button type="button" class="subtle" disabled title="规划中">A/B · 待 V1.5</button></h3>
     <div id="v1Candidates"></div>
   </div>
   <div class="v1-rail-section v1-rail-grow">
     <h3>规则与物理核验树 <button type="button" class="subtle" id="v1RefreshChecks" title="刷新">刷新</button></h3>
+    <div id="v1ChecksControls"></div>
     <div id="v1ChecksTree"></div>
   </div>
 </aside>
+<div id="reviewResizer" class="v1-resizer" data-resize="left" role="separator" aria-orientation="vertical" aria-label="调整左侧审阅栏宽度" hidden></div>
 <div class="viewport">
-<div id="overlayBar" hidden role="group" aria-label="工程叠加层">
-  <button type="button" id="overlaySingleBtn" title="单层聚焦 (Shift+S)">单层聚焦</button>
-  <button type="button" disabled title="规划中">拥塞热图 · 待 V1.5</button>
-  <button type="button" disabled title="规划中">电流密度 · 待 V1.5</button>
-  <button type="button" disabled title="规划中">A/B 对比 · 待 V1.5</button>
+<div id="canvasTopBar" role="group" aria-label="画布视图与图层">
+  <button type="button" id="expandReviewBtn" hidden title="展开左侧审阅栏"><i data-icon="panelLeft"></i><span>审阅</span></button>
+  <div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="view3dTab"><i data-icon="cube"></i>3D 视图</button><button id="schTab" hidden>原理图</button></div>
+  <button id="layerBtn" title="图层与属性"><i data-icon="layers"></i><span>图层</span></button>
+</div>
+<div id="canvasTopRight">
+  <div id="overlayBar" hidden role="group" aria-label="工程叠加层">
+    <button type="button" id="overlaySingleBtn" title="单层聚焦 (Shift+S)">单层聚焦</button>
+    <button type="button" disabled title="规划中">拥塞热图 · 待 V1.5</button>
+    <button type="button" disabled title="规划中">电流密度 · 待 V1.5</button>
+    <button type="button" disabled title="规划中">A/B 对比 · 待 V1.5</button>
+  </div>
+  <button type="button" id="expandCopilotBtn" hidden title="展开右侧 AI 副驾"><span>AI 副驾</span><i data-icon="panelRight"></i></button>
+</div>
+<div id="canvasDock" role="group" aria-label="画布快捷工具">
+  <div id="tools"></div>
+  <button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i><span>旋转 90°</span></button>
 </div>
 <canvas id="pcbCanvas"></canvas><figure id="liveDesign" hidden>
-  <div class="paper"><img alt="原理图进度" draggable="false" hidden><canvas width="1800" height="1170" hidden></canvas></div>
+  <div class="paper"><img alt="原理图进度" draggable="false" hidden></div>
+  <canvas width="1800" height="1170" hidden></canvas>
   <div class="sequence"><b>01　原理图</b>›<b>02　PCB</b>›<b>03　3D 预览</b></div>
   <div class="waiting"><strong></strong><small></small><button data-design>描述电路需求</button></div>
   <div class="zoom-drawing" hidden><button data-follow title="跟随当前器件" aria-pressed="true">跟随</button><button data-minus title="缩小">−</button><button data-fit title="适应画幅">100%</button><button data-plus title="放大">＋</button></div>
@@ -104,6 +123,7 @@
 <div id="telemetry" hidden></div>
 <aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><button data-tool="W">布线 W</button> <button data-tool="G">移线 G</button><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
+<div id="copilotResizer" class="v1-resizer" data-resize="right" role="separator" aria-orientation="vertical" aria-label="调整右侧 AI 副驾宽度" hidden></div>
 <aside id="copilotDrawer" hidden><h3><i data-icon="ai"></i>AI 副驾<button data-close="aiBtn">×</button></h3>
 <div id="workbenchModelBar" role="group" aria-label="工作台模型切换">
   <select id="wbProviderSelect" aria-label="当前供应商"></select>
@@ -137,7 +157,7 @@
 <section id="v1StageMonitor" class="v1-stage-overlay" hidden aria-label="自动布局布线监控"></section>
 <section id="v1StageSignoff" class="v1-stage-overlay" hidden aria-label="核验与交付"></section>
 </div>
-<footer><span id="position"></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span></footer>
+<footer><span id="position"></span><span id="selectionSummary" hidden></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span></footer>
 </section>
 <section data-view="catalog" class="page" hidden><div class="wrap">
 <header><div><h1>器件库</h1><p>嘉立创专业版 · LCSC 云端选型</p></div><button id="catalogBack">返回指令</button></header>
@@ -148,25 +168,16 @@
 <section data-view="settings" class="page" hidden><div class="wrap settings-wrap">
 <h1>设置</h1>
 <div class="settings-tabs" role="tablist" aria-label="设置">
-  <button role="tab" aria-selected="true" aria-controls="providerSettings"><i data-icon="layers"></i>供应商与模型</button>
+  <button role="tab" aria-selected="true" aria-controls="providerSettings"><i data-icon="layers"></i>模型与 API</button>
   <button role="tab" aria-selected="false" aria-controls="workspaceSettings"><i data-icon="folder"></i>工程与工作目录</button>
   <button role="tab" aria-selected="false" aria-controls="edaSettings"><i data-icon="chip"></i>EDA 与扩展</button>
 </div>
 <div id="providerSettings" role="tabpanel">
-  <header><div><h3>我的供应商 <small id="profileCount"></small></h3><p>启用后，启动台与 AI 副驾将同步使用所选模型。</p></div>
-  <button class="primary" id="addProvider"><i data-icon="plus"></i>添加供应商</button></header>
+  <header><div><h3>我的模型与 API <small id="profileCount"></small></h3><p>启用后，启动台与工作台将同步使用所选模型。</p></div>
+  <button class="primary" id="addProvider"><i data-icon="plus"></i>添加模型 / API</button></header>
   <div id="detectedCli" hidden></div>
   <div id="providers"></div>
-  <div class="panel" id="roleRoutingCard">
-    <h4>多模型分工与自动容灾</h4>
-    <p class="muted">可将规划设计、常规审图与容灾备选分配给不同模型或供应商。</p>
-    <div class="role-routing-grid">
-      <label>规划 / 画板主力模型 <select id="rolePlanner"></select></label>
-      <label>快速审图 / 工具模型 <select id="roleFast"></select></label>
-      <label>失败自动切换备选 <select id="roleFallback"></select></label>
-    </div>
-  </div>
-  <p class="storage-note"><i data-icon="file"></i>配置与模型分工已自动持久化至本机数据目录（切换端口不丢失），密钥以明文保存，请仅在可信设备上使用。</p>
+  <p class="storage-note"><i data-icon="file"></i>模型与 API 配置已自动持久化至本机数据目录（切换端口不丢失），密钥以明文保存，请仅在可信设备上使用。</p>
 </div>
 <div role="tabpanel" class="panel" id="workspaceSettings" hidden><h3><i data-icon="folder"></i>工程与工作目录</h3>
 <div class="row"><label for="projectsRoot">工程总目录</label><input id="projectsRoot" spellcheck="false">
@@ -214,16 +225,16 @@
   </div>
 </dialog>
 <dialog id="addProviderModal" aria-labelledby="providerTitle">
-  <header><h3 id="providerTitle">添加供应商</h3><button class="subtle" id="closeProvider" aria-label="关闭"><i data-icon="close"></i></button></header>
+  <header><h3 id="providerTitle">添加模型 / API</h3><button class="subtle" id="closeProvider" aria-label="关闭"><i data-icon="close"></i></button></header>
   <div class="provider-editor">
     <div class="preset-picker">
-      <label class="search"><i data-icon="search"></i><input type="search" id="presetSearch" placeholder="搜索名称或接口地址" aria-label="搜索供应商" autocomplete="off"></label>
+      <label class="search"><i data-icon="search"></i><input type="search" id="presetSearch" placeholder="搜索模型、API 或接口地址" aria-label="搜索模型或 API" autocomplete="off"></label>
       <div id="presetFilters"></div>
       <div id="presetList"></div>
     </div>
     <form id="providerForm" autocomplete="off">
-      <label>配置名称<input id="profileLabel" required maxlength="80" placeholder="例如 主力中转站-GPT"></label>
-      <label>接口地址<input type="url" id="profileUrl" spellcheck="false" placeholder="https://example.com/v1"></label>
+      <label>配置名称<input id="profileLabel" required maxlength="80" placeholder="例如 OpenAI / DeepSeek / 自定义 API"></label>
+      <label>接口地址（可改填其他 OpenAI 兼容地址）<input type="url" id="profileUrl" spellcheck="false" placeholder="https://example.com/v1"></label>
       <label>API 密钥<input type="password" id="profileKey" autocomplete="new-password" spellcheck="false"></label>
       <div class="model-field"><label for="profileModel">模型</label><button type="button" class="subtle" id="fetchModels"><i data-icon="pulse"></i>拉取实时模型</button>
         <select id="profileModel"></select></div>

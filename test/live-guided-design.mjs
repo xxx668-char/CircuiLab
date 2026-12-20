@@ -1,0 +1,112 @@
+// Opt in explicitly. Uses the local CLI account and JLCEDA catalog, no user files.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+import {chromium} from 'playwright-core'
+import {startServer} from '../server/index.js'
+import {providers} from '../core/llm/client.js'
+import {redact} from '../core/runtime/project-store.js'
+import {copyVerifiedTransfer} from './host-sealed-design.mjs'
+const [provider,prompt,modelName]=process.argv.slice(2)
+const repeat=provider==='--same-netlist'
+assert.ok(repeat?/^run-[a-z0-9]+$/i.test(prompt):['codex-cli','agy-cli'].includes(provider)&&prompt?.length>10,'指定官方 CLI 和新的设计需求，或使用 --same-netlist 和本次测试编号')
+const model=repeat?null:modelName||providers().find(p=>p.id===provider).model
+const base=path.resolve('tmp/real-design')
+fs.mkdirSync(base,{recursive:true})
+const dataDir=fs.mkdtempSync(path.join(base,'run-'))
+process.env.TEMP=process.env.TMP=process.env.TMPDIR=dataDir
+const {parent,sourceSchematic,checkSource}=repeat?copyVerifiedTransfer(dataDir,prompt):{}
+const {url,server}=await startServer({dataDir,projectsRoot:path.join(dataDir,'projects'),headless:true})
+const errors=[],record={provider,model,errors,frames:[],status:'pending'}
+const browser=await chromium.launch({channel:'chrome',headless:true,env:{...process.env,LOCALAPPDATA:dataDir,APPDATA:dataDir},args:['--disable-crash-reporter','--no-first-run']})
+try{
+  const page=await browser.newPage({viewport:{width:1600,height:1000}})
+  page.on('pageerror',e=>errors.push(redact(e.message)))
+  const api=async(route,data)=>{
+    const res=await fetch(url+'/api/'+route,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
+    const row=await res.json()
+    if(!res.ok)throw Error(redact(row.error||'HTTP '+res.status))
+    return row
+  }
+  let job
+  if(repeat){
+    await page.goto(url)
+    await page.locator('#dock [data-id="'+parent.id+'"] [data-jump]').click()
+    const resumed=page.waitForResponse(r=>r.url().endsWith('/'+parent.id+'/resume-layout')&&r.request().method()==='POST')
+    await page.locator('#stream [data-resume-layout="'+parent.id+'"]').click()
+    const response=await resumed
+    assert.equal(response.status(),202)
+    job=await response.json()
+  }else{
+    job=await api('tasks',{mode:'design',provider,model,prompt,target:'jlc',layers:4,requireApproval:false})
+    await page.goto(url)
+    await page.locator('#dock [data-id="'+job.id+'"] [data-jump]').click()
+  }
+  console.log('real job',provider,model,path.relative(process.cwd(),dataDir))
+  const live=page.locator('#liveDesign')
+  await live.evaluate(panel=>{
+    window.shownNets=new Set()
+    new MutationObserver(()=>{
+      if(!panel.hidden&&panel.dataset.medium==='pcb'&&panel.dataset.activeNet)
+        window.shownNets.add(panel.dataset.activeNet)
+    }).observe(panel,{attributes:true,attributeFilter:['data-active-net']})
+  })
+  const end=Date.now()+1200000
+  let last='',frame,photo=0,stage=''
+  while(Date.now()<end){
+    const task=await api('tasks/'+job.id)
+    const step=task.steps.findLast(s=>s.status==='active'||s.status==='retry')?.label??task.steps.findLast(s=>s.status==='done')?.label
+    if(last!==step){last=step;console.log(task.progress,step)}
+    const f=await api('tasks/'+job.id+'/frame')
+    if(f.sequence&&f.sequence!==frame){
+      frame=f.sequence
+      record.frames.push({frame,caption:f.caption,paths:f.geometry?.paths.length,vias:f.geometry?.vias.length,net:f.geometry?.activeNet})
+      const kind=f.svg?'sch':f.geometry?.paths.length?'pcb':'placement'
+      if(kind!==stage&&await live.isVisible()){
+        stage=kind
+        await live.screenshot({path:path.join(dataDir,++photo+'-'+kind+'.png'),timeout:4000}).catch(()=>{})
+      }
+    }
+    if(['completed','cancelled','failed','awaiting_approval'].includes(task.status)){
+      const saved=JSON.parse(fs.readFileSync(path.join(dataDir,'tasks.json'))).find(row=>row.id===job.id)
+      const g=saved?.result?.report
+      Object.assign(record,{status:task.status,parts:task.plan?.catalogPreview?.length,error:task.error,
+        readback:g?.readback,layers:g?.layers,drc:g?.drcCount,ratlines:g?.ratlineCount,opens:g?.geometry?.opens,
+        routes:repeat?[]:task.plan?.routes?.map(({model,provider})=>({provider,model})),sha256:g?.pcbHash,schHash:g?.schHash,
+        erc:g?.ercErrorCount,ercWarnings:g?.ercWarningCount,length:g?.geometry?.signal?.lengthMm,vias:g?.geometry?.vias,
+        placement:g?.geometry?.placement,warnings:g?.geometry?.review?.warnings,
+        signal:g?.geometry?.signal, rails:g?.geometry?.review?.nets?.filter(n=>/^(GND|VBUS|3V3|3V3_A)$/.test(n.net))})
+      if(task.status!=='completed')throw Error(task.error||task.status)
+      assert.ok(task.result?.verified&&record.readback&&record.layers===4&&(repeat?g.resumedFromRevision===1:record.routes?.some(r=>r.provider===provider)))
+      if(repeat){assert.equal(record.schHash,sourceSchematic);checkSource()}
+      assert.deepEqual([record.erc,record.drc,record.ratlines,record.opens],[0,0,0,0])
+      const area=page.locator('#stage3d')
+      await area.waitFor({timeout:20000})
+      await area.locator('canvas:visible').first().waitFor({timeout:20000})
+      await wait(800)
+      await area.screenshot({path:path.join(dataDir,'3d.png')})
+      await page.locator('#pcbTab').click()
+      await page.locator('#pcbCanvas').screenshot({path:path.join(dataDir,'pcb.png')})
+      record.view3d=true
+      record.canvasNets=await page.evaluate(()=>[...window.shownNets])
+      assert.ok(record.canvasNets.length>=2,'实际画布没有显示多个网络')
+      const routed=g.geometry.review.nets.filter(n=>n.segments>0).map(n=>n.net)
+      record.missingCanvasNets=routed.filter(n=>!record.canvasNets.includes(n))
+      assert.deepEqual(record.missingCanvasNets,[],'有已布线网络未在主画布高亮')
+      assert.ok(record.frames.some(x=>x.paths>0)&&record.frames.some(x=>x.paths===0))
+      assert.ok(repeat||record.frames.some(x=>x.paths==null))
+      assert.ok(new Set(record.frames.filter(x=>x.net).map(x=>x.net)).size>=2)
+      break
+    }
+    await wait(200)
+  }
+  assert.equal(record.status,'completed')
+  assert.deepEqual(errors,[])
+}finally{
+  fs.writeFileSync(path.join(dataDir,'proof.json'),JSON.stringify(redact(record),null,2))
+  console.log(JSON.stringify(redact({...record,placement:record.placement?.selected,frames:record.frames.length})))
+  await browser.close()
+  server.closeAllConnections()
+  server.close()
+}

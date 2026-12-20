@@ -7,9 +7,11 @@ import {fillModelSelectors,setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
 import {setupDelivery} from './delivery.js'
 import {setupWorkbenchV1} from './workbench-v1.js'
+import {designStatus} from './design-status.js'
+import {createDesignHistory} from './design-history.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-let board,scope,active,toastTimer,providers=[],manager,edaStatus={},singleLayer=false,wbV1
+let board,scope,active,toastTimer,providers=[],manager,edaStatus={},singleLayer=false,wbV1,focusMemory=null
 let wbModelSwitched=false
 function setActive(id){
   if(active!==id)wbModelSwitched=false
@@ -42,6 +44,7 @@ const safe=fn=>async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}
 const tabs={launchpad:'启动台',workbench:'工作台',catalog:'器件库',tasks:'任务舱',settings:'设置'}
 $('#rail').innerHTML=logo+Object.entries(tabs).map(([k,v])=>'<button data-nav="'+k+'" title="'+v+'" aria-label="'+v+'">'+icon(k)+(k==='tasks'?'<span id="badge" hidden></span>':'')+'</button>').join('')+'<button id="themeToggle" data-theme-button></button><span id="edaStatusDot"></span>'
 all('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon))
+if(window.circuilab){document.documentElement.dataset.desktop='true';$('#titlebar').hidden=false}
 $('#dropzone').insertAdjacentHTML('beforeend',artwork())
 let returnView='launchpad'
 function navigate(view){
@@ -64,13 +67,105 @@ function theme(light){
   }
   renderer.invalidate()
 }
+function syncResizers(){
+  const rr=$('#reviewResizer'),cr=$('#copilotResizer')
+  if(rr)rr.hidden=!board||$('#reviewRail').hidden||wbV1?.getStage()!=='review'
+  if(cr)cr.hidden=!board||$('#copilotDrawer').hidden||wbV1?.getStage()!=='review'
+}
+function syncFocusState(){
+  const btn=$('#focusCanvasBtn'),expandCopilot=$('#expandCopilotBtn')
+  const reviewShown=!$('#reviewRail').hidden
+  const copilotShown=!$('#copilotDrawer').hidden
+  const inReview=(wbV1?.getStage()||'review')==='review'&&Boolean(board)
+  const focused=inReview&&!reviewShown&&!copilotShown
+  if(btn){
+    btn.classList.toggle('active',focused)
+    btn.setAttribute('aria-pressed',String(focused))
+    const label=btn.querySelector('span')
+    if(label)label.textContent=focused?'退出专注':'专注画布'
+  }
+  if(expandCopilot){
+    expandCopilot.hidden=!(inReview&&!copilotShown&&$('#liveDesign').hidden&&$('#planPreview').hidden)
+  }
+}
+function toggleFocusMode(){
+  if(!board)return
+  const reviewShown=!$('#reviewRail').hidden
+  const copilotShown=!$('#copilotDrawer').hidden
+  if(!reviewShown&&!copilotShown&&wbV1?.getStage()==='review'){
+    const mem=focusMemory||{left:Boolean(board?.projectId&&board?.id!=='large-150'),right:true}
+    focusMemory=null
+    wbV1?.toggleReviewRail(mem.left)
+    drawer('aiBtn',mem.right)
+  }else{
+    focusMemory={left:reviewShown,right:copilotShown}
+    wbV1?.toggleReviewRail(false)
+    drawer('aiBtn',false)
+  }
+  syncResizers()
+  syncFocusState()
+}
+function applyPanelWidths(){
+  const rw=Number(localStorage.reviewRailW)
+  const cw=Number(localStorage.copilotW)
+  if(Number.isFinite(rw)&&rw>=220&&rw<=380)$('#reviewRail').style.setProperty('--review-w',rw+'px')
+  if(Number.isFinite(cw)&&cw>=300&&cw<=520)$('#copilotDrawer').style.setProperty('--copilot-w',cw+'px')
+}
+applyPanelWidths()
+for(const handle of all('.v1-resizer')){
+  const side=handle.dataset.resize
+  const target=$(side==='left'?'#reviewRail':'#copilotDrawer')
+  const prop=side==='left'?'--review-w':'--copilot-w'
+  const storeKey=side==='left'?'reviewRailW':'copilotW'
+  const [minW,maxW,defW]=side==='left'?[220,380,264]:[300,520,364]
+  handle.addEventListener('dblclick',()=>{
+    target.style.removeProperty(prop)
+    localStorage.removeItem(storeKey)
+    renderer.invalidate();viewer3d?.resize()
+  })
+  handle.addEventListener('pointerdown',e=>{
+    if(e.button!==0)return
+    e.preventDefault()
+    const startX=e.clientX
+    const startW=target.getBoundingClientRect().width||defW
+    handle.setPointerCapture(e.pointerId)
+    document.body.classList.add('is-resizing')
+    handle.classList.add('is-dragging')
+    const onMove=ev=>{
+      const dx=side==='left'?ev.clientX-startX:startX-ev.clientX
+      const next=Math.round(Math.min(maxW,Math.max(minW,startW+dx)))
+      target.style.setProperty(prop,next+'px')
+      localStorage[storeKey]=String(next)
+      renderer.invalidate();viewer3d?.resize()
+    }
+    const onUp=ev=>{
+      handle.releasePointerCapture?.(ev.pointerId)
+      document.body.classList.remove('is-resizing')
+      handle.classList.remove('is-dragging')
+      handle.removeEventListener('pointermove',onMove)
+      handle.removeEventListener('pointerup',onUp)
+      handle.removeEventListener('pointercancel',onUp)
+      renderer.invalidate();viewer3d?.resize()
+    }
+    handle.addEventListener('pointermove',onMove)
+    handle.addEventListener('pointerup',onUp)
+    handle.addEventListener('pointercancel',onUp)
+  })
+}
 function drawer(name,open){
   const el=$(name==='aiBtn'?'#copilotDrawer':'#layerDrawer')
   el.hidden=open===undefined?!el.hidden:!open
   $('#'+name).classList.toggle('active',!el.hidden)
+  if(name==='aiBtn'){
+    syncResizers()
+    syncFocusState()
+    requestAnimationFrame(()=>{renderer.invalidate();viewer3d?.resize()})
+  }
 }
 $('#aiBtn').onclick=()=>drawer('aiBtn')
 $('#layerBtn').onclick=()=>drawer('layerBtn')
+$('#focusCanvasBtn').onclick=toggleFocusMode
+$('#expandCopilotBtn').onclick=()=>drawer('aiBtn',true)
 $('#tools').innerHTML=Object.entries({V:'选择',D:'拖拽',B:'框选区域',M:'测距',S:'单层聚焦',K:'适应画幅'}).map(([key,label])=>{
   const shortcut=key==='S'?'⇧S':key==='K'?'K/F':key
   const title=key==='D'?'拖拽器件 (D) · 按住 Alt 精调至 0.05 mm':label+' ('+shortcut+')'
@@ -97,6 +192,7 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     singleLayer=Boolean(single)
     $('#scale').textContent=s.toFixed(2)+' px/mm'
     $('#activeLayer').textContent=active
+    $('#activeLayer').style.setProperty('--layer-swatch',colors[active]||colors.INNER_1)
     $('#lod').textContent='LOD: '+({overview:'概览',mid:'常规',detail:'精细'})[level]
     $('#telemetry').hidden=!telemetry;$('#telemetry').textContent=telemetry
     all('#single,[data-tool="S"],#overlaySingleBtn').forEach(el=>el.classList.toggle('active',single))
@@ -106,6 +202,12 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     selectedRef=component?.ref
     viewer3d?.setSelected(selectedRef)
     updateRevisionControls()
+    const summaryEl=$('#selectionSummary')
+    if(summaryEl){
+      const text=component?component.ref+(component.value?' · '+component.value:''):o?.net?'网络 '+o.net:''
+      summaryEl.hidden=!text||view!=='pcb'
+      summaryEl.textContent=text
+    }
     const labels={ref:'位号',value:'器件',num:'焊盘',layer:'所在层',net:'网络',trackCount:'走线段数',x:'X',y:'Y',x1:'起点 X',y1:'起点 Y',x2:'终点 X',y2:'终点 Y',width:'线宽',w:'宽度',h:'高度',gap:'最小间距',drill:'孔径'}
     $('#inspect').innerHTML=o?Object.entries(labels).filter(([k])=>o[k]!=null).map(([k,v])=>'<div>'+v+'　'+esc(typeof o[k]==='number'&&k!=='trackCount'?o[k].toFixed(4)+' mm':o[k])+'</div>').join('')+(component?'<div>角度　'+Number(component.angle||0)+'°</div>':''):'选择器件、走线或网络查看属性'
     wbV1?.refresh()
@@ -235,6 +337,8 @@ function switchView(mode){
   stage.hidden=mode!=='view3d'
   report.hidden=$('#shellOffsets').hidden=true
   for(const el of all('#tools,#rotateBtn,#layerBtn,#diffBtn,footer span:not(#viewHint)'))el.hidden=!flat
+  $('#canvasDock').hidden=!flat
+  if(!flat)$('#selectionSummary').hidden=true
   $('#viewHint').hidden=flat
   $('#viewHint').textContent=mode==='view3d'?'左键旋转 · 右键平移 · 滚轮缩放 · 点击器件选中位号':'拖动平移 · 滚轮缩放 · 点击位号定位 PCB'
   loadSheet(mode==='sch'?board.schematicUrl:null,$('#spotlightInput').value)
@@ -242,6 +346,8 @@ function switchView(mode){
   if(!stage.hidden)load3D(request)
   if(flat)renderer.invalidate()
   wbV1?.refresh()
+  syncResizers()
+  syncFocusState()
 }
 for(const tab of all('#viewTabs button'))tab.onclick=()=>switchView(tab.id.slice(0,-3))
 window.addEventListener('pagehide',e=>{if(!e.persisted)viewer3d?.dispose()})
@@ -257,7 +363,7 @@ $('#spotlightInput').oninput=e=>board&&(view==='sch'?loadSheet.select(e.target.v
 const metrics=b=>Number(Number(b.width).toFixed(3))+' × '+Number(Number(b.height).toFixed(3))+' mm · '+(b.layers.length??b.layers)+'L · '+(b.components.length??b.components)+' 器件 · '+(b.nets.length??b.nets)+' 网络'
 async function recent(){
   const list=await api('boards/recent')
-  $('#recent').innerHTML=list.length?list.map(b=>'<div class="board-project"><button class="recent" data-recent="'+b.id+'"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></button>'+folderRow(b.workspaceDir)+'</div>').join(''):'<div class="empty">'+icon('folder')+'打开过的本地工程会显示在这里</div>'
+  $('#recent').innerHTML=list.length?list.map(b=>'<div class="board-project"><button class="recent" data-recent="'+b.id+'"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></button>'+folderRow(b.workspaceDir)+'</div>').join(''):'<div class="empty recent-empty"><div><strong>暂无本地工程记录</strong><small>打开或新建的 PCB 工程会自动保存在这里</small></div><button type="button" class="subtle" data-open>选择工程</button></div>'
 }
 const revSelect=$('#revSelect'),diffBadge=$('#diffBadge')
 const localEditCard=$('#localEditCard'),localEditForm=$('#localEditForm'),localEditStatus=$('#localEditStatus')
@@ -427,6 +533,11 @@ $('#confirmLocalEdit').onclick=safe(()=>saveRevision(async original=>{
 }))
 window.addEventListener('keydown',safe(async e=>{
   const blocked=e.target.closest('input,textarea,select,[contenteditable]')||document.querySelector('dialog[open]')||e.isComposing
+  if(!blocked&&board&&wbV1?.getStage()==='review'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&e.key==='\\'){
+    e.preventDefault()
+    toggleFocusMode()
+    return
+  }
   if(!blocked&&board&&view!=='sch'&&wbV1?.getStage()==='review'&&$('#planPreview').hidden&&$('#liveDesign').hidden){
     if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key==='3'){
       e.preventDefault()
@@ -520,7 +631,9 @@ async function openBoard(args,{loaded,ref,title}={}){
   navigate('workbench');drawer('layerBtn',false);drawer('aiBtn',false)
   $('#pcbCanvas').hidden=$('.minimap').hidden=false
   $('#boardTitle').textContent=title||b.name
+  $('#boardTitle').title=title||b.name
   $('#metrics').textContent=metrics(b)
+  $('#metrics').title=metrics(b)
   $('#targets').innerHTML=[...b.nets,...b.components.map(c=>c.ref)].map(n=>'<option value="'+esc(n)+'"></option>').join('')
   $('#layers').innerHTML=b.layers.map(l=>'<label><input type="checkbox" checked data-visible="'+esc(l)+'"><button data-layer="'+esc(l)+'"><span class="dot" style="background:'+(colors[l]||colors.INNER_1)+'"></span>'+esc(l)+'</button></label>').join('')
   renderer.load(b)
@@ -561,7 +674,7 @@ async function updateRuntime(){
   $('#edaTools').innerHTML=row('chip','JLCEDA Pro CLI',eda.available?'已检测到':'未检测到',eda.available)+
     row('workbench','KiCad CLI',eda.kicad.available?'已检测到':'未检测到',eda.kicad.available)
   $('#runtime').innerHTML=providers.filter(p=>p.group==='cli-account').map(p=>row('terminal',p.id,account(p),p.available&&p.credentials)).join('')+
-    row('link','API 与中转站',n?'已配置 '+n+' 项':'未配置',n)+
+    row('link','API 接口',n?'已配置 '+n+' 项':'未配置',n)+
     row('workbench','嘉立创 EDA 专业版',eda.available?'已检测到 CLI':'未安装',eda.available)+
     row('layers','Hardware Skills','已启用 '+enabledSkills+' / '+totalSkills+' 项',enabledSkills)+
     row('terminal','MCP 工具扩展','已连接或配置 '+enabledMcp+' 项',enabledMcp||connectedMcp)
@@ -571,8 +684,8 @@ function composer(launch){
   const host=$(launch?'#launchComposer':'#copilotComposer')
   host.innerHTML='<div class="composer"><input class="attachment-input" type="file" multiple hidden><div class="attachments"></div><button class="scope" hidden></button><textarea id="'+(launch?'launchInput':'copilotInput')+'" placeholder="'+(launch?'描述诊断目标、指定网络的改板需求，或要设计的电路模块…':'输入工程任务，可限定网络、位号或框选区域…')+'"></textarea><div class="actions">'+
     '<button class="upload" title="拖入附件或选择文件，每次最多 8 个，单个不超过 20 MiB">'+icon('clip')+'上传文件</button>'+
-    '<select aria-label="执行策略" class="policy"><option value="auto">规划后自动执行</option><option value="approve">先规划后确认</option></select>'+
-    '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理供应商…</button>'+
+    '<select aria-label="执行策略" class="policy"><option value="auto">智能自动</option><option value="approve">先规划后确认</option></select>'+
+    '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理模型…</button>'+
     '<select aria-label="思考强度" class="effort"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
     '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版 (.eprj3)</option><option value="altium">Altium Designer (.PrjPcb/.PcbDoc)</option><option value="kicad">KiCad (.kicad_pcb)</option></select>'+
@@ -586,12 +699,49 @@ function composer(launch){
   review.innerHTML='<input type="checkbox"> 另请审图模型复核'
   review.hidden=true
   get('.run').before(review)
+  const research=document.createElement('label')
+  research.className='peer-review research-toggle'
+  research.title='只用公开料号检索，关闭后仍可调用所选模型和器件库。完全离线请使用本地结构化方案。'
+  research.innerHTML='<input type="checkbox"> 检索公开资料'
+  research.hidden=true
+  research.firstChild.checked=localStorage.publicResearch!=='off'
+  research.onchange=()=>{
+    localStorage.publicResearch=research.firstChild.checked?'on':'off'
+    all('.research-toggle input').forEach(box=>{box.checked=research.firstChild.checked})
+  }
+  review.before(research)
+  let syncParams=()=>{}
+  if(!launch){
+    const toggle=document.createElement('button')
+    toggle.type='button'
+    toggle.className='params-toggle'
+    toggle.setAttribute('aria-expanded','true')
+    toggle.innerHTML=icon('sliders')+'<span>执行参数</span><small class="params-summary"></small><span class="params-caret" aria-hidden="true">▾</span>'
+    get('.actions').before(toggle)
+    syncParams=()=>{
+      const summary=[get('.policy').selectedOptions[0]?.textContent,get('.effort').selectedOptions[0]?.textContent,get('.mode').selectedOptions[0]?.textContent].filter(Boolean)
+      if(!get('.board-layers').hidden)summary.push(get('.board-layers').selectedOptions[0]?.textContent)
+      toggle.querySelector('.params-summary').textContent=summary.join(' · ')
+    }
+    toggle.onclick=()=>{
+      const box=get('.composer')
+      const collapsed=box.dataset.paramsCollapsed==='true'
+      box.dataset.paramsCollapsed=collapsed?'false':'true'
+      toggle.setAttribute('aria-expanded',String(collapsed))
+    }
+    for(const sel of ['.policy','.effort','.mode','.target','.board-layers','.board-profile']){
+      get(sel).addEventListener('change',syncParams)
+    }
+  }
   get('.board-layers').onchange=get('.mode').onchange=e=>{
     review.hidden=get('.mode').value!=='design'
+    research.hidden=review.hidden
     if(e?.target===get('.board-layers'))e.target.dataset.explicit='yes'
     get('.target').hidden=get('.board-layers').hidden=get('.mode').value!=='design'
     get('.board-profile').hidden=get('.board-layers').hidden||get('.board-layers').value!=='4'
+    syncParams()
   }
+  syncParams()
   if(launch){
     const starters=[
       ['STM32F103 最小系统','design','设计 STM32F103C8T6 最小系统，包含 3.3 V 去耦、复位、启动配置、8 MHz 晶振和 SWD 接口。请列出引脚分配和布局约束。'],
@@ -651,7 +801,7 @@ function composer(launch){
       const freshDesign=launch&&mode==='design'
       job=await api('tasks',{boardId:freshDesign?undefined:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,
         layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:freshDesign?undefined:scope,mode,...model,reasoningEffort:get('.effort').value,
-        peerReview,requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
+        webResearch:mode==='design'&&research.firstChild.checked,peerReview,requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
       attachments.clear()
       get('textarea').value=''
     }finally{host.inert=false}
@@ -665,7 +815,18 @@ function designMode(){
   const mode=$('#copilotComposer .mode')
   mode.value='design';mode.onchange()
 }
-const drawing=createDrawing($('#liveDesign'),{api,start(){
+function followRouting(job){
+  if(job.resumedFrom){
+    const source=jobs.get(job.resumedFrom)
+    if(source)jobs.set(source.id,{...source,checkpointConsumedBy:job.id,status:source.status==='paused'?'cancelled':source.status})
+    api('tasks/'+job.resumedFrom).then(t=>{jobs.set(t.id,t);renderTasks()}).catch(()=>{})
+  }
+  jobs.set(job.id,job);setActive(job.id);watch(job.id)
+  navigate('workbench');drawer('aiBtn',true);renderTasks()
+}
+const drawing=createDrawing($('#liveDesign'),{api,onHandoff:followRouting,onPaused:async id=>{
+  jobs.set(id,await api('tasks/'+id));renderTasks()
+},start(){
   drawer('aiBtn',true);designMode();$('#copilotInput').focus()
 }})
 const notes=new Map()
@@ -697,6 +858,28 @@ function planFiles(t,preview=false){
       (preview&&a.excerpt?'<details data-step="'+t.id+'-'+esc(a.name)+'"><summary>查看摘要</summary><pre>'+esc(a.excerpt)+'</pre></details>':'')+'</div>'
   }).join('')
 }
+function pinDetails(t){
+  const review=t.plan?.pinReview
+  if(!review)return ''
+  return '<details class="pin-check" data-step="pins-'+t.id+'"><summary>引脚与接线 · '+review.total+' 脚</summary>'+
+    review.parts.map(c=>'<details data-step="pin-'+t.id+'-'+esc(c.ref)+'"><summary>'+esc(c.ref+' · '+c.model+' · '+c.pins.length+' 脚')+'</summary><p>'+
+      esc(c.pkg+' · '+c.status)+(c.source?'<br>'+esc(c.source)+'<br>'+esc(c.url):'')+
+      (t.plan.pinEvidence?.[c.ref]?'<br>人工核对 · '+esc(t.plan.pinEvidence[c.ref].source):'')+
+      '</p><table><thead><tr><th>脚号</th><th>功能</th><th>实际网络</th></tr></thead><tbody>'+
+      c.pins.map(([num,name,net])=>'<tr><td>'+esc(num)+'</td><td>'+esc(name||'未标注')+'</td><td>'+esc(net||'未接')+'</td></tr>').join('')+
+      '</tbody></table></details>').join('')+'</details>'
+}
+function knowledgeDetails(t){
+  const k=t.plan?.knowledge
+  if(!k||!k.notes.length&&!k.chips.length&&!k.warnings.length)return ''
+  return '<details data-step="sources-'+t.id+'"><summary>布局依据与厂商资料 · '+k.notes.length+' 类规则</summary>'+
+    k.notes.map(n=>'<p><b>'+esc(n.title+' · '+n.refs.join('、'))+'</b><br>'+esc(n.rule+n.limit)+'<br><small>'+
+      esc(n.source)+'<br>'+esc(n.url)+'</small></p>').join('')+
+    k.chips.map(c=>'<p>'+esc((c.model||c.part)+' · '+c.label)+(c.url?'<br><small>'+esc(c.url)+'</small>':'')+'</p>').join('')+
+    (k.publicSources||[]).map(c=>'<p>'+esc(c.model+' · '+c.summary)+'<br><small>'+esc(c.at+' · '+c.vendor)+
+      c.links.map(l=>'<br>'+esc(l.kind+' · '+l.url)).join('')+'</small></p>').join('')+
+    k.warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+'<small>产品页仅供型号核对，引脚与工作条件仍需查阅数据手册。</small></details>'
+}
 function partDetails(t){
   const parts=t.plan?.partEvidence
   if(!parts?.length)return ''
@@ -719,11 +902,28 @@ function partDetails(t){
         (p.documents?.length?'<br>'+p.documents.map(d=>esc(d.name)+' · '+esc(d.sha256?.slice(0,10))).join('<br>'):'')+'</p>'
     }).join('')+'</details>'
 }
+function placementDetails(choice){
+  if(!choice?.candidates?.length)return ''
+  const lines=choice.candidates.map(c=>{
+    const m=c.metrics
+    const info=[c.label,c.strategy===choice.selected?'采用':'',c.rejected||(c.duplicateOf?'位置相同':'')]
+    if(Number.isFinite(m?.largestEmptyRatio)){
+      if(m.width&&m.height)info.push(m.width+' × '+m.height+' mm')
+      if(c.cuts)info.push(c.cuts.map(x=>({top:'上',bottom:'下',left:'左',right:'右'})[x.side]+'边收紧 '+x.mm+' mm').join('，'))
+      info.push('最大空白 '+Number((m.largestEmptyRatio*100).toFixed(1))+'%','预计交叉 '+m.crossings+' 处')
+    }
+    return '<p>'+esc(info.filter(Boolean).join(' · '))+'</p>'
+  })
+  const legend=choice.candidates.some(c=>c.metrics?.largestEmptyRatio!=null)
+    ?'<small>最大空白指避开封装、孔位和禁布区的最大矩形占比。交叉按布线前的飞线估算。</small>':''
+  return '<p>'+esc([choice.basis,choice.reason].filter(Boolean).join(' · '))+'</p>'+lines.join('')+legend
+}
 function layoutDetails(t){
   const g=t.result?.report?.geometry,r=g?.review
-  if(!r)return ''
+  if(!r)return t.placement?'<details class="layout-review" data-step="quality-'+t.id+'"><summary>板框与候选布局 · '+esc(t.placement.areaMm2)+' mm²</summary>'+placementDetails(t.placement)+'</details>':''
   const netRows=r.nets.map(n=>'<tr><td>'+esc(n.net)+'</td><td>'+n.lengthMm+'</td><td>'+n.minWidthMm+'</td><td>'+n.vias+'</td></tr>').join('')
   return '<details class="layout-review" data-step="quality-'+t.id+'"><summary>布线与装配 · '+r.nets.length+' 个网络 · '+r.warnings.length+' 条提醒</summary>'+
+    placementDetails(g.placement)+
     '<p>最小异网间距 '+(r.minGapMm??'待核对')+' mm · 合并 '+r.tidy.removed+' 段 · 缩短 '+r.tidy.savedMm+' mm</p>'+
     '<table><thead><tr><th>网络</th><th>长度 mm</th><th>最窄 mm</th><th>过孔</th></tr></thead><tbody>'+netRows+'</tbody></table>'+
     '<p>器件库高度 '+r.knownHeights+'/'+r.parts+' · 关联模型 '+r.modelLinks+'/'+r.parts+'。预览采用近似外形。</p>'+
@@ -765,6 +965,9 @@ function engineeringBadges(t){
 function approvalCard(t){
   const p=t.plan
   return '<div class="plan-approval-card"><strong>执行规划</strong><p>'+esc(p.summary)+'</p>'+
+    (p.pinReview?.needsReview||[]).map(r=>'<fieldset class="manual-pin" data-pin-ref="'+esc(r.ref)+'"><legend>'+esc(r.ref+' · '+r.model)+'</legend><p>'+
+      esc(r.reason)+'。请先展开引脚与接线，逐脚对照原厂手册。</p><input type="text" maxlength="200" placeholder="手册编号、版本和页码">'+
+      '<label><input type="checkbox"> 已核对型号、封装和全部引脚</label></fieldset>').join('')+
     (p.peerReview?'<p><b>独立复核</b> '+esc(p.peerReview)+'</p>':'')+bom(p.catalogPreview)+'<p>范围 · '+esc(p.targets.join('、'))+'</p><ol>'+p.steps.map(s=>'<li><b>'+esc(s.title)+'</b><p>'+esc(s.detail)+'</p></li>').join('')+'</ol>'+
     planFiles(t,true)+
     '<p>'+esc(p.risks.join(' · '))+'</p>'+folderRow(t.workspaceDir)+
@@ -857,6 +1060,7 @@ function acceptanceState(t){
     return {native:'failed',manufacturing:'not_run',hardware:'not_run',nativeMeta:{drcCount:t.result?.report?.drcCount??null,ratlineCount:t.result?.report?.ratlineCount??null}}
   return {native:'not_run',manufacturing:'not_run',hardware:'not_run',nativeMeta:{}}
 }
+const designHistory=createDesignHistory(api,esc)
 function taskCard(t,kind){
   const paused=t.status==='paused',waiting=t.status==='awaiting_approval',running=busy(t)&&!waiting,current=t.steps.find(s=>['active','retry'].includes(s.status))
   const n=t.steps.filter(s=>s.status==='done').length
@@ -877,15 +1081,17 @@ function taskCard(t,kind){
     '<span aria-hidden="true">›</span><b class="step-count '+(t.status==='failed'?'is-failed':'')+'">'+doneSteps+' / '+totalSteps+' 步骤 · '+t.progress+'%</b>'+
     '<time data-time="'+t.id+'">'+timer(t)+'</time></div><progress value="'+t.progress+'" max="100"></progress>'
   const fragment=String(t.output??"").match(/"summary"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
-  const result=(/DEVICE_NOT_FOUND/.test(t.error)?'器件库无法放置指定器件，已保留可以查看的草稿。请核对料号后重试。':t.error)||t.result?.summary||fragment?.replace(/\\n/g,'\n')
+  const result=(t.mode!=='design'&&/DEVICE_NOT_FOUND/.test(t.error)?'器件库无法放置指定器件，已保留可以查看的草稿。请核对料号后重试。':t.error)||t.result?.summary||fragment?.replace(/\\n/g,'\n')
   const hasResume=Boolean((t.resumableCheckpoint?.available===true||(t.layoutSeal||t.routingSeal))&&!t.checkpointConsumedBy&&['failed','paused'].includes(t.status))
   const resumeAttr=t.routingSeal?'data-resume-routing="'+t.id+'"':'data-resume-layout="'+t.id+'"'
   const acc=acceptanceState(t)
   const failText=t.failureCode?failureLabels[t.failureCode]||t.failureCode:''
   const obstacles=t.nearbyObstacles?.length?'<details class="obs-note"><summary>附近障碍观测（非已证实根因 · '+t.nearbyObstacles.length+' 项）</summary><pre>'+esc(JSON.stringify(t.nearbyObstacles,null,2))+'</pre></details>':''
+  const design=designStatus(t)
   const stages=['读原修订','差异预览','确认','写入副本','原生检查','交付']
   const activeStage=t.status==='completed'?6:t.status==='awaiting_approval'?2:t.status==='failed'?4:running?3:1
-  const stageBar=kind==='dock'?'':'<ol class="stage-timeline" aria-label="阶段时间线">'+stages.map((label,idx)=>'<li class="'+(idx<activeStage?'is-done':idx===activeStage?'is-current':'')+'">'+label+'</li>').join('')+'</ol>'
+  const timeline=design?.timeline??stages.map((label,idx)=>({label,state:idx<activeStage?'is-done':idx===activeStage?'is-current':''}))
+  const stageBar=kind==='dock'?'':'<ol class="stage-timeline" aria-label="阶段时间线">'+timeline.map(({label,state})=>'<li class="'+state+'">'+label+'</li>').join('')+'</ol>'
   const acceptancePanel=kind==='dock'?'':'<div class="task-col task-section-acceptance"><h4>工程验收</h4>'+
     verificationPills(acc)+'</div>'
   const statusCol='<div class="task-col task-section-status">'+
@@ -894,16 +1100,19 @@ function taskCard(t,kind){
     (failText?'<div class="failure-badge">'+esc(failText)+'</div>':'')+
     obstacles+
     engineeringBadges(t)+
-    (kind!=='dock'?partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
+    (design?.message?'<div class="task-routing">'+esc(design.message)+'</div>':'')+
+    (design&&kind==='dock'&&t.status==='failed'&&t.error?'<div class="answer">'+esc(t.error)+'</div>':'')+
+    (kind!=='dock'?pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
   const stagesCol='<div class="task-col task-section-stages">'+
     (kind==='dock'?'':'<h4>阶段进度</h4>')+stageBar+
+    (kind==='stream'?designHistory.card(t):'')+
     (paused?'<div class="plan-approval-card"><strong>已暂停 · '+esc(t.checkpoint)+'</strong>'+
       (t.canSteer&&(t.replans||0)<3?'<p>留空继续原方案。填写后将重新调用模型，保留本轮草稿。</p><input data-note="'+t.id+'" maxlength="4000" placeholder="补充或调整要求" value="'+esc(notes.get(t.id))+'">':'')+
       '<div class="actions"><button class="primary" data-approve="'+t.id+'">继续画板</button></div></div>':'')+
     (t.replans?'<small>已按补充要求重新规划 '+t.replans+' 次</small>':'')+
     (waiting?approvalCard(t):folderRow(t.workspaceDir))+
     (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol>'+planFiles(t)+'</details>':'')+
-    (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running?'<div class="step-checklist">'+steps+'</div>':'<details class="step-checklist-wrap" data-step="'+t.id+'"><summary>'+doneSteps+' / '+totalSteps+' 步骤详情</summary><div class="step-checklist">'+steps+'</div></details>')+'</div>')+
+    (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running&&!(kind==='stream'&&t.activity)?'<div class="step-checklist">'+steps+'</div>':'<details class="step-checklist-wrap" data-step="'+t.id+'"><summary>'+doneSteps+' / '+totalSteps+' 步骤详情</summary><div class="step-checklist">'+steps+'</div></details>')+'</div>')+
     (kind!=='dock'&&result?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
     '</div>'
   const coreActions=kind==='dock'?'<div class="actions"><button data-jump="'+t.id+'">查看工作台</button>'+(running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div>':
@@ -935,6 +1144,7 @@ function renderTasks(){
   strip.scrollLeft=left
   $('#stream').innerHTML=active?taskCard(jobs.get(active),'stream'):'<div class="empty">'+(board?'选择网络或框选区域，限定本次任务的范围。':'输入芯片型号、接口和供电要求，开始绘制。')+'</div>'
   const current=jobs.get(active)
+  designHistory.update(current)
   drawing.show(current,!!board)
   if(!board&&current?.mode==='design'&&busy(current))designMode()
   const preview=$('#planPreview'),items=current?.plan?.catalogPreview
@@ -980,7 +1190,15 @@ function watch(id){
   const events=new EventSource('/api/tasks/'+id+'/stream?live')
   events.onmessage=e=>{
     const msg=JSON.parse(e.data)
-    if(msg.type==='frame'){drawing.receive(id,msg);return}
+    if(msg.type==='frame'){
+      drawing.receive(id,msg)
+      const t=jobs.get(id)
+      if(t?.activity&&msg.activitySeq&&id===active){
+        t.activity.seq=msg.activitySeq
+        designHistory.update(t)
+      }
+      return
+    }
     if(msg.frame)drawing.receive(id,msg.frame)
     if(msg.type==='replan')drawing.clear(id)
     if(msg.task)jobs.set(id,msg.task)
@@ -1013,19 +1231,31 @@ document.addEventListener('click',safe(async e=>{
   const el=e.target.closest('button')
   if(!el)return
   const d=el.dataset
+  const resumeId=d.approve||d.resumeRouting||d.resumeLayout
+  if(d.logMode!=null){
+    designHistory.mode(d.logMode)
+    const t=jobs.get(active)
+    el.closest('[data-history]').outerHTML=designHistory.card(t)
+    designHistory.update(t)
+    return
+  }
+  if(d.logFrame)return designHistory.preview(jobs.get(active),Number(d.logFrame))
+  if(resumeId&&drawing.hasDraft(jobs.get(resumeId))){
+    setActive(resumeId);navigate('workbench');wbV1?.setStage('review');renderTasks()
+    return toast('已保留手工草稿，请在画布上交还 AI，或按 Esc 取消草稿后继续。')
+  }
   if(d.nav){$('#toast').hidden=true;navigate(d.nav)}
   if(d.folder)await openFolder(d.folder)
   if(d.resumeRouting){
     el.disabled=true
     let job
-    try{job=await api('tasks/'+d.resumeRouting+'/resume-routing',{})}
+    try{job=await api('tasks/'+d.resumeRouting+'/resume-routing',{live:true})}
     catch(error){
       jobs.set(d.resumeRouting,await api('tasks/'+d.resumeRouting))
       renderTasks()
       throw error
     }finally{el.disabled=false}
-    setActive(job.id);jobs.set(active,job);watch(active)
-    navigate('workbench');drawer('aiBtn',true);renderTasks()
+    followRouting(job)
   }
   if(d.previewDiff){
     const t=jobs.get(d.previewDiff)
@@ -1061,7 +1291,7 @@ document.addEventListener('click',safe(async e=>{
   if(d.resumeLayout){
     el.disabled=true
     let job
-    try{job=await api('tasks/'+d.resumeLayout+'/resume-layout',{})}
+    try{job=await api('tasks/'+d.resumeLayout+'/resume-layout',{live:true})}
     catch(error){
       jobs.set(d.resumeLayout,await api('tasks/'+d.resumeLayout))
       renderTasks()
@@ -1088,6 +1318,13 @@ document.addEventListener('click',safe(async e=>{
     el.disabled=true
     try{
       const approval={note:notes.get(d.approve)}
+      const checks=jobs.get(d.approve).plan?.pinReview?.needsReview||[]
+      if(checks.length){
+        approval.pinEvidence=Object.fromEntries(checks.map(({ref,model})=>{
+          const row=el.closest('.plan-approval-card').querySelector('[data-pin-ref="'+CSS.escape(ref)+'"]')
+          return [ref,{model,source:row.querySelector('[type=text]').value,checked:row.querySelector('[type=checkbox]').checked}]
+        }))
+      }
       if(d.approve===active&&wbModelSwitched){
         await manager.flush()
         if(d.approve===active&&wbModelSwitched){
@@ -1147,6 +1384,18 @@ wbV1=setupWorkbenchV1({
       switchView(targetView==='view3d'?'view3d':'pcb')
       renderer.spotlight(word)
     },
+    askCopilot(prompt,ref,targetView='pcb'){
+      if(!board)return toast('请先加载板图')
+      wbV1.setStage('review')
+      if(ref){switchView(targetView==='view3d'?'view3d':'pcb');renderer.spotlight(ref)}
+      drawer('aiBtn',true)
+      const input=$('#copilotInput')
+      if(input){
+        input.value=input.value.trim()?input.value.trim()+'\n'+prompt:prompt
+        input.focus()
+      }
+    },
+    onRailToggle:()=>{syncResizers();syncFocusState()},
     selectRevision(id){
       if(!revSelect)return
       revSelect.value=id

@@ -361,7 +361,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
   mini.onpointerdown=e=>{mini.setPointerCapture(e.pointerId);jump(e)}
   mini.onpointermove=e=>{if(e.buttons)jump(e)}
   function shortcuts(e){
-    return board&&canvas.clientWidth&&canvas.clientHeight&&!document.querySelector('dialog[open],#schematic:not([hidden]),#planPreview:not([hidden])')&&
+    return board&&canvas.clientWidth&&canvas.clientHeight&&!document.querySelector('dialog[open],#schematic:not([hidden]),#planPreview:not([hidden]),#liveDesign:not([hidden])')&&
       !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)&&!e.target.isContentEditable&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.isComposing
   }
   window.addEventListener('keydown',e=>{

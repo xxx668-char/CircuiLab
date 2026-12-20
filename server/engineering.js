@@ -55,14 +55,14 @@ function designPromptSummary(ctx,opts){
 export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promptContext='',providerStore}={}){
   const attachments=(ctx.plan.attachments??[]).filter(a=>/\.(?:md|txt|pdf)$/i.test(a.name)&&
     !/\(kicad_pcb|DOCHEAD|"tracks"\s*:|"pads"\s*:/.test(a.excerpt||'')).map(({detectedParts,excerpt})=>({
-    detectedParts:detectedParts?.slice(0,12),text:excerpt?.slice(0,400)})).slice(0,8)
+    detectedParts:detectedParts?.filter(s=>typeof s==='string'&&/^[A-Za-z]{1,10}\d[\w.-]{1,20}$/.test(s)).slice(0,12)})).slice(0,8)
   const prefix=taskSummaryPrefix(designPromptSummary(ctx,opts),ctx.clean)
   const request=ctx.clean([opts.prompt.slice(0,4000),JSON.stringify(attachments),promptContext.slice(0,1800)].join('\n'))
   let requests=0
   const routing=[]
   const inferredTarget=/\baltium\b|\bAD\b|pcbdoc|schdoc|prjpcb/i.test(opts.prompt)?'altium':/kicad/i.test(opts.prompt)?'kicad':/嘉立创|\bJLC\b|eprj3/i.test(opts.prompt)?'jlc':'auto'
   const prepared=await prepareDesign({...ctx,lookup,userRequest:opts.prompt,prompt:request,target:opts.target&&opts.target!=='auto'?opts.target:inferredTarget,
-    layers:opts.layers,lockedLayers:opts.lockedLayers,profile:opts.boardProfile,componentPlan:opts.componentPlan&&ctx.clean(opts.componentPlan),
+    layers:opts.layers,lockedLayers:opts.lockedLayers,profile:opts.boardProfile,webResearch:opts.webResearch,componentPlan:opts.componentPlan&&ctx.clean(opts.componentPlan),
     client:opts.provider?async data=>{if(++requests>8)throw Error('设计请求超过预算')
       const raw=ctx.clean(await ask(opts,{...data,promptPrefix:prefix,prompt:data.prompt+'\n只提供器件、网络及约束规格，不输出 CAD 文件或焊盘坐标。',
         onRoute:route=>{routing.push(route);ctx.emit('route',{modelRoute:route})},signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),
@@ -74,7 +74,9 @@ export async function prepareEngineering(ctx,opts,lookup,{matchedSkills=[],promp
     }:undefined})
   if(opts.peerReview===true&&opts.provider&&prepared.design&&!requirements(opts.prompt).localOnly){
     const reviewPrompt='独立审图。仅输出 JSON summary，逐项检查电源、接口、必需引脚和需求遗漏。禁止执行操作。需求 '+opts.prompt+
-      '\n设计 '+JSON.stringify(prepared.design.parts.map(({ref,part,pins,pinNames})=>({ref,part,pins,pinNames})))
+      '\n本地核验摘要 '+JSON.stringify(prepared.plan.pinReview?.parts.map(({model,pkg,pins,status,source})=>
+        ({model,pkg,connected:pins.filter(([, ,net])=>net).length,total:pins.length,status,source})))+
+      '\n仅根据需求和摘要复核器件选择。未提供逐脚网络，不得声称接线通过。'
     const review=await ask(opts,{promptPrefix:prefix,prompt:ctx.clean(reviewPrompt),workspace:ctx.workspace,role:'fast',providerStore,
       signal:AbortSignal.any([ctx.signal,AbortSignal.timeout(180000)].filter(Boolean)),
       onRoute:route=>routing.push(route),onFailover:event=>failoverNotice(ctx,event)})
@@ -104,6 +106,7 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',mcpRe
       onTransferReady,onRoutingCheckpoint:ctx.recordRoutingCheckpoint})
     const {summary,artifact,backend,report}=result
     const proof=snapshot(ctx.workspace,ctx.revisionDir,artifact.file||artifact[0],{design:true,check:report,project:artifact.project&&path.relative(ctx.workspace,path.dirname(artifact.project))})
+    emit('step',{progress:98,steps:[{node:'delivery',label:'保存独立修订与报告',status:'done',summary:proof.verified?'通过工程校验':'仅保存检查记录，尚未核验通过'}]})
     return {summary,artifact,backend,report,modelRoutingSummary:result.plan?.routes?.[0],verified:proof.verified,
       verification:proof.verification,schematicUrl:'/api/projects/'+ctx.projectId+'/schematic'}
   }

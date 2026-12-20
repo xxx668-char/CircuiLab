@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="20" y1="16" x2="236" y2="244" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#192235"/>
+      <stop offset="0.55" stop-color="#101521"/>
+      <stop offset="1" stop-color="#090C12"/>
+    </linearGradient>
+    <radialGradient id="glowCopper" cx="0.34" cy="0.32" r="0.62">
+      <stop offset="0" stop-color="#F59E0B" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAi" cx="0.80" cy="0.52" r="0.45">
+      <stop offset="0" stop-color="#6366F1" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#475569" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#1E293B" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="copper" x1="48" y1="42" x2="188" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FBBF24"/>
+      <stop offset="0.52" stop-color="#D97736"/>
+      <stop offset="1" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="128" y1="128" x2="216" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glowCopper)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glowAi)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="none" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- Subtle inner PCB micro-grid -->
+  <g stroke="#334155" stroke-opacity="0.24" stroke-width="2" stroke-linecap="round">
+    <path d="M56 56h144M56 200h144M56 56v144M200 56v144"/>
+  </g>
+
+  <!-- Outer copper hexagonal C trace -->
+  <path d="M180 86 L128 54 L68 88 L68 168 L128 202 L180 170"
+        fill="none" stroke="url(#copper)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Inner copper IC loop -->
+  <path d="M150 105 L128 92 L98 109 L98 147 L128 164 L150 151"
+        fill="none" stroke="url(#copper)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
+
+  <!-- Endpoint solder vias on outer C -->
+  <circle cx="180" cy="86" r="11" fill="#0F172A" stroke="#FBBF24" stroke-width="5.5"/>
+  <circle cx="180" cy="170" r="11" fill="#0F172A" stroke="#EA580C" stroke-width="5.5"/>
+
+  <!-- AI signal bus extending right -->
+  <path d="M132 128 H198" stroke="url(#signal)" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="132" cy="128" r="15" fill="#0F172A" stroke="#6366F1" stroke-width="6"/>
+  <circle cx="132" cy="128" r="6" fill="#38BDF8"/>
+  <circle cx="200" cy="128" r="12" fill="#38BDF8"/>
+  <circle cx="200" cy="128" r="5" fill="#0B0E14"/>
+</svg>

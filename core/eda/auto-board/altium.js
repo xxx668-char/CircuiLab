@@ -1,4 +1,4 @@
-import { placeBoard } from './placement.js'
+import { chooseLayout } from './layout-candidates.js'
 import { routeBoard, LayoutConflict } from './router.js'
 import { tidyRoutes, widenPowerRoutes, layoutReview } from './layout-review.js'
 import { checkLayout } from './measure.js'
@@ -346,10 +346,10 @@ export async function synthesizeAltium(design, catalog, signal) {
   let layout, geometry
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      layout = placeBoard(
+      layout = chooseLayout(
         raw,
         { ...design, autoFitBoard: !design.fixedSize && !design.dip40 && !design.moduleFit, innerPowerNet: power },
-        attempt,
+        attempt, {}, {signal},
       )
       layout.diffPairs = design.diffPairs
       layout.plane = four && layout.plane
@@ -358,6 +358,7 @@ export async function synthesizeAltium(design, catalog, signal) {
       tidyRoutes(layout)
       if (attempt === 0) widenPowerRoutes(layout)
       geometry = checkLayout(layout)
+      geometry.placement=layout.placementSummary
       if (geometry.errors.length) throw new LayoutConflict('Altium 几何预检未通过 ' + JSON.stringify(geometry.errors.slice(0, 2)))
       geometry.review = layoutReview(layout, design, geometry, catalog)
       break

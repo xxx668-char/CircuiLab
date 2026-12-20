@@ -1,9 +1,11 @@
 import {randomUUID,createHash} from 'node:crypto'
 import fs from 'node:fs'
 import {createStateGraph} from './state-graph.js'
+import {designJournal,restoreJournal,readJournal,journalFrame} from './design-journal.js'
+import {requireEvidence} from '../eda/auto-board/pin-review.js'
 import {buildPlan,planMarkdown} from './task-plan.js'
 import path from 'node:path'
-import {createProjectStore,createWorkspace,confinedWorkspace,conversation,appendConversation,nextRevision,atomicWrite,redact,errorMessage} from './project-store.js'
+import {createProjectStore,createWorkspace,confinedWorkspace,conversation,appendConversation,nextRevision,atomicWrite,redact,errorMessage,safeCleanup} from './project-store.js'
 
 const STAGE_TO_MILESTONE = {
   board_2: 'sheet',
@@ -141,19 +143,20 @@ function semaphore(limit) {
 }
 export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'projects'),maxConcurrent=4,edaConcurrency=1}) {
   const acquire = semaphore(maxConcurrent), withEdaLock = semaphore(edaConcurrency)
-  // Only the latest live drawing is retained per task. Never duplicate SVGs
-  // in the task history, trace or event log.
+  // Keep only recent live frames in memory. History uses per-revision files.
   const frames=new Map()
   const jobs = new Map(), store = createProjectStore(dataDir), resuming = new Set()
   const snapshot = j => structuredClone(j.state)
   const isBusy=workspace=>[...jobs.values()].some(j=>j.controller&&!path.relative(workspace,j.state.workspaceDir))
   for(const state of store.tasks()){
+    restoreJournal(state)
     jobs.set(state.id,{state,events:[{type:'end',task:state}],listeners:new Set()})
   }
   function start(meta, worker, sensitive = []) {
     const id = meta.id ?? randomUUID()
     if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id) || jobs.has(id)) throw Error('任务编号无效或重复')
     const clean=value=>redact(value,sensitive)
+    let sequence=0
     const controller = new AbortController(), signal = controller.signal
     const {attachments:files=[],metrics,request}=meta
     const state = clean({id,title:meta.title||'工程任务',boardId:meta.boardId,mode:meta.mode,scope:meta.scope,
@@ -173,6 +176,15 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     const {revision,revisionDir}=nextRevision(workspace)
     atomicWrite(path.join(revisionDir,'pending'),'1')
     state.revision=revision
+    if(meta.seedRecovery){
+      // Persist a checked copy before the source seal can be consumed. Only
+      // the new, empty revision allocated above is disposable on failure.
+      try{
+        const identity={taskId:id,projectId:state.projectId,revision}
+        Object.assign(state,meta.seedRecovery({workspace,revisionDir,identity}))
+        recoverable()
+      }catch(error){safeCleanup(revisionDir);throw error}
+    }
     const recent=history.slice(-8).map(t=>t.role+' '+t.content.slice(0,1000)).join('\n')
     const append=(role,content)=>appendConversation(workspace,{role,content,revision,taskId:id},clean)
     append('user',request||state.title)
@@ -185,12 +197,15 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const {text,board,name}=meta.source
       atomicWrite(path.join(workspace,'board',text?'source'+path.extname(name):'snapshot.json'),text||JSON.stringify(board))
     }
+    const record=designJournal(state,clean)
     const job = {state,controller,events:[],listeners:new Set()}
     jobs.set(id,job)
     function emit(type,patch={}) {
       if (signal.aborted && type!=='end') return
       if(type==='frame'){
-        const frame={type,...clean(patch),serial:randomUUID()}
+        const frame={type,...clean(patch),serial:randomUUID(),sequence:++sequence}
+        record(type,{},frame)
+        if(state.activity)frame.activitySeq=state.activity.seq
         frames.delete(id)
         frames.set(id,frame)
         if(frames.size>12)frames.delete(frames.keys().next().value)
@@ -206,6 +221,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         state.steps = mergeSteps(state.steps, incoming)
       }
       else Object.assign(state,safe)
+      record(type,safe)
       const event = type==='delta' ? {type,...safe} : {type,task:snapshot(job)}
       if(type==='plan')Object.assign(event,{plan:state.plan,workspaceDir:workspace})
       job.events.push(event)
@@ -214,11 +230,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     // Persist a non-executable recovery card. A restart must never retry a
     // model call, approve a plan or publish a pending board on its own.
     function recoverable(){
-      if((!state.canSteer&&!state.layoutSeal&&!state.routingSeal&&!meta.layoutRecovery)||!request)return
+      if((state.mode!=='design'&&!state.canSteer&&!state.layoutSeal&&!state.routingSeal&&!meta.layoutRecovery)||!request)return
       const {id,title,mode,workspaceDir,projectId,revision,created}=state
       store.saveTask(clean({id,title,mode,workspaceDir,projectId,revision,created,ended:Date.now(),
-        progress:state.progress,status:'failed',steps:[],output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
-        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
+        progress:state.progress,status:'failed',interrupted:true,steps:state.steps,output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
+        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,guided:state.guided,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
     }
     recoverable()
     const trace=[]
@@ -256,6 +272,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     }
     job.pause=()=>emit('pause-request',{pauseRequested:true})
     context.isRoutingPauseRequested=()=>state.pauseRequested
+    context.isViewingRoutes=()=>job.listeners.size>0
     context.checkpoint=async (stage,{final=false,onPause}={})=>{
       signal.throwIfAborted()
       if(final)state.canPause=false
@@ -285,6 +302,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         if(meta.prepare){
           context.prepared=await meta.prepare(context)
           Object.assign(state.plan,clean(context.prepared.plan))
+          if(state.plan.pinReview?.needsReview?.length)state.requireApproval=true
           state.plan.steps[0].title='生成 '+state.plan.backend+' 原理图和 PCB'
         }
         save('plan.md',planMarkdown(state.plan))
@@ -339,6 +357,16 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(gate){
         state.pauseRequested=false
         job.resume=gate.resolve
+        job.checkEvidence=records=>{
+          const review=state.plan.pinReview
+          if(!review?.needsReview?.length)return
+          requireEvidence(review,records)
+          const evidence=clean(Object.fromEntries(review.needsReview.map(({ref,model})=>
+            [ref,{model,source:records[ref].source.trim(),checked:true,at:new Date().toISOString()}])))
+          requireEvidence(review,evidence)
+          context.prepared.plan.pinEvidence=state.plan.pinEvidence=evidence
+          emit('step',{steps:[{node:'manual_evidence',label:'已登记人工核对依据',status:'done',summary:Object.keys(evidence).join('、')}]})
+        }
         signal.addEventListener('abort',gate.resolve,{once:true})
       }
       emit('plan')
@@ -348,6 +376,24 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         signal.throwIfAborted()
         addNote(note)
         emit('queued',{status:'queued'})
+      }
+      // A resumed design can reach the router before the POST response is
+      // rendered. Let the requesting canvas subscribe before taking a worker
+      // slot. An absent viewer, or a CLI resume, must not block execution.
+      if(meta.layoutRecovery && meta.waitForCanvas && !job.listeners.size){
+        signal.throwIfAborted()
+        await new Promise(resolve=>{
+          const ready=()=>{
+            clearTimeout(timer)
+            signal.removeEventListener('abort',ready)
+            delete job.canvasReady
+            resolve()
+          }
+          const timer=setTimeout(ready,1500)
+          job.canvasReady=ready
+          signal.addEventListener('abort',ready,{once:true})
+        })
+        signal.throwIfAborted()
       }
       await acquire(async yieldSlot=>{
         context.yieldSlot=yieldSlot
@@ -359,7 +405,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     emit('queued')
     const work=Promise.resolve().then(run)
     job.done = work.catch(e=>({
-      status:signal.aborted?'cancelled':'failed',
+      status:signal.aborted&&!job.transferring&&!state.guided?'cancelled':'failed',
       error:signal.aborted?'任务已取消':errorMessage(e),
       ...(e?.diagnostics?.failureCode?{
         failureCode:e.diagnostics.failureCode,
@@ -371,6 +417,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       .then(out=>{
         const endedAt=Date.now()
         const steps = state.steps.map(s=>{
+          if (out.status==='completed' && state.mode==='design' && s.status==='pending')return {...s,status:'skipped'}
           if (out.status==='completed' && ['active','retry','pending'].includes(s.status)) {
             const startedAt=s.startedAt??endedAt
             return {...s,status:'done',startedAt,finishedAt:endedAt,ms:s.ms??Math.max(0,endedAt-startedAt)}
@@ -403,7 +450,16 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       })
     return {id,done:job.done,workspaceDir:workspace}
   }
-  return {start,withEdaLock,isBusy,frame:id=>frames.get(id),list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
+  return {start,withEdaLock,isBusy,
+    activity:(id,after)=>readJournal(jobs.get(id)?.state,after),
+    frame(id,n){
+      const state=jobs.get(id)?.state
+      if(!state)return
+      if(n!=null)return journalFrame(state,n)
+      if(frames.has(id))return frames.get(id)
+      if(state.status==='failed'&&state.activity?.picture)return journalFrame(state,state.activity.picture)
+    },
+    list:()=>Array.from(jobs.values(),snapshot).sort((a,b)=>b.created-a.created),
     workspaceDirs:()=>Array.from(jobs.values(),j=>j.state.workspaceDir),
     get:id=>jobs.has(id)?snapshot(jobs.get(id)):null,
     discardLayoutCheckpoint(id){
@@ -436,6 +492,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     stopPausedForResume(id){
       const job=jobs.get(id)
       if(job?.controller&&job.state.status==='paused'){
+        job.transferring=true
         job.controller.abort()
         return job.done
       }
@@ -446,10 +503,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       j.pause()
       return true
     },
-    approve(id,{note=''}={}){
+    approve(id,{note='',pinEvidence}={}){
       const j=jobs.get(id)
-      if(!j?.resume||j.controller.signal.aborted)return false
+      if(!j?.resume||j.controller.signal.aborted||resuming.has(id))return false
       if(typeof note!=='string'||note.length>4000)throw Error('补充说明最多 4000 字')
+      if(j.state.status==='awaiting_approval')j.checkEvidence?.(pinEvidence)
       if(j.state.status==='paused'&&note.trim()&&(!j.state.canSteer|| (j.state.replans||0)>=3))throw Error('当前仅支持继续原方案')
       j.resume(note.trim())
       j.resume=null
@@ -462,6 +520,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(live)listener({type:j.controller?'snapshot':'end',task:snapshot(j)})
       else j.events.forEach(listener)
       j.listeners.add(listener)
+      if(live)j.canvasReady?.()
       return ()=>j.listeners.delete(listener)
     }}
 }

@@ -39,10 +39,10 @@ test('本机和 HTTP 注册表使用相同的 2026 预设',async t=>{
     'agy-cli':'gemini-4-neon-high','codex-cli':'gpt-6.3-astra','gemini-cli':'gemini-4-neon',
     openai:'gpt-6.3-astra',gemini:'gemini-4-neon',anthropic:'claude-5.5-sonnet',deepseek:'deepseek-flash',
     qwen:'qwen-4-max',glm:'glm-5.4',moonshot:'kimi-k2.5',doubao:'doubao-seed-2.1-pro',minimax:'MiniMax-M2.5',
-    siliconflow:'deepseek-ai/DeepSeek-V4.1-Flash',xai:'grok-4',openrouter:'openai/gpt-6.3-astra',relay:'',custom:''
+    siliconflow:'deepseek-ai/DeepSeek-V4.1-Flash',xai:'grok-4',openrouter:'openai/gpt-6.3-astra',custom:''
   })
   for(const p of registry){
-    assert.ok(p.name&&['cli-account','api','relay'].includes(p.group))
+    assert.ok(p.name&&['cli-account','api'].includes(p.group))
     assert.equal(typeof p.baseUrl,'string')
     assert.equal(p.requiresKey,p.group!=='cli-account'&&p.id!=='custom')
     assert.equal(p.supportsFetchModels,p.group!=='cli-account'||p.id==='agy-cli')

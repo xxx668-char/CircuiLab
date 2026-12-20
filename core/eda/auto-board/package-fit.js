@@ -41,6 +41,15 @@ export function dip40Contract(parts, catalog) {
   const item = catalog.find(d => d.part === mcu.part)
   if (!lqfp48.test(item.footprint || mcu.footprint || '') || item.pins.length !== 48)
     throw Error(mcu.ref + ' STM32F103C8T6 需要 LQFP-48，DIP40 是模块的插接接口')
+  checkF103PinMap(mcu,item)
+  const rows = ordered(parts.filter(p => header.test(p.footprint || '') && Object.keys(p.pins).length === 20))
+  if (rows.length !== 2 || rows.some(p => p.fixed || p.locked || p.edge ||
+    Array.from({ length: 20 }, (_, i) => i + 1).some(n => !Object.hasOwn(p.pins, n))))
+    throw Error('DIP40 需要两条 20 脚单排直插排针，拒绝四条 10 脚或双排贴片座')
+  return { mcu: mcu.ref, rows: rows.map(p => p.ref), drills: expectedDrills(rows) }
+}
+
+export function checkF103PinMap(mcu,item){
   const pins = new Map(item.pins.map(p => [String(p.pinNumber), String(p.pinName || '').trim().toUpperCase()]))
   for (const [i, name] of pinNames.entries()) {
     const num = i + 1
@@ -52,11 +61,6 @@ export function dip40Contract(parts, catalog) {
     if (expected && expected !== num)
       throw Error(mcu.ref + '.' + num + ' 接到 ' + net + '，应使用 ' + mcu.ref + '.' + expected)
   }
-  const rows = ordered(parts.filter(p => header.test(p.footprint || '') && Object.keys(p.pins).length === 20))
-  if (rows.length !== 2 || rows.some(p => p.fixed || p.locked || p.edge ||
-    Array.from({ length: 20 }, (_, i) => i + 1).some(n => !Object.hasOwn(p.pins, n))))
-    throw Error('DIP40 需要两条 20 脚单排直插排针，拒绝四条 10 脚或双排贴片座')
-  return { mcu: mcu.ref, rows: rows.map(p => p.ref), drills: expectedDrills(rows) }
 }
 
 const expectedDrills = (rows) => Object.fromEntries(rows.filter(p => Object.hasOwn(headerDrill, p.part))

@@ -4,6 +4,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {cases} from './boards.mjs';
+import {createSkillRegistry} from '../core/ecosystem/skills.js';
+import {guidanceFor} from '../core/ecosystem/pcb-knowledge.js';
 import {boardMetrics} from './metrics.mjs';
 import {designBoardOnJlc, prepareDesign} from '../core/eda/auto-board/index.js';
 import {runSchematicErc} from '../core/eda/auto-board/erc.js';
@@ -72,6 +74,13 @@ try {
         },
       };
       const prepared = await prepareDesign(options);
+      const registry=createSkillRegistry({builtinDir:fileURLToPath(new URL('../skills/',import.meta.url)),dataDir:scratch,projectsRoot:scratch});
+      const {knowledge}=registry.match({prompt:'嘉立创 制造 '+fixture.id+' '+fixture.design.parts.map(p=>p.role).join(' '),
+        board:{components:prepared.catalogPreview.map(c=>({...c,value:c.manufacturerPart}))}});
+      // Fixed netlists bypass the model. Record only the backend checklist.
+      row.guidance={matched:knowledge.matched,deliveries:[],manufacture:guidanceFor(knowledge,'manufacture'),
+        inspect:guidanceFor(knowledge,'inspect'),pinCount:prepared.plan.pinReview.total};
+      prepared.plan.guidance=row.guidance;
       const result = await designBoardOnJlc({...options, prepared});
       const {report, board} = result;
       assert.equal(result.backend, 'JLCEDA');

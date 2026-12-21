@@ -116,6 +116,22 @@ test('generated schematic, BOM and PCB follow revision and rollback, never the f
    const task=await api('tasks',{mode:'design',target:'kicad',prompt:'核对 '+ref,continueInWorkspace:!!projectId,projectId,
      componentPlan:{schematic:'(kicad_sch (lib_symbols (symbol "LED")) (symbol (lib_id "LED")(property "Reference" "'+ref+'")))',
        pcb:'(kicad_pcb (gr_rect (start 0 0)(end 20 14)(layer "Edge.Cuts")) (footprint "LED-0603" (at 10 7)(layer "F.Cu")(property "Reference" "'+ref+'")(pad "1" smd rect (at -0.8 0)(size 0.8 0.9)(layers "F.Cu"))(pad "2" smd rect (at 0.8 0)(size 0.8 0.9)(layers "F.Cu"))))'}},202)
+   if(projectId){
+     const endpoint='tasks/'+task.id
+     let state
+     for(let i=0;i<200;i++){
+       state=await api(endpoint)
+       if(state.changeReview||['completed','failed'].includes(state.status))break
+       await new Promise(resolve=>setTimeout(resolve,25))
+     }
+     assert.equal(state.status,'awaiting_approval',state.error)
+     const {hash,diff}=state.changeReview
+     assert.ok(diff.some(d=>d.target==='D1'&&d.after==='无'))
+     assert.ok(diff.some(d=>d.target===ref&&d.before==='无'))
+     await api(endpoint+'/approve',{changeHash:'stale'},400)
+     assert.equal((await api(endpoint)).status,'awaiting_approval')
+     await api(endpoint+'/approve',{changeHash:hash})
+   }
    await (await fetch(url+'/api/tasks/'+task.id+'/stream',{signal:AbortSignal.timeout(15000)})).text()
    const done=await api('tasks/'+task.id)
    assert.equal(done.status,'completed',done.error)

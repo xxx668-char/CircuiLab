@@ -39,7 +39,10 @@ The model emits a specification and scoped repair instructions. CircuiLab comput
 ```mermaid
 flowchart LR
   W[CircuiLab workbench] --> A[PCB Agent]
+  K[Stage-specific checks and source IDs] --> A
   M[Model] -->|Specification and opaque references| A
+  A -->|Approved specification| P[Rank layout candidates]
+  P -->|One layout or up to three in comparison mode| B
   A -->|Four PCB tools| B[Existing edit and routing backend]
   B --> G[Format, geometry and native EDA checks]
   G --> S[Verified revision or retained snapshot]
@@ -57,6 +60,8 @@ flowchart LR
 See the [v1 schemas and examples](docs/PCB_AGENT_CONTRACT.md) and [Harness scaffold](adapters/harness/README.md).
 
 ## Status
+
+The development branch adds stage-specific hardware checklists, review of electrical changes and a JLCEDA Pro layout comparison mode. [Verification notes](docs/CHECKLIST_AND_COMPARISON.md) distinguish real native checks from offline tests and list unresolved checks.
 
 **Development snapshot v0.9.2.** This branch adds per-revision drawing history, compact and detailed progress views, a pin-to-net review table, guided routing and automatic outline comparison. See the [layout and routing verification report](docs/LAYOUT_AND_HANDOFF_VERIFICATION.md) for the native checks and remaining limits. The portable download above is still v0.7.7.
 
@@ -189,7 +194,8 @@ Windows 下，有密钥的供应商配置在下次保存时由当前系统账户
 
 - 在“设置 → EDA 与扩展 → 预置硬件 MCP 套件”点击“一键启用”安装本地只读 `circuilab-ee-calc`。自动测试后显示延迟与六个工具名，可计算 IPC-2221 载流线宽、差分阻抗、E24 分压、RC 滤波、LDO 温升和查询常用基础库料号。
 
-- 在“设置 → EDA 与扩展”查看和启停七项内置 Hardware Skills，包括 STM32 最小系统、USB-C 电源树、运放调理与 ADC 前端、CAN 与 RS485 工业总线、电机驱动与 H 桥、嘉立创生产与贴片、竞赛硬件审板。可用 Markdown 新建 Skill，保存在当前工程总目录的 `.circuilab/skills/<id>/SKILL.md`。每个任务最多匹配三项，任务卡显示命中的 ID。
+- 在“设置 → EDA 与扩展”查看和启停七项内置 Hardware Skills，包括 STM32 最小系统、USB-C 电源树、运放调理与 ADC 前端、CAN 与 RS485 工业总线、电机驱动与 H 桥、嘉立创生产与贴片、竞赛硬件审板。可用 Markdown 新建 Skill，保存在当前工程总目录的 `.circuilab/skills/<id>/SKILL.md`。简要列表保留前三项，展开“知识依据”可查看各阶段匹配、装入、缩短和省略的条目。检查清单只提供参考，工程验收以工具实测为准。
+- 在“模块设计”选择嘉立创专业版。默认综合选优，可选工程质量优先、紧凑优先或多方案。多方案共用一次转板结果，最多补搜两轮，串行验证至多三个不同布局，额外重试共用三次。通过后可以分开查看候选的只读 3D。详见[验收记录](docs/CHECKLIST_AND_COMPARISON.md)。
 - 在同一页面添加本地 stdio MCP 服务，填写启动命令、参数和可选环境变量，点击“测试连接”发现工具并测量耗时。默认按只读服务处理。测试和调用会启动本机进程，只添加可信命令。配置与环境变量以明文存入数据目录的 `mcp-servers.json`。
 - 模块设计任务会按报告显示差分对、缝合过孔和 DRC 自修复次数。嘉立创布局布线初次检查失败后最多重试三次，过程记录在 `agent/drc-repair-log.json`。
 

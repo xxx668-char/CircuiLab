@@ -7,6 +7,7 @@ import {openEditor,planBranch} from '../core/eda/auto-board/routing-guidance.js'
 import {GuideError} from '../core/eda/auto-board/route-zone.js'
 import {requirements,localDesignTarget} from '../core/eda/auto-board/circuit-ir.js'
 import {readLayoutCheckpoint,stageGuidedHandoff} from '../core/eda/auto-board/transfer-checkpoint.js'
+import {member as candidateMember} from '../core/eda/auto-board/native.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
 import {errorResult} from '../core/agent/contracts.js'
 import http from 'node:http'
@@ -38,6 +39,7 @@ const three=path.resolve(root,'node_modules/three/build')
 const csp="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
 
 function taskOptions(body,saved,{localOnly=false}={}){
+  if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare'].includes(body.layoutPolicy))throw Error('布局策略无效')
   if(body.layers!=null&&![2,4].includes(body.layers))throw Error('仅支持两层或四层板')
   body.lockedLayers=body.layers===2||body.layers===4
   body.layers=body.layers===4?4:2
@@ -513,7 +515,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body,{promptContext:match.promptContext,mcpRegistry,providerStore:taskProviderStore,verifyNative})
+              const result=await runEngineeringTask(ctx,src,body,{...match,mcpRegistry,providerStore:taskProviderStore,verifyNative})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },sensitive)
@@ -550,12 +552,31 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"})
         return res.end(svg)
       }
+      const preview=url.match(/^\/api\/tasks\/([\w-]{6,64})\/candidate\/(L[123])$/)
+      if(preview&&req.method==='GET'){
+        const job=tasks.get(preview[1])
+        const comparison=job?.result?.report?.comparison
+        const row=comparison?.results.find(r=>r.id===preview[2]&&r.passed)
+        if(job?.status!=='completed'||!job.result.verified||!row||row.inputHash!==comparison.inputHash)
+          return send({error:'没有经过验证的候选'},409)
+        const {workspace}=project(job.projectId,job.workspaceDir)
+        const dir=revisionPath(workspace,job.revision)
+        const text=fs.readFileSync(workspaceFile(dir,'candidates',row.id,'board',candidateMember),'utf8')
+        const evidence=JSON.parse(fs.readFileSync(workspaceFile(dir,'candidates',row.id,'agent','drc-report.json'),'utf8'))
+        if(sha256(text)!==row.sha||evidence.pcbHash!==row.sha||evidence.candidate?.key!==row.key||
+          evidence.schHash!==job.result.report.schHash||evidence.candidate.id!==row.id||evidence.candidate.inputHash!==row.inputHash)
+          return send({error:'候选文件或报告与本次修订不符'},409)
+        const bom=JSON.parse(fs.readFileSync(workspaceFile(dir,'agent','bom.json'),'utf8'))
+        return send({id:row.id,sha:row.sha,scene:buildBoard3DScene(parseBoardText(text,candidateMember),bom)})
+      }
       const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|activity|resume-layout|resume-routing|routing-editor))?$/)
       if(match&&tasks.get(match[1])){
         const [,id,op]=match
         if(!op)return send(tasks.get(id))
         if(req.method==='POST'&&op==='resume-layout'){
           const job=tasks.get(id)
+          if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare'].includes(body.layoutPolicy))
+            return send({error:'布局策略无效'},400)
           const fallback=error=>send({error,code:'LAYOUT_CHECKPOINT_UNAVAILABLE',task:tasks.get(id)},409)
           if(job.guided&&job.routingSeal)return fallback('本修订包含已确认走线，请从布线断点恢复')
           if(job.mode!=='design'||job.status!=='failed'||!job.layoutSeal||!job.retryPrompt)
@@ -578,6 +599,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
               return fallback(reason+'，请取回原需求重新提交。')
             }
             if(!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
+            if(body.layoutPolicy)transfer.prepared.plan.layoutPolicy=body.layoutPolicy
             const resumed=tasks.start({continueInWorkspace:true,workspaceDir:workspace,projectId:job.projectId,
               mode:'design',title:'续跑布局布线 · '+job.title,request:job.retryPrompt,layoutRecovery:true,waitForCanvas:body.live===true,
               prepare:()=>transfer.prepared},async ctx=>{
@@ -673,7 +695,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           try{
             if(Object.hasOwn(body,'modelOverride')&&['awaiting_approval','paused'].includes(tasks.get(id).status))
               rollback=taskModelUpdaters.get(id)?.(body.modelOverride)
-            approved=tasks.approve(id,{note:body.note,pinEvidence:body.pinEvidence})
+            approved=tasks.approve(id,{note:body.note,pinEvidence:body.pinEvidence,changeHash:body.changeHash})
           }finally{if(!approved)rollback?.()}
           if(!approved)return send({error:'当前任务不在等待确认'},409)
           return send({ok:true})

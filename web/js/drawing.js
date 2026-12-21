@@ -111,6 +111,7 @@ export function createDrawing(panel,{api,start,onHandoff,onPaused}){
       }else{fit('instant');tracking(medium==='sch')}
     }
     panel.dataset.medium=medium
+    panel.dataset.candidate=frame?.candidateId||''
     panel.dataset.activeNet=frame?.geometry?.activeNet||''
     panel.dataset.job=id||''
     panel.dataset.state=design?state:'idle'

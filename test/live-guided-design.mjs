@@ -6,12 +6,15 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {chromium} from 'playwright-core'
 import {startServer} from '../server/index.js'
 import {providers} from '../core/llm/client.js'
-import {redact} from '../core/runtime/project-store.js'
+import {redact,workspaceFile} from '../core/runtime/project-store.js'
 import {copyVerifiedTransfer} from './host-sealed-design.mjs'
 const [provider,prompt,modelName]=process.argv.slice(2)
 const repeat=provider==='--same-netlist'
-assert.ok(repeat?/^run-[a-z0-9]+$/i.test(prompt):['codex-cli','agy-cli'].includes(provider)&&prompt?.length>10,'指定官方 CLI 和新的设计需求，或使用 --same-netlist 和本次测试编号')
-const model=repeat?null:modelName||providers().find(p=>p.id===provider).model
+const manual=provider==='--local-spec'
+assert.ok(manual?/^[a-z0-9-]+\.json$/i.test(prompt):repeat?/^run-[a-z0-9]+$/i.test(prompt):['codex-cli','agy-cli'].includes(provider)&&prompt?.length>10,'指定官方 CLI 和新的设计需求，或使用 --same-netlist 和本次测试编号，或 --local-spec 和 tmp 下的规格文件名')
+const spec=manual?JSON.parse(fs.readFileSync(workspaceFile(path.resolve('tmp'),prompt),'utf8')):null
+if(manual)assert.ok(spec.prompt&&spec.design?.parts?.length)
+const model=repeat||manual?null:modelName||providers().find(p=>p.id===provider).model
 const base=path.resolve('tmp/real-design')
 fs.mkdirSync(base,{recursive:true})
 const dataDir=fs.mkdtempSync(path.join(base,'run-'))
@@ -31,6 +34,10 @@ try{
   }
   let job
   if(repeat){
+    const policy=process.env.CIRCUILAB_LAYOUT_POLICY
+    if(policy)await page.route('**/resume-layout',route=>route.continue({
+      postData:JSON.stringify({...route.request().postDataJSON(),layoutPolicy:policy})
+    }))
     await page.goto(url)
     await page.locator('#dock [data-id="'+parent.id+'"] [data-jump]').click()
     const resumed=page.waitForResponse(r=>r.url().endsWith('/'+parent.id+'/resume-layout')&&r.request().method()==='POST')
@@ -39,7 +46,9 @@ try{
     assert.equal(response.status(),202)
     job=await response.json()
   }else{
-    job=await api('tasks',{mode:'design',provider,model,reasoningEffort:'medium',prompt,target:'jlc',layers:4,requireApproval:false})
+    const input=manual?{prompt:spec.prompt,componentPlan:spec.design}:{provider,model,reasoningEffort:'medium',prompt}
+    job=await api('tasks',{mode:'design',...input,target:'jlc',layers:4,requireApproval:false,
+      layoutPolicy:process.env.CIRCUILAB_LAYOUT_POLICY||'balanced',webResearch:!manual})
     await page.goto(url)
     await page.locator('#dock [data-id="'+job.id+'"] [data-jump]').click()
   }
@@ -47,9 +56,14 @@ try{
   const live=page.locator('#liveDesign')
   await live.evaluate(panel=>{
     window.shownNets=new Set()
+    window.candidateNets=new Map()
     new MutationObserver(()=>{
-      if(!panel.hidden&&panel.dataset.medium==='pcb'&&panel.dataset.activeNet)
+      if(!panel.hidden&&panel.dataset.medium==='pcb'&&panel.dataset.activeNet){
         window.shownNets.add(panel.dataset.activeNet)
+        const id=panel.dataset.candidate||'single'
+        if(!window.candidateNets.has(id))window.candidateNets.set(id,new Set())
+        window.candidateNets.get(id).add(panel.dataset.activeNet)
+      }
     }).observe(panel,{attributes:true,attributeFilter:['data-active-net']})
   })
   const end=Date.now()+1200000
@@ -61,7 +75,7 @@ try{
     const f=await api('tasks/'+job.id+'/frame')
     if(f.sequence&&f.sequence!==frame){
       frame=f.sequence
-      record.frames.push({frame,caption:f.caption,paths:f.geometry?.paths.length,vias:f.geometry?.vias.length,net:f.geometry?.activeNet})
+      record.frames.push({frame,candidate:f.candidateId,caption:f.caption,paths:f.geometry?.paths.length,vias:f.geometry?.vias.length,net:f.geometry?.activeNet})
       const kind=f.svg?'sch':f.geometry?.paths.length?'pcb':'placement'
       if(kind!==stage&&await live.isVisible()){
         stage=kind
@@ -72,13 +86,19 @@ try{
       const saved=JSON.parse(fs.readFileSync(path.join(dataDir,'tasks.json'))).find(row=>row.id===job.id)
       const g=saved?.result?.report
       Object.assign(record,{status:task.status,parts:task.plan?.catalogPreview?.length,error:task.error,
+        guidance:task.plan?.guidance,comparison:task.comparison,needsReview:task.plan?.pinReview?.needsReview,
         readback:g?.readback,layers:g?.layers,drc:g?.drcCount,ratlines:g?.ratlineCount,opens:g?.geometry?.opens,
         routes:repeat?[]:task.plan?.routes?.map(({model,provider})=>({provider,model})),sha256:g?.pcbHash,schHash:g?.schHash,
         erc:g?.ercErrorCount,ercWarnings:g?.ercWarningCount,length:g?.geometry?.signal?.lengthMm,vias:g?.geometry?.vias,
         placement:g?.geometry?.placement,warnings:g?.geometry?.review?.warnings,
         signal:g?.geometry?.signal, rails:g?.geometry?.review?.nets?.filter(n=>/^(GND|VBUS|3V3|3V3_A)$/.test(n.net))})
       if(task.status!=='completed')throw Error(task.error||task.status)
-      assert.ok(task.result?.verified&&record.readback&&record.layers===4&&(repeat?g.resumedFromRevision===1:record.routes?.some(r=>r.provider===provider)))
+      assert.ok(task.result?.verified&&record.readback&&record.layers===4&&(repeat?g.resumedFromRevision===1:
+        manual?record.routes?.length===0&&record.guidance?.deliveries.length===0:record.routes?.some(r=>r.provider===provider)))
+      if(process.env.CIRCUILAB_LAYOUT_POLICY==='compare'){
+        assert.ok(record.comparison?.selected)
+        assert.equal(record.comparison.results.find(r=>r.id===record.comparison.selected&&r.passed)?.sha,record.sha256)
+      }
       if(repeat){assert.equal(record.schHash,sourceSchematic);checkSource()}
       assert.deepEqual([record.erc,record.drc,record.ratlines,record.opens],[0,0,0,0])
       const area=page.locator('#stage3d')
@@ -108,9 +128,11 @@ try{
       await page.locator('#pcbCanvas').screenshot({path:path.join(dataDir,'pcb.png')})
       record.view3d=true
       record.canvasNets=await page.evaluate(()=>[...window.shownNets])
+      record.byCandidate=await page.evaluate(()=>Object.fromEntries([...window.candidateNets].map(([id,nets])=>[id,[...nets]])))
       assert.ok(record.canvasNets.length>=2,'实际画布没有显示多个网络')
       const routed=g.geometry.review.nets.filter(n=>n.segments>0).map(n=>n.net)
-      record.missingCanvasNets=routed.filter(n=>!record.canvasNets.includes(n))
+      const visible=record.byCandidate[record.comparison?.selected??'single']||[]
+      record.missingCanvasNets=routed.filter(n=>!visible.includes(n))
       assert.deepEqual(record.missingCanvasNets,[],'有已布线网络未在主画布高亮')
       assert.ok(record.frames.some(x=>x.paths>0)&&record.frames.some(x=>x.paths===0))
       assert.ok(repeat||record.frames.some(x=>x.paths==null))
@@ -123,7 +145,7 @@ try{
   assert.deepEqual(errors,[])
 }finally{
   fs.writeFileSync(path.join(dataDir,'proof.json'),JSON.stringify(redact(record),null,2))
-  console.log(JSON.stringify(redact({...record,placement:record.placement?.selected,frames:record.frames.length})))
+  console.log(JSON.stringify(redact({...record,guidance:record.guidance?.deliveries.length,placement:record.placement?.selected,frames:record.frames.length})))
   await browser.close()
   server.closeAllConnections()
   server.close()

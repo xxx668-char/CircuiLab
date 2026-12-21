@@ -273,6 +273,29 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     job.pause=()=>emit('pause-request',{pauseRequested:true})
     context.isRoutingPauseRequested=()=>state.pauseRequested
     context.isViewingRoutes=()=>job.listeners.size>0
+    context.confirmChanges=async(review,evaluate)=>{
+      signal.throwIfAborted()
+      const gate=Promise.withResolvers()
+      job.resume=gate.resolve
+      const check=hash=>{
+        if(hash!==review.hash||evaluate()?.hash!==hash)throw Error('修订或电气变更已过期，请重新审阅')
+      }
+      job.checkChanges=check
+      signal.addEventListener('abort',gate.resolve,{once:true})
+      try{
+        await context.yieldSlot(async()=>{
+          emit('plan',{status:'awaiting_approval',canPause:false,changeReview:review})
+          await gate.promise
+          signal.throwIfAborted()
+          emit('queued',{status:'queued',changeReview:null})
+        })
+        check(review.hash)
+        emit('resume',{status:'running',canPause:true})
+      }finally{
+        signal.removeEventListener('abort',gate.resolve)
+        job.checkChanges=null
+      }
+    }
     context.checkpoint=async (stage,{final=false,onPause}={})=>{
       signal.throwIfAborted()
       if(final)state.canPause=false
@@ -354,10 +377,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const gate=state.requireApproval?Promise.withResolvers():null
       state.status=gate?'awaiting_approval':'queued'
       persist()
-      if(gate){
-        state.pauseRequested=false
-        job.resume=gate.resolve
-        job.checkEvidence=records=>{
+      job.checkEvidence=records=>{
           const review=state.plan.pinReview
           if(!review?.needsReview?.length)return
           requireEvidence(review,records)
@@ -366,7 +386,10 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
           requireEvidence(review,evidence)
           context.prepared.plan.pinEvidence=state.plan.pinEvidence=evidence
           emit('step',{steps:[{node:'manual_evidence',label:'已登记人工核对依据',status:'done',summary:Object.keys(evidence).join('、')}]})
-        }
+      }
+      if(gate){
+        state.pauseRequested=false
+        job.resume=gate.resolve
         signal.addEventListener('abort',gate.resolve,{once:true})
       }
       emit('plan')
@@ -503,10 +526,14 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       j.pause()
       return true
     },
-    approve(id,{note='',pinEvidence}={}){
+    approve(id,{note='',pinEvidence,changeHash}={}){
       const j=jobs.get(id)
       if(!j?.resume||j.controller.signal.aborted||resuming.has(id))return false
       if(typeof note!=='string'||note.length>4000)throw Error('补充说明最多 4000 字')
+      if(j.checkChanges){
+        if(note.trim())throw Error('确认电气变更时不能同时追加要求')
+        j.checkChanges(changeHash)
+      }else if(changeHash)throw Error('电气确认已失效')
       if(j.state.status==='awaiting_approval')j.checkEvidence?.(pinEvidence)
       if(j.state.status==='paused'&&note.trim()&&(!j.state.canSteer|| (j.state.replans||0)>=3))throw Error('当前仅支持继续原方案')
       j.resume(note.trim())

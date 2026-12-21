@@ -1516,7 +1516,8 @@ body.is-resizing{user-select:none;cursor:col-resize}
 #copilotComposer .actions select{padding-right:22px}
 #copilotComposer .service{flex:1 1 130px;max-width:none;min-width:110px}
 #copilotComposer .policy,#copilotComposer .effort,#copilotComposer .mode,
-#copilotComposer .target,#copilotComposer .board-layers,#copilotComposer .board-profile{max-width:160px}
+#copilotComposer .target,#copilotComposer .board-layers,#copilotComposer .board-profile,#copilotComposer .layout-policy{max-width:160px}
+#copilotComposer .composer[data-params-collapsed="true"] .layout-policy{display:none}
 #copilotComposer .actions .run,#copilotComposer .actions .stop{
   width:100%;margin-left:0;height:31px;font-size:12px
 }
@@ -1546,3 +1547,10 @@ body.is-resizing{user-select:none;cursor:col-resize}
   background:rgba(255,255,255,.92)
 }
 :root[data-theme=light] #v1CheckSearch{background:#FFFFFF}
+.design-evidence{min-width:0;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
+.design-evidence details{max-height:340px;overflow:auto}
+.compare-results{padding:10px;border:1px solid var(--border);border-radius:10px}
+.candidate-dialog{width:min(960px,90vw);border:0;border-radius:14px;box-shadow:0 12px 60px #18355836}
+.candidate-dialog::backdrop{background:#0c183854}
+.candidate-dialog form{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.candidate-dialog>div{height:65vh;position:relative;overflow:hidden;touch-action:none}

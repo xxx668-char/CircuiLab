@@ -6,6 +6,44 @@ import {checkLayout} from '../core/eda/auto-board/measure.js'
 import {routeBoard} from '../core/eda/auto-board/router.js'
 import {requirements} from '../core/eda/auto-board/circuit-ir.js'
 import {retryOutline} from '../core/eda/auto-board/index.js'
+import {shortlist,rankPassed} from '../core/eda/auto-board/comparison.js'
+import {reviewEvidence} from '../core/eda/auto-board/review-evidence.js'
+
+test('bypass evidence identifies the actual pad, threshold and rejected alternative',()=>{
+  const pad={pin:'U2.1',ref:'C2',net:'5V',mm:3.953}
+  const result=reviewEvidence({review:{bypass:[pad,{...pad,mm:null}]},
+    placement:{candidates:[{strategy:'bypass',rejected:'时钟连线估长增加'}]}})
+  assert.equal(result.checks[0].actual,3.953)
+  assert.equal(result.checks[0].target,'U2.1')
+  assert.equal(result.checks[0].status,'review')
+  assert.equal(result.checks[0].trial[0].reason,'时钟连线估长增加')
+  assert.equal(result.checks[1].status,'unknown')
+})
+
+test('candidate budgets and gate selection are shared, duplicate layouts are not retries',()=>{
+  for(let n=0;n<=5;n++){
+    const q=shortlist(Array.from({length:n},(_,i)=>({pos:[i]})).flatMap(x=>[x,x]),'bound')
+    const ids=[]
+    while(q.pending){
+      const job=q.next()
+      ids.push(job.id)
+      q.retry(job,{})
+    }
+    assert.equal(new Set(ids).size,Math.min(n,3))
+    assert.equal(ids.length,n?Math.min(n,3)+3:0)
+  }
+  const good={id:'L2',cost:50,passed:true,readback:true,erc:0,drcCount:0,ratlineCount:0,opens:0}
+  assert.deepEqual(rankPassed([{...good,erc:1},{...good,opens:1},{...good,passed:false},good,{...good,readback:false}]),[good])
+  const {original,design}=circuit()
+  for(const policy of ['balanced','quality','compact','compare']){
+    let ranked
+    const layout=chooseLayout(original,design,0,{},{policy,onRanked:rows=>ranked=rows})
+    assert.equal(ranked[0],layout)
+    assert.ok(layout.placementSummary.rounds<=2)
+    assert.ok(ranked.length<=(policy==='compare'?3:1))
+    for(const row of ranked)assert.deepEqual(row.pos.U1,layout.pos.U1)
+  }
+})
 
 
 const pad = (number,x,y) => ({
@@ -113,6 +151,25 @@ function boardWithPorts(){
   }
   return {original,design}
 }
+
+test('automatic USB-C contact row faces the board interior on every edge and candidate',()=>{
+  for(const edge of ['left','right','top','bottom']){
+    const connector={ref:'J1',edge,x:0,y:0,autoCoord:true,autoRotation:true,device:'USB-C',rotation:0,
+      pins:{1:'CC1',2:'CC2',3:'GND',4:'GND'},pinNames:{1:'CC1',2:'CC2',3:'EH',4:'EH'}}
+    const original={pads:{J1:[pad(1,-1,-2),pad(2,1,-2),pad(3,-4,2),pad(4,4,2)]}}
+    const design={parts:[connector],width:32,height:30,autoFitBoard:true}
+    let count=0
+    chooseLayout(original,design,0,{},{policy:'compare',onCandidate:layout=>{
+      const coord=['left','right'].includes(edge)?'x':'y'
+      const inward=['left','bottom'].includes(edge)?1:-1
+      assert.ok((layout.pads['J1.1'][coord]-layout.pads['J1.3'][coord])*inward>3.9,edge)
+      count++
+    }})
+    assert.ok(count>0)
+    connector.keepRotation=true
+    assert.equal(chooseLayout(original,design,0,{},{strategy:'balanced'}).pos.J1[2],0)
+  }
+})
 
 test('maximum empty rectangle excludes mounting holes, slots and keepouts',()=>{
   const board={width:20,height:10}

@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import {deflateSync} from 'node:zlib'
 import {extractPdfSummary,parseBomAttachment,inspectImageAttachment} from '../core/ecosystem/datasheet-parser.js'
 import {createSkillRegistry} from '../core/ecosystem/skills.js'
+import {guidanceFor} from '../core/ecosystem/pcb-knowledge.js'
 import {createMcpRegistry} from '../core/ecosystem/mcp-registry.js'
 import {runReActAgent} from '../core/agent/react-loop.js'
 import {ask} from '../core/llm/client.js'
@@ -18,6 +19,35 @@ const config={id:'mock',name:'Mock',command:process.execPath,args:[path.resolve(
   env:{MOCK_KEY:secret},enabled:true,allowWrite:false}
 const args={currentA:1,tempRiseC:10,oz:1}
 const custom={id:'lab-rtc',title:'RTC review',description:'Timekeeping',triggers:['RTC'],tags:['clock'],content:'检查 LSE 负载'}
+test('all five relevant checks survive ranking, custom entries fit or are accounted for',()=>{
+  const dataDir=temp(),registry=createSkillRegistry({builtinDir:path.resolve('skills'),projectsRoot:dataDir,dataDir})
+  registry.create(custom)
+  for(const prompt of ['STM32F103 USB-C 模拟采集 RS-485 制造 RTC','RTC 制造 RS-485 模拟采集 USB-C STM32F103']){
+    const {knowledge,matchedSkills}=registry.match({prompt})
+    assert.equal(matchedSkills.length,3)
+    for(const stage of ['selection','wiring','inspect','edit','manufacture']){
+      const result=guidanceFor(knowledge,stage),sent=result.lines.join('\n')
+      assert.ok(sent.length<=1800)
+      for(const id of ['MCU','USBC','AFE','BUS','DFM','FLOW-'+stage])assert.equal(sent.split('['+id+'@').length,2)
+      assert.match(sent,/LSE 负载/)
+      assert.doesNotMatch(sent,/DRIVE@/)
+      assert.ok(guidanceFor(knowledge,stage,80).omitted.includes('BUS'))
+    }
+  }
+  registry.toggle('power-tree-usbc',false)
+  assert.doesNotMatch(JSON.stringify(registry.match({prompt:'USB-C'}).knowledge),/USBC@|power-tree-usbc/)
+})
+test('model actually receives matched knowledge, never the disabled topic',async()=>{
+  const dataDir=temp(),skillRegistry=createSkillRegistry({builtinDir:path.resolve('skills'),projectsRoot:dataDir,dataDir})
+  skillRegistry.toggle('analog-opamp-adc',false)
+  let sent
+  await runReActAgent({skillRegistry,prompt:'STM32F103 USB-C 模拟采集 RS-485 制造',client:({prompt})=>{
+    sent=prompt
+    return {summary:'read'}
+  }})
+  for(const id of ['MCU','USBC','BUS','DFM'])assert.ok(sent.includes('['+id+'@'))
+  assert.ok(!sent.includes('[AFE@')&&Buffer.byteLength(sent)<=12288)
+})
 const png=Buffer.from('89504e470d0a1a0a0000000d4948445200000140000000f0','hex')
 
 test('PDF FlateDecode, literal escapes, TJ arrays, encryption and inflate limits',()=>{

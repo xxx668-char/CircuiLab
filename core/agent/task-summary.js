@@ -80,7 +80,7 @@ export function pcbPrompt({summary,instructions,required,optional,clean}){
       request[key]=list
     }
   }
-  return {prefix,prompt:render(request)}
+  return {prefix,prompt:render(request),included:request.checks??[]}
 }
 
 function designIssue(attempt){

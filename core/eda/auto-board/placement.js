@@ -228,11 +228,11 @@ function connectedNetCount(c, placedNets) {
   }
   return count;
 }
-function chooseEdgeRotation(raw, c, edge, zoned=false) {
+function chooseEdgeRotation(raw, c, edge) {
   if (c.locked || c.fixed || c.keepRotation) return c.rotation ?? 0;
   const base = extents(raw, c);
   if (base.pins.length < 2) return c.rotation ?? 0;
-  if (zoned && c.autoRotation && c.autoCoord) {
+  if (c.autoRotation && c.autoCoord) {
     // USB-C receptacles have CC contacts behind the mouth. Put their land row
     // on the board side, leaving the shield and insertion opening at the edge.
     const cc = base.pins.filter(p=>!p.through && /^CC[12]$/i.test(p.pinName));
@@ -875,7 +875,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'b
       sx = baseSx;
       sy = baseSy;
       if (edge && isEdgeConnector && !dual) {
-        const rot = chooseEdgeRotation(raw, c, edge, zoned);
+        const rot = chooseEdgeRotation(raw, c, edge);
         if (rot !== (c.rotation ?? 0)) {
           c = { ...c, rotation: rot };
           item = { c, ...extents(raw, c) };
@@ -1022,6 +1022,14 @@ export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'b
                       : 0.15
                   : 0;
               value = anchorDist * (flowTarget ? 5 : local ? 0.35 : 0.8) + padCost + (x !== tsx && y !== tsy ? 0.2 : 0) + alignBonus + mlccEdgeBonus;
+              if ((strategy==='bypass'||strategy==='inlet'&&/^VIN/i.test(pinTarget?.pinName)) && pinTarget && /^C\d/.test(c.ref)) {
+                for (const p of ext.pins) if (p.net===pinTarget.net)
+                  value += 18 * Math.hypot(x+p.x-pinTarget.x,y+p.y-pinTarget.y);
+              }
+              if (strategy==='aligned' && !pinTarget && !ccPad) value+=6*alignBonus;
+              if (strategy==='fanout' && !pinTarget && !ccPad) {
+                for (const other of boxes) if (other.ref && hits(box,other,2.4)) value+=2.5;
+              }
               if (channels && !pinTarget) {
                 // Reserve a little extra room in crowded fan-outs while leaving
                 // dedicated supply capacitors at the edge of their host IC.

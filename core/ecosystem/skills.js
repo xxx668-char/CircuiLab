@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import {compileGuidance} from './pcb-knowledge.js'
 import path from 'node:path'
 import {atomicWrite,redact,safeName,workspaceFile} from '../runtime/project-store.js'
 
@@ -111,13 +112,16 @@ export function createSkillRegistry({builtinDir,projectsRoot,dataDir}){
     const ranked=scan().filter(s=>s.enabled).map(s=>{
       const explicit=explicitIds.indexOf(s.id)
       const phrases=new Set([s.id,...s.triggers,...s.tags].map(v=>v.toLowerCase()))
+      for(const phrase of ({'power-tree-usbc':['usb-c'],'analog-opamp-adc':['模拟采集'],'bus-can-rs485':['rs-485'],'jlc-smt-dfm':['制造','dfm']})[s.id]??[])phrases.add(phrase)
       const score=explicit>=0?10000-explicit:[...phrases].reduce((n,k)=>n+(query.includes(k)?10:evidence.includes(k)?1:0),0)
       return {s,score}
-    }).filter(r=>r.score>0).sort((a,b)=>b.score-a.score).slice(0,3).map(r=>r.s)
+    }).filter(r=>r.score>0).sort((a,b)=>b.score-a.score||a.s.id.localeCompare(b.s.id)).map(r=>r.s)
+    const knowledge=compileGuidance(ranked,query)
+    ranked.length=Math.min(ranked.length,3)
     const matchedSkills=ranked.map(({id,title,builtin})=>({id,title:title.slice(0,160),builtin}))
     const promptContext=ranked.map(s=>('## '+s.title+' ['+s.id+']\n'+s.content)
       .slice(0,Math.floor(3996/ranked.length))).join('\n\n')
-    return {matchedSkills,skills:matchedSkills,promptContext}
+    return {matchedSkills,skills:matchedSkills,promptContext,knowledge}
   }
   return {list:()=>scan().map(summary),get,toggle,create,remove,match}
 }

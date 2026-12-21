@@ -12,7 +12,8 @@ const toolHelp={
   pcb_rollback:'{snapshot_ref,transaction_id?} → 恢复本任务快照'
 }
 
-export async function runReActAgent({prompt='',source={},workspace,revisionDir=workspace&&path.join(workspace,'revisions','rev-001'),
+import {guidanceFor} from '../ecosystem/pcb-knowledge.js'
+export async function runReActAgent({knowledge,prompt='',source={},workspace,revisionDir=workspace&&path.join(workspace,'revisions','rev-001'),
   client,options={},mode='read',signal,scope={},emit=()=>{},withEdaLock,maxTurns=8,plan,note,
   skillRegistry,explicitIds,matchedSkills,providerStore,onFailover,verifyNative}){
   if(mode==='edit'&&!workspace)throw Error('局部改板需要独立工程目录')
@@ -49,10 +50,12 @@ export async function runReActAgent({prompt='',source={},workspace,revisionDir=w
   for(let turn=0;turn<Math.min(8,maxTurns);turn++){
     signal?.throwIfAborted()
     const step=start('model','分析工程请求')
-    const {prefix,prompt:instruction}=pcbPrompt({summary:session.summary(),clean:value=>redact(value,sensitive),
+    const guidance=guidanceFor(knowledge??match?.knowledge,mode==='edit'||mode==='repair'?'edit':'inspect')
+    const {prefix,prompt:instruction,included}=pcbPrompt({summary:session.summary(),clean:value=>redact(value,sensitive),
       instructions:'仅返回 {summary,tool?,args?}。只使用下列工具和当前任务签发的引用。门禁拒绝不得称为成功。\n'+instructions,
       required:{request:String(prompt).slice(0,1500),note:String(note||'').slice(0,400)},
-      optional:{observations:observations.slice(-2),skills:matchedSkills.map(s=>s.id),notes:attachmentNotes}})
+      optional:{checks:guidance.lines,observations:observations.slice(-2),skills:matchedSkills.map(s=>s.id),notes:attachmentNotes}})
+    step.guidance={...guidance,lines:included,omitted:[...guidance.omitted,...guidance.lines.filter(l=>!included.includes(l)).map(l=>l.split('@')[0].slice(1))]}
     const onRetry=()=>{step.status='retry';publish()}
     const result=client?await invokeStructuredStep(params=>client({...params,schema:responseSchema,prompt:prefix+instruction,
       observations:observations.slice(-2)}),{signal,onRetry,reasoningEffort:options.reasoningEffort}):

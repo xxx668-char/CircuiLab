@@ -19,8 +19,10 @@ import {collectDesignKnowledge} from './design-knowledge.js'
 import {createSheet,importSheet} from './sheet.js'
 import {importedBoard,encodeBoard} from './format.js'
 import {chooseLayout} from './layout-candidates.js'
+import {shortlist,rankPassed} from './comparison.js'
+import {reviewEvidence} from './review-evidence.js'
 import {publicResearch} from './public-research.js'
-import {inspectPins,requireEvidence} from './pin-review.js'
+import {inspectPins,requireEvidence,referenceFor,wiringCatalog} from './pin-review.js'
 import {captureEditor,verifyGuides} from './routing-guidance.js'
 import {routeBoard,LayoutConflict,routePolicy} from './router.js'
 import {checkLayout} from './measure.js'
@@ -40,9 +42,9 @@ function proposalKey(input,error){
   return JSON.stringify([error,proposal],(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
     ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
 }
-const model=async(client,prompt,signal)=>{
+const model=async(client,prompt,signal,stage='selection')=>{
   if(!client)throw Error('需要模型或完整的结构化设计方案')
-  const response=await client({prompt,signal})
+  const response=await client({prompt,signal,stage})
   return redact(response.design||response)
 }
 function normalize(input,catalog,layers,generated=false){
@@ -174,10 +176,11 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
       }
     }
     const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。仅在需求明确限定板框时给出 fixedSize:true，其他情况下按接口、器件和必要走线通道估算紧凑尺寸，避免预留大片空板。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。按实际连接用 group 标出供电入口、稳压、主控与时钟、模拟采集、通信等功能组，role 写具体功能。接插件朝板外，同组的滤波、终端电阻和保护器件用 near 靠近服务对象，USB-C 下拉电阻靠近对应接口。沿信号流安排输入、处理和输出，模拟输入远离开关与时钟。要求引出 GPIO 时按需求合并排针，避免碎排针。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。仅芯片供电去耦电容 C 可填 nearPin，near 为 U 位号，nearPin 为与该电容同网的实际供电脚编号。每个供电脚分别安排。晶振、磁珠、复位、负载电容等只用 near 表达靠近哪个器件，不填 nearPin。晶振负载电容 near 指向晶振。布局提示与接线分开，不改变 pins。按芯片同侧 GPIO 的顺序安排自由排针，保持用户给定的引脚顺序。x,y (mm，板中心为原点)、rotation (90 度倍数) 仅在有明确机械要求时填写。锁定器件时给出 fixed:true 和 x,y,rotation，固定接口方向用 autoRotation:false，固定板边用 edge (left/right/top/bottom)。其他位置与朝向交给布局器。每项 ref,part (仅选已核验 C 编号),role,group,pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
-      JSON.stringify(catalog.map(({part,name,manufacturerPart,footprint,pins})=>({part,name,manufacturerPart,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))
+      JSON.stringify(wiringCatalog(catalog).map(({part,name,manufacturerPart,footprint,pins})=>({part,name,manufacturerPart,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))+
+      '\n已收录的原厂表索引（仅限匹配的订货号和封装），优先从以下已核实清单选芯片，不得用开发板替代裸芯片。'+JSON.stringify(wiringCatalog(catalog).map(referenceFor).filter(Boolean).slice(0,12))
     const planning=(label,progress)=>emit('step',{progress,steps:[{node:'wiring',label,status:'active'}]})
     if(!structured)planning('正在为器件逐脚分配网络 · 已核验 '+catalog.length+' 个候选',4)
-    let input=initial.parts?.every(p=>p.pins||p.nets)?initial:await model(client,spec(),signal)
+    let input=initial.parts?.every(p=>p.pins||p.nets)?initial:await model(client,spec(),signal,'wiring')
     let design, lastRejected, placementNotes=[]
     for(let i=0;i<3;i++){
       try{
@@ -203,6 +206,13 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         if(review.conflicts.length)throw Error(review.conflicts.slice(0,5).join('，'))
         const erc=runSchematicErc(design,catalog)
         if(!erc.ok){
+          // A rejected model proposal is diagnostic data, never a transfer seal.
+          // Preserve only the reviewed netlist before a retry can be interrupted.
+          if(revisionDir&&!structured){
+            const rejected=redact({layers:design.layers,parts:design.parts.map(({ref,part,pins})=>({ref,part,pins}))})
+            save(revisionDir,'erc-rejected-'+(i+1)+'.json',{verified:false,status:'rejected',stage:'erc',
+              errors:erc.errors.slice(0,10),total:erc.errors.length,sha256:digest(JSON.stringify(rejected)),rejected})
+          }
           emit('step',{steps:[{node:'wiring',label:'原理图电气检查',status:'retry',summary:erc.errors.join('，')}]})
           throw Error('ERC 未通过 '+erc.errors.join('，'))
         }
@@ -219,7 +229,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         } else lastRejected=undefined
         planning('修正选料或引脚分配 · '+(i+1)+'/2 · '+e.message.slice(0,64),5+i)
         signal?.throwIfAborted()
-        input=await model(client,spec()+' 修正以下问题 '+e.message+JSON.stringify(input),signal)
+        input=await model(client,spec()+' 修正以下问题 '+e.message+JSON.stringify(input),signal,'wiring')
       }
     }
     const catalogPreview=design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))
@@ -288,17 +298,18 @@ export async function designBoardOnJlc(options){
   const output=options.revisionDir||workspace
   fs.mkdirSync(path.join(output,'agent'),{recursive:true})
   save(output,'bom.json',prepared.catalogPreview)
+  if(plan?.guidance)save(output,'checklist.json',plan.guidance)
   if(plan?.knowledge)save(output,'design-knowledge.json',plan.knowledge)
   if(plan?.pinReview)save(output,'pin-review.json',{...plan.pinReview,manual:plan.pinEvidence})
   if(plan?.partEvidence)save(output,'part-evidence.json',plan.partEvidence)
   if(design){save(output,'connectivity.json',circuitGraph(design,catalog));save(output,'design.json',design);save(output,'erc-report.json',runSchematicErc(design,catalog))}
   const dir=path.join(output,'board')
   fs.mkdirSync(dir,{recursive:true})
-  let percent=0
+  let percent=10,passProgress=value=>value
   const progress=(stage,label,summary,advance)=>{
     const step={node:'board_'+stage,label,summary,status:stage>=9?'active':'done',matchedSkills:plan?.matchedSkills}
-    if(typeof advance==='number')percent=Math.max(percent,advance)
-    percent=Math.max(percent,({2:8,3:37,4:42,5:48,7:76,9:83,10:93})[stage]||stage*8)
+    const stepPercent=({2:8,3:37,4:42,5:48,7:76,9:83,10:93})[stage]||stage*8
+    percent=Math.max(percent,passProgress(Math.max(stepPercent,typeof advance==='number'?advance:0)))
     emit('step',{steps:[step],progress:Math.min(96,percent)})
   }
   let report,board,artifact,svg
@@ -394,12 +405,38 @@ export async function designBoardOnJlc(options){
     await options.onTransferReady?.({dir,ids,prepared,schHash,svg})
     await options.checkpoint?.('原理图转板完成')
     const attempts=[],tried=new Set()
+    const policy=options.layoutPolicy??plan?.layoutPolicy??'balanced'
+    const compare=policy==='compare'&&!routingCheckpoint
+    const initialPlacement={...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit}
+    const inputHash=digest(JSON.stringify(['layout-v1',schHash,digest(input),design]))
+    const results=[],passed=new Map()
+    let queue,job
+    function announce(current){
+      const comparison={inputHash,current,remaining:queue.remaining,results}
+      save(output,'comparison.json',comparison)
+      emit('comparison',{comparison})
+    }
+    if(compare){
+      chooseLayout(original,initialPlacement,0,{},{signal,policy,onRanked:layouts=>{queue=shortlist(layouts,inputHash)}})
+      job=queue.next()
+    }
     let prevFeedback,lastRouting,fallbackSize
     const resumeAttempt=routingCheckpoint?.retryParams?.attempt??0
     if(!Number.isInteger(resumeAttempt)||resumeAttempt<0||resumeAttempt>=DESIGN_ATTEMPTS)
       throw Error('布线断点的重试序号无效')
-    for(let attempt=resumeAttempt;attempt<DESIGN_ATTEMPTS;attempt++){
+    for(let serial=resumeAttempt;compare?!!job:serial<DESIGN_ATTEMPTS;serial++){
       signal.throwIfAborted()
+      const attempt=job?.attempt??serial
+      if(compare){
+        const scheduled=serial+1+queue.pending
+        passProgress=value=>Math.floor(42+(serial*54+Math.max(0,value-42))/scheduled)
+        prevFeedback=job.feedback
+        fallbackSize=undefined
+        lastRouting=undefined
+        announce(job.id)
+        emit('step',{steps:[{node:'candidate',label:job.id+' · '+(attempt?'局部重试 '+attempt:'布线与检查')+' · '+(serial+1)+'/'+scheduled,status:'active'},
+          {node:'drc',label:'嘉立创后台 DRC',status:'pending'},{node:'readback',label:'核对工程回读',status:'pending'}]})
+      }
       const checkpoint=attempt===resumeAttempt?routingCheckpoint:null
       const repair=checkpoint?.retryParams?.repair??buildRepairAttempt(prevFeedback,attempt)
       if(!checkpoint&&fallbackSize)repair.fallbackSize=fallbackSize
@@ -422,20 +459,21 @@ export async function designBoardOnJlc(options){
       const trial=path.join(fs.mkdtempSync(path.join(workspace,'agent','layout-')),'board')
       try{
         // Initial sizing is distinct from widening the outline after a failed route.
-        const placeDesign=attempt===0
-          ?{...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit}
+        const useSeed=checkpoint?.retryParams?.compareSeed
+        const placeDesign=attempt===0||useSeed
+          ?initialPlacement
           :repair.fallbackSize&&!design.fixedSize?{...design,...repair.fallbackSize,autoFitBoard:false}:design
         const paint=(caption,routes={},model=layout)=>{
           const pads=Object.values(model.pads),paths=routes.paths??model.paths,vias=routes.vias??model.vias
           const active=items=>items.flatMap((p,i)=>p.net===routes.net?[i]:[])
-          emit('frame',{caption,geometry:{
+          emit('frame',{caption:job?job.id+' · '+caption:caption,candidateId:job?.id,geometry:{
             width:model.width,height:model.height,holes:model.holes,footprintHoles:model.footprintHoles,
             ...(routes.net?{activeNet:routes.net,activePads:active(pads),activePaths:active(paths),activeVias:active(vias)}:{}),
             pads:pads.map(p=>[p.x,p.y,p.w,p.h,p.through]),labels:Object.entries(model.footprints).map(([ref,f])=>[ref,...f.center]),
             paths:paths.map(p=>[...p.a,...p.b,p.layer,p.width]),vias:vias.map(v=>[v.x,v.y,v.diam])
           }})
         }
-        layout=chooseLayout(original,placeDesign,attempt,repair,{signal,strategy:checkpoint?.retryParams?.strategy,
+        layout=job?structuredClone(job.layout):chooseLayout(original,placeDesign,useSeed?0:attempt,useSeed?{}:repair,{signal,policy:compare?'balanced':policy,strategy:checkpoint?.retryParams?.strategy,
           onCandidate:checkpoint?undefined:(candidate,caption)=>paint(caption,{},candidate)})
         Object.assign(layout,{profile:design.profile,diffPairs:design.diffPairs,signalRules:design.signalRules,repairAvoid:repair.repairAvoid,
           priorityNets:repair.priorityNets,clearanceBoostMm:repair.clearanceBoostMm,stitchGnd:design.stitchGnd})
@@ -448,7 +486,10 @@ export async function designBoardOnJlc(options){
           sealRouting({code:'PAUSED_OR_ABORTED'})
         }
         const strategy=JSON.stringify([layout.pos,layout.width,layout.height,layout.repairAvoid,layout.priorityNets,layout.clearanceBoostMm,routePolicy(layout,attempt)])
-        if(tried.has(strategy))throw Error('停止重复尝试，布局和布线参数没有变化。'+attempts.at(-1).error)
+        if(tried.has(strategy)){
+          if(compare){job=queue.next();continue}
+          throw Error('停止重复尝试，布局和布线参数没有变化。'+attempts.at(-1).error)
+        }
         tried.add(strategy)
         const choice=layout.placementSummary
         save(output,'layout-candidates.json',choice)
@@ -467,7 +508,8 @@ export async function designBoardOnJlc(options){
         const seenNets=new Set()
         await routeBoard(layout,{attempt,signal,checkpoint,
           onCheckpoint:snapshot=>{
-            latestRouting={...snapshot,editor:captureEditor(layout),retryParams:{...snapshot.retryParams,strategy:choice.selected}}
+            latestRouting={...snapshot,editor:captureEditor(layout),retryParams:{...snapshot.retryParams,strategy:choice.selected,
+              ...((job||useSeed)?{compareSeed:true,candidateId:job?.id??checkpoint.retryParams.candidateId}:{})}}
             lastRouting={snapshot:latestRouting,hashes,repair}
           },
           shouldPause:options.isRoutingPauseRequested,
@@ -477,7 +519,7 @@ export async function designBoardOnJlc(options){
           },
           onPreview:stage=>{
             const now=performance.now()
-            const next=Math.floor(46+27*stage.index/stage.total)
+            const next=passProgress(Math.floor(46+27*stage.index/stage.total))
             if(next>percent){percent=next;emit('progress',{progress:percent})}
             // A retry can reach a net the previous pass never reached. Throttle
             // repeated previews, but never suppress that net's first live frame.
@@ -502,6 +544,7 @@ export async function designBoardOnJlc(options){
         geometry.placement=choice
         geometry.routing=layout.routing
         geometry.review={...layoutReview(layout,design,geometry,prepared.catalogPreview),tidy,widened}
+        geometry.evidence=reviewEvidence(geometry,plan)
         geometry.signal=signalReview(layout,geometry,design.signalRules||{})
         if(!layout.paths.length||geometry.errors.length)throw new LayoutConflict('几何预检失败 '+JSON.stringify(geometry.errors.slice(0,3)),{errors:geometry.errors.slice(0,12)})
         fs.cpSync(dir,trial,{recursive:true})
@@ -524,34 +567,81 @@ export async function designBoardOnJlc(options){
           throw Error('PCB 图元读回不符')
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
         emit('step',{steps:[{node:'readback',label:'核对工程回读',status:'done',summary:board.components.length+' 个器件，'+board.tracks.length+' 段线，'+board.vias.length+' 个过孔，图元数量和哈希一致'}]})
-        await pauseWithRouting('检查通过，等待保存',{final:true})
-        fs.cpSync(trial,dir,{recursive:true})
+        await pauseWithRouting('检查通过，等待保存',{final:!compare})
+        if(!compare)fs.cpSync(trial,dir,{recursive:true})
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}
-        repairHistory.push({attempt,repair,passed:true})
+        repairHistory.push({attempt,repair,passed:true,...(job?{candidateId:job.id}:{})})
         save(output,'drc-repair-log.json',repairHistory)
         report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,
           ...(transfer?{resumedFromRevision:transfer.revision}:{}),innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
+        if(compare){
+          const candidateDir=path.join(output,'candidates',job.id)
+          const dest=path.join(candidateDir,'board')
+          fs.cpSync(trial,dest,{recursive:true})
+          const {lengthMm,viaCount}=geometry.signal
+          const row={id:job.id,key:job.key,inputHash,attempt,strategy:choice.selected,score:choice.score,
+            passed:true,readback:true,erc:drc.ercErrorCount,drcCount:drc.drcCount,ratlineCount:drc.ratlineCount,
+            opens:geometry.opens,sha:proof.sha,lengthMm,viaCount,width:layout.width,height:layout.height,
+            warnings:geometry.review.warnings,cost:+(choice.score+lengthMm+viaCount*3).toFixed(3)}
+          results.push(row)
+          save(candidateDir,'drc-report.json',{...report,candidate:row})
+          passed.set(job.id,{dest,report,board,artifact})
+          job=queue.next()
+          continue
+        }
         break
       }catch(e){
         if(!pausedSeal&&(signal.aborted||checkpoint?.branches?.length||attempt===DESIGN_ATTEMPTS-1||!(e instanceof LayoutConflict)))
           sealRouting(signal.aborted?{code:'PAUSED_OR_ABORTED'}:latestRouting?.failure??
             {code:e.diagnostics?.failureCode||'ROUTING_FAILED',message:e.message})
         if(!(e instanceof LayoutConflict))throw e
-        attempts.push({error:e.message,...e.diagnostics})
+        attempts.push({error:e.message,...e.diagnostics,...(job?{candidateId:job.id}:{})})
         prevFeedback=parseDrcFeedback(e,layout)
         fallbackSize=retryOutline(design,layout)??repair.fallbackSize
-        const remaining=checkpoint?.branches?.length?0:DESIGN_ATTEMPTS-1-attempt
+        const remaining=compare?queue.remaining:checkpoint?.branches?.length?0:DESIGN_ATTEMPTS-1-attempt
         emit('step',{steps:[{node:'board_5',label:'第 '+(attempt+1)+' 次尝试未通过',status:remaining?'retry':'failed',
           summary:e.message,code:e.diagnostics?.failureCode||'LAYOUT_CONFLICT',target:e.diagnostics?.net||prevFeedback.priorityNets?.[0],remaining}]})
-        repairHistory.push({attempt,repair,passed:false,feedback:prevFeedback})
+        repairHistory.push({attempt,repair,passed:false,feedback:prevFeedback,...(job?{candidateId:job.id}:{})})
         save(output,'drc-repair-log.json',repairHistory)
         save(output,'drc-report.json',{backend,passed:false,attempts,repairHistory,layers:design.layers||2,
           geometry,diffPairs:geometry?.diffPairs||[],taskSummary:designAttemptSummary(design,{attempts,repairHistory})})
         // Another placement would invalidate locked manual copper.
+        if(compare){
+          results.push({id:job.id,key:job.key,inputHash,strategy:job.layout.placementSummary.selected,
+            attempt,passed:false,error:e.message.slice(0,320)})
+          queue.retry(job,prevFeedback)
+          if(!queue.pending)sealRouting(latestRouting?.failure??{code:'ROUTING_FAILED',message:e.message})
+          job=queue.next()
+          continue
+        }
         if(checkpoint?.branches?.length||attempt===DESIGN_ATTEMPTS-1)throw e
         const nextSize=fallbackSize?'恢复走线空间 '+fallbackSize.width+' × '+fallbackSize.height+' mm · ':''
         progress(5,'第 '+(attempt+1)+'/3 次重试 · '+nextSize+(prevFeedback.priorityNets?.slice(0,2).join('、')||'局部间距'),prevFeedback.summary)
       }finally{safeCleanup(path.dirname(trial))}
+    }
+    if(compare){
+      signal.throwIfAborted()
+      const winner=rankPassed(results)[0]
+      announce(null)
+      if(!winner)throw new LayoutConflict(attempts.at(-1)?.error||'没有通过完整校验的布局')
+      const selected=passed.get(winner.id)
+      await options.checkpoint?.('保存最优方案',{final:true})
+      signal.throwIfAborted()
+      if(digest(fs.readFileSync(path.join(selected.dest,member)))!==winner.sha||digest(fs.readFileSync(pcb))!==digest(input))
+        throw Error('候选板图校验失败')
+      fs.cpSync(selected.dest,dir,{recursive:true})
+      board=selected.board
+      report=selected.report
+      artifact=selected.artifact
+      const comparison={inputHash,remaining:queue.remaining,results,selected:winner.id,
+        reason:'只比较通过校验的方案，按布局估分 + 线长毫米数 + 过孔数 × 3 从低到高排列'}
+      report.comparison=comparison
+      save(output,'comparison.json',comparison)
+      save(output,'layout-candidates.json',report.geometry.placement)
+      emit('comparison',{comparison,placement:report.geometry.placement})
+      emit('step',{steps:[{node:'candidate',label:'已选 '+winner.id,status:'done',summary:comparison.reason},
+        {node:'drc',label:'嘉立创后台 DRC',status:'done',summary:winner.id+' · DRC 0，飞线 0'},
+        {node:'readback',label:'核对工程回读',status:'done',summary:winner.id+' · 图元与哈希一致'}]})
     }
   }
   Object.assign(report,{repairHistory,diffPairs:report.geometry?.diffPairs||[],layers:design?.layers||Math.max(2,board.layers?.length||0)})

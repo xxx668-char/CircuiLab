@@ -708,6 +708,7 @@ function composer(launch){
     '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版 (.eprj3)</option><option value="altium">Altium Designer (.PrjPcb/.PcbDoc)</option><option value="kicad">KiCad (.kicad_pcb)</option></select>'+
     '<select class="board-layers" id="'+(launch?'launchBoardLayers':'copilotBoardLayers')+'" aria-label="板层结构" hidden><option value="2">2 层板 (默认)</option><option value="4">4 层板 (内电层 GND+PWR)</option></select>'+
     '<select class="board-profile" aria-label="四层设计策略" hidden><option value="mcu">MCU 通用</option><option value="usb">USB 接口</option><option value="analog">模拟采集</option><option value="power">电源控制</option></select>'+
+    '<select class="layout-policy" aria-label="布局选优方式" hidden><option value="balanced">综合选优</option><option value="quality">工程质量优先</option><option value="compact">紧凑优先</option><option value="compare">多方案 · 验证前三名</option></select>'+
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
@@ -753,6 +754,7 @@ function composer(launch){
   get('.board-layers').onchange=get('.mode').onchange=e=>{
     review.hidden=get('.mode').value!=='design'
     research.hidden=review.hidden
+    get('.layout-policy').hidden=review.hidden||!['auto','jlc'].includes(get('.target').value)
     if(e?.target===get('.board-layers'))e.target.dataset.explicit='yes'
     get('.target').hidden=get('.board-layers').hidden=get('.mode').value!=='design'
     get('.board-profile').hidden=get('.board-layers').hidden||get('.board-layers').value!=='4'
@@ -787,7 +789,10 @@ function composer(launch){
   if(savedTarget&&[...get('.target').options].some(o=>o.value===savedTarget))get('.target').value=savedTarget
   get('.target').onchange=()=>{
     localStorage.edaTarget=get('.target').value
-    all('.target').forEach(s=>{if(s!==get('.target'))s.value=localStorage.edaTarget})
+    all('.target').forEach(s=>{
+      s.value=localStorage.edaTarget
+      s.closest('.actions').querySelector('.mode').onchange()
+    })
   }
   get('.effort').value=localStorage.effort||'medium'
   get('.effort').onchange=()=>{
@@ -818,6 +823,7 @@ function composer(launch){
       const freshDesign=launch&&mode==='design'
       job=await api('tasks',{boardId:freshDesign?undefined:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,
         layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:freshDesign?undefined:scope,mode,...model,reasoningEffort:get('.effort').value,
+        layoutPolicy:get('.layout-policy').hidden?'balanced':get('.layout-policy').value,
         webResearch:mode==='design'&&research.firstChild.checked,peerReview,requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
       attachments.clear()
       get('textarea').value=''
@@ -924,6 +930,8 @@ function placementDetails(choice){
   const lines=choice.candidates.map(c=>{
     const m=c.metrics
     const info=[c.label,c.strategy===choice.selected?'采用':'',c.rejected||(c.duplicateOf?'位置相同':'')]
+    if(c.round)info.push('补搜第 '+c.round+' 轮')
+    if(c.pinChanges?.length)info.push(c.pinChanges.map(p=>p.target+' '+p.before+' → '+p.after+' mm').join('，'))
     if(Number.isFinite(m?.largestEmptyRatio)){
       if(m.width&&m.height)info.push(m.width+' × '+m.height+' mm')
       if(c.cuts)info.push(c.cuts.map(x=>({top:'上',bottom:'下',left:'左',right:'右'})[x.side]+'边收紧 '+x.mm+' mm').join('，'))
@@ -935,12 +943,56 @@ function placementDetails(choice){
     ?'<small>最大空白指避开封装、孔位和禁布区的最大矩形占比。交叉按布线前的飞线估算。</small>':''
   return '<p>'+esc([choice.basis,choice.reason].filter(Boolean).join(' · '))+'</p>'+lines.join('')+legend
 }
+function designEvidence(t){
+  if(t.mode!=='design')return ''
+  const info=t.plan?.guidance,report=t.result?.report,comp=report?.comparison??t.comparison
+  const stage={selection:'选型',wiring:'接线',inspect:'独立审查'}
+  const counts=[['ERC',report?.ercErrorCount],['DRC',report?.drcCount],['飞线',report?.ratlineCount],['未连通',report?.geometry?.opens]]
+  const badges=counts.map(([title,n])=>title+' '+(Number.isFinite(n)?n:'未核验')).join(' · ')
+  const sources=new Map(info?.sources?.map(r=>[r.source,r]))
+  const list=info?'<details data-step="sources-'+t.id+'"><summary>知识依据 · 命中 '+info.matched.length+' 个专题</summary>'+
+    '<p>'+esc(info.matched.join('、')||'仅通用流程')+'</p>'+
+    info.deliveries.map(d=>'<p><b>'+esc(stage[d.stage]||d.stage)+' · 模型输入 '+d.lines.length+' 条</b></p>'+
+      d.lines.map(line=>'<p>'+esc(line)+'</p>').join('')+
+      (d.shortened.length?'<p>已缩短 '+esc(d.shortened.join('、'))+'</p>':'')+
+      (d.omitted.length?'<p>未装入 '+esc(d.omitted.join('、'))+'</p>':'')).join('')+
+    '<strong>制造前需复核</strong>'+info.manufacture.lines.map(line=>'<p>'+esc(line)+'</p>').join('')+
+    [...sources.values()].filter(r=>r.url).map(r=>'<p>'+esc(r.title+' · '+r.method+' · '+r.status)+'<br>'+esc(r.url)+'</p>').join('')+'</details>':''
+  const rows=comp?'<section class="compare-results"><b>'+esc(comp.selected?'推荐 '+comp.selected:comp.current?'正在验证 '+comp.current:'验证结束')+
+    '</b> · 可再重试 '+esc(comp.remaining)+' 次'+comp.results.map(r=>'<p><b>'+esc(r.id+' · '+r.strategy+' · 第 '+(r.attempt+1)+' 次')+'</b><br>'+
+      (r.passed?esc(r.width+' × '+r.height+' mm · 估分 '+r.score+' · 实际线长 '+r.lengthMm.toFixed(1)+' mm · '+r.viaCount+' 个过孔')+
+        '<br>'+esc('ERC '+(r.erc??'未核验')+' · DRC '+r.drcCount+' · 飞线 '+r.ratlineCount+' · 回读通过')+
+        (t.result?.verified?'<br><button data-candidate="'+r.id+'" data-job="'+t.id+'">查看 '+r.id+' 的 3D</button>':''):esc('未通过 · '+r.error))+'</p>').join('')+
+    '<small>'+esc(comp.reason||'仅从通过检查的候选中推荐')+'</small></section>':''
+  return '<div class="design-evidence">'+rows+'<p>'+badges+'</p>'+list+'</div>'
+}
+async function previewCandidate(task,id){
+  const row=task.result.report.comparison.results.find(r=>r.id===id&&r.passed)
+  const [{createViewer3D},data]=await Promise.all([import('./viewer-3d.js'),api('tasks/'+task.id+'/candidate/'+id)])
+  if(data.id!==id||data.sha!==row.sha)throw Error('候选板图与修订不一致')
+  const dialog=document.createElement('dialog')
+  dialog.className='candidate-dialog'
+  dialog.innerHTML='<form method="dialog"><b>'+esc(id+' · 只读预览 · '+row.sha.slice(0,12))+'</b><button>关闭</button></form><div></div>'
+  document.body.append(dialog)
+  dialog.showModal()
+  let viewer
+  dialog.onclose=()=>{viewer?.dispose();dialog.remove()}
+  try{
+    viewer=createViewer3D(dialog.lastElementChild,{toast})
+    viewer.setScene(data.scene)
+    viewer.setView('iso')
+    viewer.resize()
+  }catch(e){dialog.close();throw e}
+}
 function layoutDetails(t){
   const g=t.result?.report?.geometry,r=g?.review
   if(!r)return t.placement?'<details class="layout-review" data-step="quality-'+t.id+'"><summary>板框与候选布局 · '+esc(t.placement.areaMm2)+' mm²</summary>'+placementDetails(t.placement)+'</details>':''
   const netRows=r.nets.map(n=>'<tr><td>'+esc(n.net)+'</td><td>'+n.lengthMm+'</td><td>'+n.minWidthMm+'</td><td>'+n.vias+'</td></tr>').join('')
   return '<details class="layout-review" data-step="quality-'+t.id+'"><summary>布线与装配 · '+r.nets.length+' 个网络 · '+r.warnings.length+' 条提醒</summary>'+
     placementDetails(g.placement)+
+    (g.evidence?.checks??[]).filter(c=>c.status!=='measured').map(c=>'<p>'+esc(c.target+' · '+c.pinSource+' · '+c.action)+
+      (c.trial??[]).map(a=>'<br>'+esc(a.strategy+' · '+a.reason)).join('')+'</p>').join('')+
+    (g.evidence?'<p>仍需验证 · '+esc(g.evidence.pending.join('、'))+'</p>':'')+
     '<p>最小异网间距 '+(r.minGapMm??'待核对')+' mm · 合并 '+r.tidy.removed+' 段 · 缩短 '+r.tidy.savedMm+' mm</p>'+
     '<table><thead><tr><th>网络</th><th>长度 mm</th><th>最窄 mm</th><th>过孔</th></tr></thead><tbody>'+netRows+'</tbody></table>'+
     '<p>器件库高度 '+r.knownHeights+'/'+r.parts+' · 关联模型 '+r.modelLinks+'/'+r.parts+'。预览采用近似外形。</p>'+
@@ -982,14 +1034,16 @@ function engineeringBadges(t){
 function approvalCard(t){
   const p=t.plan
   return '<div class="plan-approval-card"><strong>执行规划</strong><p>'+esc(p.summary)+'</p>'+
+    (t.changeReview?'<strong>请确认本次电气变更 · '+esc(t.revision)+'</strong>'+
+      t.changeReview.diff.map(r=>'<p>'+esc(r.target+' · '+r.before+' → '+r.after+' · '+r.impact+' · '+r.source)+'</p>').join(''):'')+
     (p.pinReview?.needsReview||[]).map(r=>'<fieldset class="manual-pin" data-pin-ref="'+esc(r.ref)+'"><legend>'+esc(r.ref+' · '+r.model)+'</legend><p>'+
       esc(r.reason)+'。请先展开引脚与接线，逐脚对照原厂手册。</p><input type="text" maxlength="200" placeholder="手册编号、版本和页码">'+
       '<label><input type="checkbox"> 已核对型号、封装和全部引脚</label></fieldset>').join('')+
     (p.peerReview?'<p><b>独立复核</b> '+esc(p.peerReview)+'</p>':'')+bom(p.catalogPreview)+'<p>范围 · '+esc(p.targets.join('、'))+'</p><ol>'+p.steps.map(s=>'<li><b>'+esc(s.title)+'</b><p>'+esc(s.detail)+'</p></li>').join('')+'</ol>'+
     planFiles(t,true)+
     '<p>'+esc(p.risks.join(' · '))+'</p>'+folderRow(t.workspaceDir)+
-    '<input data-note="'+t.id+'" maxlength="4000" placeholder="补充说明（可选）" value="'+esc(notes.get(t.id))+'">'+
-    '<div class="actions"><button class="primary" data-approve="'+t.id+'">确认并开始执行</button><button data-cancel="'+t.id+'">取消</button></div></div>'
+    (t.changeReview?'':'<input data-note="'+t.id+'" maxlength="4000" placeholder="补充说明（可选）" value="'+esc(notes.get(t.id))+'">')+
+    '<div class="actions"><button class="primary" data-change="'+esc(t.changeReview?.hash||'')+'" data-approve="'+t.id+'">确认并开始执行</button><button data-cancel="'+t.id+'">取消</button></div></div>'
 }
 document.addEventListener('input',e=>{
   const id=e.target.dataset.note
@@ -1119,7 +1173,7 @@ function taskCard(t,kind){
     engineeringBadges(t)+
     (design?.message?'<div class="task-routing">'+esc(design.message)+'</div>':'')+
     (design&&kind==='dock'&&t.status==='failed'&&t.error?'<div class="answer">'+esc(t.error)+'</div>':'')+
-    (kind!=='dock'?pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
+    (kind!=='dock'?designEvidence(t)+pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
   const stagesCol='<div class="task-col task-section-stages">'+
     (kind==='dock'?'':'<h4>阶段进度</h4>')+stageBar+
     (kind==='stream'?designHistory.card(t):'')+
@@ -1249,6 +1303,7 @@ document.addEventListener('click',safe(async e=>{
   if(!el)return
   const d=el.dataset
   const resumeId=d.approve||d.resumeRouting||d.resumeLayout
+  if(d.candidate)return previewCandidate(jobs.get(d.job),d.candidate)
   if(d.logMode!=null){
     designHistory.mode(d.logMode)
     const t=jobs.get(active)
@@ -1334,7 +1389,7 @@ document.addEventListener('click',safe(async e=>{
   if(d.approve){
     el.disabled=true
     try{
-      const approval={note:notes.get(d.approve)}
+      const approval=d.change?{changeHash:d.change}:{note:notes.get(d.approve)}
       const checks=jobs.get(d.approve).plan?.pinReview?.needsReview||[]
       if(checks.length){
         approval.pinEvidence=Object.fromEntries(checks.map(({ref,model})=>{

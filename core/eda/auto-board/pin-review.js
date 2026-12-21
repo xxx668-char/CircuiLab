@@ -4,7 +4,7 @@ import {checkF103PinMap,stm32PackageSource} from './package-fit.js'
 // A public search result can help find a document, never create a pin rule.
 const references=[
   {model:/^STM32F103C8T6(?:TR)?$/,manufacturer:/^(?:ST\b|STMicroelectronics|意法半导体)/i,
-    pkg:/^LQFP[-_ ]?48\b/i,source:'ST DS5319 Rev 20 · 图 8',url:stm32PackageSource+'#page=26',stm32:true},
+    pkg:/^LQFP[-_ ]?48(?=$|[ _(-])/i,source:'ST DS5319 Rev 20 · 图 8',url:stm32PackageSource+'#page=26',stm32:true},
   {model:/^AP2112K-3\.3TRG1$/,manufacturer:/^Diodes\b/i,pkg:/^SOT[-_ ]?25(?:[-_ ]5)?(?:[_ -]|$)/i,
     source:'Diodes DS39724 Rev 2-2 · SOT25 第 2 页',url:'https://www.diodes.com/assets/Datasheets/AP2112.pdf#page=2',
     names:['VIN','GND','EN','NC','VOUT']},
@@ -17,6 +17,26 @@ const references=[
 ]
 const norm=v=>String(v??'').trim().toUpperCase()
 const cloud=c=>c.source==='LCSC / JLCEDA Cloud'
+export function referenceFor(item){
+  const r=references.find(entry=>entry.model.test(norm(item.manufacturerPart)))
+  if(!r||!r.pkg.test(item.footprint)||!cloud(item)||!r.manufacturer.test(item.manufacturer))return
+  return {part:item.part,source:r.source,pinOrder:r.names??'按 LQFP48 库引脚表逐脚复核'}
+}
+// A distributor can return a plug-in module and a bare IC under the same MPN.
+// Remove positively conflicting records before proposing a schematic. Unknown
+// order codes remain subject to the independent manual evidence gate.
+export function wiringCatalog(catalog){
+  return catalog.filter(item=>{
+    const r=references.find(entry=>entry.model.test(norm(item.manufacturerPart)))
+    if(!r)return true
+    if(!r.pkg.test(item.footprint)||item.pins.length!==(r.names?.length??48))return false
+    if(item.manufacturer&&!r.manufacturer.test(item.manufacturer))return false
+    if(r.stm32){
+      try{checkF103PinMap({ref:'MCU',pins:{}},item)}catch{return false}
+    }
+    return !r.names||item.pins.every(p=>r.names[Number(p.pinNumber)-1]===norm(p.pinName))
+  }).sort((a,b)=>Number(!!referenceFor(b))-Number(!!referenceFor(a)))
+}
 export function inspectPins(design,catalog,{research=[],generated=false}={}){
   const parts=[],needsReview=[],conflicts=[]
   const library=new Map(catalog.map(c=>[c.part,c]))
@@ -41,7 +61,7 @@ export function inspectPins(design,catalog,{research=[],generated=false}={}){
     })
     if(chip&&cloud(item)&&new Set(pins.map(([n])=>n)).size!==pins.length)conflicts.push(ref+' 引脚编号重复')
     if(reference){
-      if(!reference.pkg.test(item.footprint)||pins.length!==(reference.names?.length||48))conflicts.push(ref+' '+model+' 封装或引脚数量冲突')
+      if(!reference.pkg.test(item.footprint)||pins.length!==(reference.names?.length||48))conflicts.push(ref+' '+model+' 封装或引脚数量冲突 · '+item.part+' '+item.footprint+' · '+pins.length+' 脚')
       if(item.manufacturer&&!reference.manufacturer.test(item.manufacturer))conflicts.push(ref+' '+model+' 厂商与资料不符')
       if(reference.stm32)try{checkF103PinMap(p,item)}catch(error){conflicts.push(error.message)}
     }
@@ -49,7 +69,10 @@ export function inspectPins(design,catalog,{research=[],generated=false}={}){
     const reason=search?.match==='conflict'?'平台订货号与器件库冲突':
       !reference?'缺少该订货号及封装的原厂引脚表':!cloud(item)||!item.manufacturer?'需确认器件及封装来源':''
     if(generated&&chip&&reason)needsReview.push({ref,model,reason})
+    const strength=conflicts.some(s=>s.startsWith(ref+' ')||s.startsWith(ref+'.'))?'conflict':
+      referenceFor(item)&&!reason?'manufacturer-table':search?'lead':'library'
     parts.push({ref,model,pkg:item.footprint,pins,source:reference?.source,url:reference?.url,envelopeOnly,
+      evidence:{strength,method:'型号、封装、引脚表与库焊盘比对',orderCode:model,footprint:item.footprint},
       status:envelopeOnly?'仅有封装外形，缺少焊盘编号':chip?reason||'已对照原厂引脚表':'已列出库引脚'})
   }
   return {parts,needsReview,conflicts,total:parts.reduce((n,c)=>n+c.pins.length,0)}

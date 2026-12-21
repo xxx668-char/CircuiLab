@@ -5,6 +5,54 @@ import fs from 'node:fs'
 import {prepareDesign} from '../core/eda/auto-board/index.js'
 import {circuitGraph} from '../core/eda/auto-board/circuit-ir.js'
 import {safeCleanup} from '../core/runtime/project-store.js'
+import {createHash} from 'node:crypto'
+import {createSkillRegistry} from '../core/ecosystem/skills.js'
+import {prepareEngineering} from '../server/engineering.js'
+
+test('planner requests contain the recorded stage-specific guidance, including topics below the top three',async t=>{
+  const {workspace,parts,catalog}=scenario(t)
+  const registry=createSkillRegistry({builtinDir:path.resolve('skills'),projectsRoot:workspace,dataDir:workspace})
+  const prompt='STM32F103 USB-C 模拟采集 RS-485 制造'
+  const match=registry.match({prompt}),requests=[]
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    requests.push(JSON.stringify(JSON.parse(init.body).messages))
+    return Response.json(requests.length===1?{summary:'selection',queries:['MCU']}:
+      requests.length===2?{summary:'wiring',design:{parts}}:{summary:'inspection'})
+  })
+  const ctx={workspace,clean:structuredClone,plan:{attachments:[]},emit:()=>{},signal:new AbortController().signal}
+  const {plan}=await prepareEngineering(ctx,{provider:'openai',prompt,target:'jlc',peerReview:true,webResearch:false},
+    async()=>catalog,match)
+  assert.equal(requests.length,3)
+  assert.deepEqual(plan.guidance.deliveries.map(d=>d.stage),['selection','wiring','inspect'])
+  for(const [i,delivery] of plan.guidance.deliveries.entries()){
+    assert.ok(delivery.lines.join('\n').length<=1800)
+    for(const line of delivery.lines)assert.ok(requests[i].includes(JSON.stringify(line).slice(1,-1)))
+    for(const id of ['MCU','USBC','AFE','BUS','DFM','FLOW-'+delivery.stage])
+      assert.ok(requests[i].includes('['+id+'@'))
+  }
+})
+
+test('interruption after F1 rail conflict preserves an unverified diagnostic, never a board or valid seal',async t=>{
+  const {workspace,parts,catalog}=scenario(t)
+  const revisionDir=path.join(workspace,'revisions','rev-001')
+  catalog.push({part:'C1009',name:'fuse',pins:[1,2].map(n=>({pinNumber:String(n),pinName:String(n)}))})
+  parts.push({ref:'F1',part:'C1009',role:'private annotations',pins:{1:'5V',2:'VBUS'}})
+  let count=0
+  await assert.rejects(prepareDesign({prompt:'检查电源',workspace,revisionDir,target:'jlc',lookup:async()=>catalog,
+    client:async()=>{
+      if(++count===1)return {queries:['power']}
+      if(count===2)return {design:{parts}}
+      throw Error('interrupt')
+    }}),/interrupt/)
+  const file=path.join(revisionDir,'agent','erc-rejected-1.json')
+  const proof=JSON.parse(fs.readFileSync(file))
+  assert.equal(proof.verified,false)
+  assert.match(proof.errors.join(),/F1.*5V\/VBUS/)
+  assert.doesNotMatch(JSON.stringify(proof),/private annotations/)
+  assert.equal(proof.sha256,createHash('sha256').update(JSON.stringify(proof.rejected)).digest('hex'))
+  assert.deepEqual(fs.readdirSync(path.dirname(file)),['erc-rejected-1.json'])
+  assert.equal(fs.existsSync(path.join(revisionDir,'board')),false)
+})
 
 // Minimal offline reproducer of the planning stage. No native drawing or model.
 function scenario(t) {

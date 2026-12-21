@@ -186,10 +186,11 @@ export function assessPlacement(layout,design) {
   return {score,metrics,pins}
 }
 
-export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,signal,strategy:restore}={}) {
+export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,signal,strategy:restore,policy='balanced',onRanked}={}) {
   signal?.throwIfAborted()
   const frozen = design.dip40 || design.moduleFit || design.parts.every(c=>c.locked || c.fixed)
   const strategies = frozen ? ['balanced'] : ['balanced','local','channels']
+  if(!frozen&&design.parts.some(p=>/^C\d/.test(p.ref)&&p.nearPin!=null&&!p.fixed&&!p.locked))strategies.push('bypass')
   const ports = design.parts.filter(c=>c.autoCoord && c.edge).length
   if (!frozen && ports>=3) strategies.push('zones')
   const auto=!frozen&&canAutoSize(design,attempt,repair)
@@ -200,17 +201,30 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     strategies.push('sparse')
   }
   const fitBase=typeof restore==='string'&&restore.startsWith('fit-')?restore.slice(4):null
-  if (restore!==undefined && !strategies.includes(restore) && !(auto&&strategies.includes(fitBase))) throw Error('无法恢复指定的布局方案')
+  const extra=frozen?[]:[['inlet','aligned'],['fanout',...(auto?strategies.map(s=>'fit-'+s):[])]]
+  if (restore!==undefined && !strategies.includes(restore) && !extra.flat().includes(restore)&& !(auto&&strategies.includes(fitBase))) throw Error('无法恢复指定的布局方案')
   const candidates = [], seen = new Map()
+  const eligible=[]
+  let rounds=0
   let firstError, reference, best
-  const trials=restore?[restore]:auto?[...strategies,null]:strategies
-  for (let strategy of trials) {
+  function* trials(){
+    if(restore){yield restore;return}
+    yield* strategies
+    if(auto)yield null
+    if(policy!=='compare')return
+    for(const group of extra){
+      if(eligible.length>=3)break
+      rounds++
+      for(const name of group)if(!candidates.some(c=>c.strategy===name))yield name
+    }
+  }
+  for (let strategy of trials()) {
     if(strategy===null){
-      if(!best||best.strategy==='sparse')break
+      if(!best||best.strategy==='sparse')continue
       strategy='fit-'+best.strategy
     }
     signal?.throwIfAborted()
-    const row = {strategy,label:labels[strategy]||'按封装逐边收紧'}
+    const row = {strategy,round:rounds,label:({bypass:'去耦焊盘就近',inlet:'稳压输入就近',aligned:'阻容对齐',fanout:'保留扇出空间'})[strategy]||labels[strategy]||'按封装逐边收紧'}
     candidates.push(row)
     let layout, evaluation
     try {
@@ -228,11 +242,15 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
       row.rejected = error.message.slice(0,120)
       continue
     }
-    const {score,metrics,pins} = evaluation
+    const {metrics,pins} = evaluation
+    const score=round(evaluation.score+(policy==='compact'?layout.width*layout.height*0.24:
+      policy==='quality'?metrics.clockMm*6+metrics.criticalMm*8+metrics.crossings*4+metrics.crowding:0))
     Object.assign(row,{score,metrics,...(layout.cuts?{cuts:layout.cuts}:{})})
     onCandidate?.(layout,'布局候选 · '+row.label+' · '+layout.width+' × '+layout.height+' mm')
     signal?.throwIfAborted()
     reference ??= evaluation
+    row.pinChanges=[...pins].filter(([id,mm])=>reference.pins.has(id)&&reference.pins.get(id)!==mm)
+      .map(([id,mm])=>({target:id,before:reference.pins.get(id),after:mm,unit:'mm'}))
     // A shorter estimated route must not be bought with a worse supply pin
     // distance, a longer oscillator loop or a larger outline.
     const worse = [...reference.pins].find(([id,mm])=>!pins.has(id) || pins.get(id)>mm)
@@ -241,15 +259,22 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     else if (best && (layout.width>best.layout.width || layout.height>best.layout.height)) row.rejected = '需要更大板框'
     else if (layout.cuts&&best&&[...best.pins].some(([id,d])=>!pins.has(id)||pins.get(id)>d))row.rejected='收紧后关键引脚距离增加'
     else if (layout.cuts&&best&&metrics.clockMm>best.metrics.clockMm)row.rejected='收紧后时钟回路增加'
-    else if (!best || score<best.score) best = {layout,strategy,score,pins,metrics}
+    else {
+      const candidate={layout,strategy,score,pins,metrics}
+      eligible.push(candidate)
+      if (!best || score<best.score)best=candidate
+    }
     if (layout.dualRow) break
   }
   if (!best) throw firstError ?? new LayoutConflict('无可行布局')
   const basis=design.fixedSize?'按指定板框保留尺寸':design.mountingHoles||design.holes?.length?'保留安装孔位置':
     design.keepouts?.length?'保留禁布区':design.dip40||design.moduleFit?'保留模块排距和插接尺寸':
     !auto?'保留位置约束或重试空间':'预留接口插拔位置、封装边距和走线通道'
-  best.layout.placementSummary = {selected:best.strategy, score:best.score,
-    basis,suggested:[design.width,design.height],areaMm2:round(best.layout.width*best.layout.height),
-    reason:restore?'沿用已校验的布线断点布局':'通过布局预检，按关键引脚距离、连线估长、交叉、拥堵、空白和分布均衡度择优',candidates}
+  for(const {layout,strategy,score} of eligible){
+    layout.placementSummary = {selected:strategy,score,policy,rounds,
+      basis,suggested:[design.width,design.height],areaMm2:round(layout.width*layout.height),
+      reason:restore?'沿用已校验的布线断点布局':'通过布局预检，按关键引脚距离、连线估长、交叉、拥堵、空白和分布均衡度择优',candidates}
+  }
+  onRanked?.(eligible.sort((a,b)=>a.score-b.score).slice(0,policy==='compare'?3:1).map(c=>c.layout))
   return best.layout
 }

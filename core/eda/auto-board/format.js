@@ -60,7 +60,7 @@ export const mm = (x) => +(x * 0.0254).toFixed(4),
 import { createHash } from 'node:crypto';
 export function encodeBoard(
   original,
-  { pos = {}, labels = {}, paths = [], vias = [], marks = [], stripes = [], holes = [], width: w, height: h },
+  { pos = {}, lockedRefs = [], labels = {}, paths = [], vias = [], marks = [], stripes = [], holes = [], width: w, height: h },
 ) {
   const { head, refs } = original,
     rows = structuredClone(original.rows);
@@ -81,6 +81,7 @@ export function encodeBoard(
     if (h.type === 'COMPONENT' && pos[refs[h.id]]) {
       const [x, y, angle = 0] = pos[refs[h.id]];
       Object.assign(d, { x: m(x), y: m(y), angle });
+      if (lockedRefs.includes(refs[h.id])) d.locked = true;
     }
     if (h.type === 'ATTR' && d.key === 'Designator' && pos[d.value]) {
       const [x, y, angle = 0, size = 1] = labels[d.value] ?? [pos[d.value][0], pos[d.value][1] + 1.65, 0, 1];

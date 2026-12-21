@@ -17,7 +17,7 @@ test('live editor · pause, draw, switch layers, checkpoint isolation and return
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   const panel=fs.readFileSync('web/index.html','utf8').match(/<figure id="liveDesign"[\s\S]*?<\/figure>/)[0]
-  const files=['/js/drawing.js','/js/routing-editor.js','/js/viewport.js','/style.css','/routing-editor.css']
+  const files=['/js/placement-draft.js','/js/drawing.js','/js/routing-editor.js','/js/viewport.js','/style.css','/routing-editor.css']
   await page.route('**/*',route=>{
     const file=new URL(route.request().url()).pathname
     if(file==='/')return route.fulfill({contentType:'text/html; charset=UTF-8',body:'<!doctype html><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/routing-editor.css"><section data-view="workbench" style="position:absolute;inset:0;container-type:inline-size">'+panel+'</section>'})
@@ -31,7 +31,7 @@ test('live editor · pause, draw, switch layers, checkpoint isolation and return
       const pads=[[-6,0,'N'],[6,0,'N'],[3,2,'N'],[3,-2,'OTHER']].map(([x,y,net],i)=>({
         id:'P'+i,ref:'R'+i,x,y,w:.8,h:.8,net,layer:1,through:i===1,unavailable:i===2
       }))
-      const board={pads,width:20,height:10,revision:'rev-A',remainingNets:['N'],paths:[],vias:[]}
+      const board={parts:pads.map(({ref,x,y})=>({ref,x,y,rotation:0})),pads,width:20,height:10,revision:'rev-A',remainingNets:['N'],paths:[],vias:[]}
       const task={mode:'design',status:'running',canPause:true,id:'test-A'}
       const frame={type:'frame',geometry:{width:20,height:10,pads:[],paths:[],vias:[]},sequence:4,caption:'new'}
       window.sent=[]
@@ -39,6 +39,7 @@ test('live editor · pause, draw, switch layers, checkpoint isolation and return
       const api=async(path,body)=>{
         if(path.endsWith('/routing-editor')){
           if(!body)return board
+          if(body.moves){window.poses=body.moves;return {ok:true,message:'布局预检通过'}}
           sent.push(body)
           if(window.refuse)return {ok:false,message:'挡在前方',x:2,y:0}
           const manual=body.points.at(-1)[0]===6
@@ -74,6 +75,17 @@ test('live editor · pause, draw, switch layers, checkpoint isolation and return
   await $('[data-takeover]').click()
   await $('[data-route-editor] .route-pins').waitFor()
   assert.equal(await $('[data-route-from] option').count(),3)
+  await $('[data-arrange]').click()
+  await page.mouse.move(...await at(-6,0))
+  await page.mouse.down()
+  await page.mouse.move(...await at(-5,1),{steps:4})
+  await page.mouse.up()
+  await page.keyboard.press('r')
+  await $('[data-route-check]').click()
+  await page.waitForFunction(()=>window.poses)
+  assert.deepEqual(await page.evaluate(()=>window.poses),[{ref:'R0',x:-5,y:1,rotation:90}])
+  await $('[data-reset-part]').click()
+  await $('[data-arrange]').click()
   await page.keyboard.press('w')
   await page.mouse.click(...await at(-6,0))
   assert.equal(await $('[data-route-from]').inputValue(),'P0')

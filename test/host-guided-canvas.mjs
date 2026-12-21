@@ -38,6 +38,7 @@ export async function runCanvasHandoff({url,root,taskId,guide,editor}){
       return {body,sent:res.request().postDataJSON()}
     }
     await page.goto(url,{waitUntil:'domcontentloaded'})
+    await page.locator('#homeQueue > summary').click()
     await page.locator('#dock [data-id="'+taskId+'"] [data-jump]').click()
     await control('from').waitFor()
     assert.equal(await panel.getAttribute('data-job'),taskId)

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {distance} from '../../../web/js/geometry.js'
-import {routeBoard,LayoutConflict} from './router.js'
+import {routeBoard,LayoutConflict,ordinarySignal} from './router.js'
 import {checkLayout} from './measure.js'
 import {GuideError,middle,normalizeZone,zoneCheck} from './route-zone.js'
 
@@ -12,9 +12,22 @@ const segment=p=>({x1:p.a[0],y1:p.a[1],x2:p.b[0],y2:p.b[1]})
 const span=p=>Math.hypot(p.a[0]-p.b[0],p.a[1]-p.b[1])
 const matches=(layer,p)=>p.through||layer===(p.layer??1)
 
-export function captureEditor(layout){
+export function movableParts(layout,design){
+  if(!design||design.dip40||design.moduleFit||layout.dualRow)return
+  return design.parts.map(p=>{
+    const [x,y,rotation=0]=layout.pos[p.ref]
+    const edge=layout.footprints[p.ref]?.edge||p.edge
+    return {ref:p.ref,x,y,rotation,edge,locked:!!(p.fixed||p.locked),keepRotation:!!(p.keepRotation||edge)}
+  })
+}
+
+export function captureEditor(layout,design){
   const {pads,width,height,holes,footprintHoles,labels,plane,clearanceBoostMm,repairAvoid,profile}=layout
-  return {pads,width,height,holes,footprintHoles,labels,plane,clearanceBoostMm,repairAvoid,profile}
+  const paired=new Set(layout.diffPairs?.flatMap(p=>[p.pos,p.neg]))
+  const movableSignals=[...new Set(Object.values(pads).map(p=>p.net))].filter(n=>
+    ordinarySignal(n)&&
+    !paired.has(n)&&!layout.signalRules?.[n]&&!layout.driveNets?.includes(n))
+  return {parts:movableParts(layout,design),movableSignals,driveNets:layout.driveNets,driveFanout:layout.driveFanout,pads,width,height,holes,footprintHoles,labels,plane,clearanceBoostMm,repairAvoid,profile}
 }
 export function openEditor(checkpoint,revision){
   if(!checkpoint.editor)throw new GuideError('旧断点缺少焊盘信息，请恢复布线后重新暂停')
@@ -22,7 +35,7 @@ export function openEditor(checkpoint,revision){
   const {routedPaths:paths,routedVias:vias,remainingNets,branches=[],failure}=checkpoint
   const used=new Set(branches.map(b=>b.from))
   const issue=checkpoint.endpoints?.[0]
-  return {revision,width,height,remainingNets,paths,vias,holes,footprintHoles,
+  return {parts:!paths.length&&!vias.length&&!branches.length&&!checkpoint.routedNets?.length?checkpoint.editor.parts:undefined,revision,width,height,remainingNets,paths,vias,holes,footprintHoles,
     zones:branches.filter(b=>b.zone).map(b=>({...b.zone,net:b.net})),
     pads:Object.values(pads).map(({id,ref,num,x,y,w,h,layer,through,net})=>
       ({id,ref,num,x,y,w,h,layer:layer??1,through,net,unavailable:used.has(id)})),
@@ -103,11 +116,48 @@ function clear(board,existing,added){
   const at=first&&!first.net?(first.a||point(first)):second?.a??(second&&point(second))??first?.a??(first&&point(first))
   const reason=error[1]==='edge'?'距板边不足':error[2]==='via on pad'?'过孔与 '+error[1]+' 太近':
     '与 '+error[4]+' '+(error[5]||'孔槽')+' 间距仅 '+error[8]+' mm'
-  throw new GuideError((first?.net||'走线')+' '+error[0]+' '+reason,at,'GUIDE_CLEARANCE')
+  const issue=new GuideError((first?.net||'走线')+' '+error[0]+' '+reason,at,'GUIDE_CLEARANCE')
+  const movable=p=>paths.includes(p)||vias.includes(p)
+  const drawing=p=>added.paths.includes(p)||added.vias.includes(p)
+  if(movable(first)&&drawing(second))issue.blockedNet=first.net
+  if(movable(second)&&drawing(first))issue.blockedNet=second.net
+  throw issue
 }
 const signature=(paths,vias)=>stamp([paths.map(p=>[p.net,p.a,p.b,p.layer,p.width]),vias.map(v=>[v.net,v.x,v.y,v.diam,v.hole])])
 
 export async function planBranch(checkpoint,revision,guide,{signal}={}){
+  try{return await tryBranch(checkpoint,revision,guide,{signal})}
+  catch(conflict){
+    const net=conflict.blockedNet
+    const board=checkpoint.editor
+    if(!net||!board?.movableSignals?.includes(net)||!checkpoint.routedNets.includes(net)||
+      checkpoint.branches?.some(b=>b.net===net)||net===board.pads[guide.from]?.net)throw conflict
+    const victim=p=>p.net===net
+    const pads=Object.values(board.pads).filter(victim)
+    const old=checkpoint.routedPaths.filter(victim),holes=checkpoint.routedVias.filter(victim)
+    if(pads.length!==2||!old.length||[...old,...holes].some(p=>p.locked||p.manual||p.branch!=null||p.stitch))throw conflict
+    // Replace just this two-terminal automatic net in a private trial.
+    const clean={...checkpoint,routedPaths:checkpoint.routedPaths.filter(p=>!victim(p)),routedVias:checkpoint.routedVias.filter(p=>!victim(p))}
+    const {next,preview}=await tryBranch(clean,revision,guide,{signal})
+    const before={paths:next.routedPaths,vias:next.routedVias}
+    for(const [start,end] of [pads,[...pads].reverse()]){
+      try{
+        const extra=await routeBoard({...board,...before,onlyNet:net},
+          {branch:{start,end,width:Math.max(...old.map(p=>p.width))},signal,expandedLimit:140000,seenLimit:400000})
+        clear(board,before,extra)
+        checkChain({net,startLayer:extra.paths[0]?.layer,paths:extra.paths,vias:extra.vias},start,end)
+        const paths=[...before.paths,...extra.paths],vias=[...before.vias,...extra.vias]
+        if(checkLayout({...board,paths,vias}).errors.some(r=>r[0]==='open'&&r[1]===net))continue
+        const change={net,oldSegments:old.length,newSegments:extra.paths.length,viaDelta:extra.vias.length-holes.length}
+        return {next:{...next,routedPaths:paths,routedVias:vias,retryParams:{...next.retryParams,localChange:change}},
+          preview:{...preview,change,paths:[...preview.paths,...extra.paths],vias:[...preview.vias,...extra.vias],
+            message:preview.message+' · 只重排 '+net+'，线段 '+old.length+'→'+extra.paths.length+'，过孔变化 '+change.viaDelta}}
+      }catch(e){if(!(e instanceof GuideError||e instanceof LayoutConflict))throw e}
+    }
+    throw new GuideError(net+' 阻挡此处，局部绕行未通过，已保留原线路',[conflict.issue.x,conflict.issue.y],'GUIDE_BLOCKED')
+  }
+}
+async function tryBranch(checkpoint,revision,guide,{signal}={}){
   signal?.throwIfAborted()
   if(!guide||typeof guide!=='object'||!revision||guide.revision!==revision)
     throw new GuideError('布线断点已变化，请重新载入','', 'GUIDE_STALE')

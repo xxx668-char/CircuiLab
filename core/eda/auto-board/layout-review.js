@@ -137,6 +137,34 @@ export function widenPowerRoutes(model) {
   return changes;
 }
 
+// Geometry-only width candidates, not a current rating. Keep the centerlines,
+// all locks and all other nets. Roll back each conflicting segment, then
+// check the complete batch again before accepting it.
+export function widenDrivePaths(model){
+  if(!model.driveNets?.length||model.traceWidth||model.onlyNet||model.branches?.length)return []
+  const enabled=new Set(model.driveNets)
+  for(const {pos,neg} of model.diffPairs??[]){enabled.delete(pos);enabled.delete(neg)}
+  for(const p of model.paths)if(p.locked)enabled.delete(p.net)
+  const original=model.paths
+  if(!enabled.size||checkLayout(model).errors.length)return []
+  let paths=original
+  for(const width of [.6,.45,.35,.28,.22,.18]){
+    const trial=paths.map(p=>enabled.has(p.net)&&p.width<width?{...p,width}:p)
+    if(!trial.some((p,i)=>p!==paths[i]))continue
+    const report=checkLayout({...model,paths:trial})
+    for(const error of report.errors){
+      for(const id of [error[0],error[4]]){
+        if(typeof id!=='string'||!/^L\d+$/.test(id))continue
+        const index=Number(id.slice(1))
+        if(paths[index])trial[index]=paths[index]
+      }
+    }
+    if(!report.errors.length||!checkLayout({...model,paths:trial}).errors.length)paths=trial
+  }
+  model.paths=paths
+  return paths.flatMap((p,i)=>p===original[i]?[]:[{net:p.net,index:i,fromMm:original[i].width,toMm:p.width}])
+}
+
 const segIntersectsBox=({a:[x1,y1],b:[x2,y2]},{x,y,w,h})=>{
   const minX=x-w/2,maxX=x+w/2,minY=y-h/2,maxY=y+h/2
   const steps=Math.max(4,Math.ceil(Math.hypot(x2-x1,y2-y1)/0.2))
@@ -240,6 +268,10 @@ export function layoutReview(layout,design,geometry,bom=[]){
   for(const v of layout.vias)if(!v.stitch&&nets.has(v.net))nets.get(v.net).vias++
   const rows=Array.from(nets.values()).sort((a,b)=>b.lengthMm-a.lengthMm)
   for(const row of rows)row.lengthMm=round(row.lengthMm)
+  if(layout.driveNets?.length){
+    const drive=rows.filter(r=>layout.driveNets.includes(r.net))
+    if(drive.length)warnings.push('电机供电与输出最窄 '+round(Math.min(...drive.map(r=>r.minWidthMm)))+' mm。待核对堵转电流、铜厚、过孔和温升，尚未验证载流能力。')
+  }
   return {nets:rows,bypass,warnings,aesthetics:computeAesthetics(layout),minGapMm:Number.isFinite(geometry.clearanceMm)&&geometry.clearanceMm<100?round(geometry.clearanceMm):null,
     parts:bom.length,knownHeights:bom.filter(c=>Number.isFinite(c.heightMm)&&c.heightMm>0).length,
     modelLinks:bom.filter(c=>c.has3DModel).length}

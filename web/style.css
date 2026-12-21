@@ -46,11 +46,8 @@ header{margin-bottom:32px}
 .brand p{letter-spacing:.3px}
 .columns{display:grid;grid-template-columns:minmax(0,1.88fr) minmax(318px,1fr);gap:clamp(20px,3vw,46px)}
 .stack{display:flex;flex-direction:column;gap:24px}
-.panel,#dropzone,.composer,.task,.provider-card{background:var(--surface);border:1px solid var(--border);border-radius:12px}
-#dropzone{position:relative;isolation:isolate;overflow:hidden;padding:32px 4.6%;border:1px dashed color-mix(in srgb,var(--copper) 48%,var(--border));background:radial-gradient(ellipse at 84% 76%,color-mix(in srgb,var(--copper) 10%,transparent),transparent 60%),var(--surface)}
+.panel,.composer,.task,.provider-card{background:var(--surface);border:1px solid var(--border);border-radius:12px}
 .art{position:absolute;z-index:-1;color:var(--copper);width:51%;height:auto;right:0;top:50%;transform:translateY(-50%)}
-#dropzone button{margin:23px 9px 18px 0}
-#dropzone.drag{border-color:var(--blue)}
 .formats{font-size:12px;color:var(--muted)}
 #fixture{align-self:flex-start;margin:-17px 0 0}
 #fixture svg:last-child{width:13px}
@@ -891,18 +888,6 @@ button.primary:enabled:hover{
   border-color:color-mix(in srgb,var(--copper) 36%,var(--border));
   border-radius:999px;padding:2px 8px
 }
-#dropzone{
-  background:
-    radial-gradient(circle,color-mix(in srgb,var(--muted) 16%,transparent) .8px,transparent .8px) 0 0/18px 18px,
-    radial-gradient(ellipse at 85% 65%,color-mix(in srgb,var(--copper) 13%,transparent),transparent 58%),
-    linear-gradient(145deg,var(--surface-2) 0%,var(--surface) 100%);
-  box-shadow:var(--shadow-sm);
-  border-color:color-mix(in srgb,var(--copper) 44%,var(--border))
-}
-#dropzone:hover,#dropzone.drag{
-  border-color:var(--copper);
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--copper) 26%,transparent),var(--shadow-md)
-}
 .formats{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
 .formats span{
   padding:2px 7px;border-radius:5px;
@@ -1206,13 +1191,6 @@ dialog header{background:color-mix(in srgb,var(--up) 52%,var(--surface));border-
     radial-gradient(ellipse 70% 42% at 14% 0%,rgba(79,70,229,.055),transparent 70%),
     radial-gradient(ellipse 55% 40% at 88% 8%,rgba(194,94,30,.055),transparent 68%),
     var(--shell)
-}
-:root[data-theme=light] #dropzone{
-  background:
-    radial-gradient(circle,rgba(100,116,139,.18) .8px,transparent .8px) 0 0/18px 18px,
-    radial-gradient(ellipse at 85% 65%,rgba(194,94,30,.085),transparent 58%),
-    #FFFFFF;
-  border-color:rgba(194,94,30,.38)
 }
 :root[data-theme=light] .formats span{
   background:#F4F7FB;border-color:#D6DFEA;color:#475569
@@ -1554,3 +1532,156 @@ body.is-resizing{user-select:none;cursor:col-resize}
 .candidate-dialog::backdrop{background:#0c183854}
 .candidate-dialog form{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 .candidate-dialog>div{height:65vh;position:relative;overflow:hidden;touch-action:none}
+
+/* Right copilot vertical resizing, collapsible bottom dock & stream ergonomics */
+#copilotDrawer{gap:6px;padding:0 10px 10px;overflow:hidden}
+.copilot-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin:0 -10px 2px;padding:8px 10px;flex:none;
+  border-bottom:1px solid var(--border);
+  background:color-mix(in srgb,var(--up) 45%,var(--surface))
+}
+.copilot-head h3{margin:0;font-size:13px;gap:7px}
+.copilot-head-actions{display:flex;align-items:center;gap:4px}
+#copilotStreamToggle{
+  font-size:11px;padding:2px 8px;border-radius:6px;
+  border:1px solid var(--border);background:var(--surface);color:var(--muted)
+}
+#copilotStreamToggle:hover{color:var(--text);border-color:color-mix(in srgb,var(--blue) 45%,var(--border))}
+#copilotStreamToggle[aria-pressed=true]{
+  color:var(--blue);border-color:color-mix(in srgb,var(--blue) 52%,var(--border));
+  background:color-mix(in srgb,var(--blue) 12%,var(--surface))
+}
+.v1-hresizer{
+  position:relative;flex:none;height:12px;margin:-2px 0;
+  cursor:row-resize;display:flex;align-items:center;justify-content:center;
+  touch-action:none;user-select:none
+}
+.v1-hresizer>span,.hresizer-grip{
+  width:38px;height:3px;border-radius:99px;background:var(--border);
+  transition:background-color .15s var(--ease),width .15s var(--ease)
+}
+.v1-hresizer:hover>span,.v1-hresizer.is-dragging>span,
+.v1-hresizer:hover .hresizer-grip,.v1-hresizer.is-dragging .hresizer-grip{
+  width:54px;background:var(--blue)
+}
+.hresizer-btns{position:absolute;right:0;display:flex;gap:2px}
+.hresizer-btns button{
+  width:18px;height:16px;padding:0;font-size:10px;line-height:1;
+  border:1px solid var(--border);border-radius:4px;
+  background:var(--up);color:var(--muted);cursor:pointer
+}
+.hresizer-btns button:hover{color:var(--blue);border-color:var(--blue);background:var(--surface)}
+body.is-vresizing{user-select:none;cursor:row-resize}
+#localEditPanels{flex:none;max-height:32%;height:var(--local-edit-h,auto)}
+#localEditPanels:not(:has(article:not([hidden]))) + #localEditResizer{display:none}
+#copilotDrawer:has(#localEditPanels[style*="--local-edit-h"]) #localEditPanels{max-height:62%}
+#copilotDrawer:has(#copilotComposer[hidden]) #copilotBottomResizer{display:none}
+#copilotBottom{
+  flex:none;display:flex;flex-direction:column;gap:6px;
+  min-height:0;max-height:74%;height:var(--copilot-bottom-h,auto);overflow:hidden
+}
+#copilotBottom #contextChipBar{flex:none}
+#copilotBottom #copilotComposer{max-height:none;overflow:auto;flex:1 1 auto;min-height:0}
+#copilotBottom:has(#copilotComposer[hidden]){height:auto!important}
+#copilotDrawer[style*="--copilot-bottom-h"]:not([data-bottom-collapsed="true"]) #copilotComposer{
+  flex:1 1 auto;min-height:0;max-height:none;display:flex;flex-direction:column;overflow:auto
+}
+#copilotDrawer[style*="--copilot-bottom-h"]:not([data-bottom-collapsed="true"]) #copilotComposer .composer{
+  flex:1 1 auto;display:flex;flex-direction:column;min-height:0
+}
+#copilotDrawer[style*="--copilot-bottom-h"]:not([data-bottom-collapsed="true"]) #copilotComposer textarea{
+  flex:1 1 56px;min-height:44px;resize:none
+}
+#copilotDrawer[data-bottom-collapsed="true"] #copilotBottom{height:auto!important;gap:0}
+#copilotDrawer[data-bottom-collapsed="true"] #contextChipBar,
+#copilotDrawer[data-bottom-collapsed="true"] #copilotComposer{display:none!important}
+.copilot-bottom-restore{
+  height:28px;width:100%;font-size:11.5px;color:var(--muted);
+  background:var(--shell);border:1px dashed var(--border);border-radius:7px
+}
+.copilot-bottom-restore:hover{color:var(--blue);border-color:var(--blue);background:var(--up)}
+#stream{flex:1 1 0;min-height:80px;overflow:auto;padding-right:2px}
+#stream .task{padding:10px 11px;border-radius:10px}
+#stream .task-card-3col{gap:6px}
+#stream .task-col{padding:7px 9px}
+#copilotDrawer[data-bottom-collapsed="true"] .log-lines{max-height:clamp(220px,56vh,640px)}
+.design-log{
+  padding:8px 9px;border:1px solid var(--border);border-radius:8px;
+  background:color-mix(in srgb,var(--shell) 55%,transparent)
+}
+.log-switch button{border-radius:5px;background:var(--surface)}
+.log-lines li{border-bottom:1px solid var(--border)}
+.compare-results{background:color-mix(in srgb,var(--shell) 55%,transparent);border-radius:8px}
+.manual-pin{border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+
+:root[data-theme=light] .copilot-head{background:#F8FAFC}
+:root[data-theme=light] #copilotStreamToggle,
+:root[data-theme=light] .hresizer-btns button{background:#FFFFFF}
+:root[data-theme=light] .copilot-bottom-restore{background:#F4F7FB}
+:root[data-theme=light] .design-log,
+:root[data-theme=light] .compare-results{background:#F7F9FC}
+.hand-cost{width:min(780px,92vw);max-height:86vh;overflow:auto;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:0 18px;box-sizing:border-box}
+.hand-cost::backdrop{background:#11243a66}
+.hand-cost header,.hand-cost footer{position:sticky;z-index:1;background:inherit;display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 0}
+.hand-cost form{background:inherit}
+.hand-cost header{top:0;justify-content:space-between}
+.hand-cost footer{bottom:0}
+.hand-cost article,.hand-cost fieldset{padding:12px;border:1px solid var(--border);border-radius:10px;margin:10px 0;overflow-wrap:anywhere;min-width:0}
+.hand-cost p,.hand-cost label,.hand-cost output{font-size:13px;line-height:1.65;display:block;margin:4px 0}
+.hand-cost .cost-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.hand-cost .cost-fields input{display:block;width:100%;min-width:0;box-sizing:border-box}
+.hand-cost button{white-space:normal}
+
+.hand-cost .motor-values{grid-template-columns:repeat(3,minmax(0,1fr))}
+.hand-cost article summary{cursor:pointer;color:var(--muted)}
+
+/* Compact engineering launchpad */
+.home-shell.wrap{width:100%;max-width:none;padding:16px 3% 64px}
+.home-shell #dropzone{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 8px}
+.home-shell #dropzone b{margin-right:auto;font-size:15px;font-weight:600}
+.home-shell #dropzone button{margin:0;height:34px;padding:0 12px;font-size:13px;border-radius:8px;box-shadow:none}
+.home-shell #dropzone.drag{outline:2px dashed var(--blue);outline-offset:4px;border-radius:8px;background:color-mix(in srgb,var(--blue) 7%,transparent)}
+.home-center{max-width:780px;margin:clamp(36px,10vh,110px) auto 0}
+.home-center .brand{justify-content:center;gap:14px;margin-bottom:28px}
+.home-center .brand h1{margin:0}
+.home-center .brand small{font-size:11px;letter-spacing:0}
+.home-center>h3{margin:34px 0 14px;justify-content:space-between}
+.home-center>details{margin:18px 0;color:var(--muted)}
+.home-center summary{cursor:pointer}
+.home-center #fixture{margin:8px 0}
+.home-center #recent{grid-template-columns:1fr}
+.home-center .board-project .folder-row{display:none}
+.home-dialog{border:1px solid var(--border);border-radius:21px;background:var(--surface);box-shadow:0 10px 36px #1935540d}
+.home-dialog:has(textarea:focus){border-color:color-mix(in srgb,var(--blue) 50%,var(--border))}
+.home-center #launchComposer .composer{padding:18px;border:0;border-radius:21px;box-shadow:none}
+.home-center:has(#assistantThread:not([hidden])){margin-top:clamp(12px,3vh,32px)}
+.home-center:has(#assistantThread:not([hidden])) .brand{margin-bottom:16px}
+#assistantThread:not([hidden]) + #launchComposer .composer{border-radius:0 0 21px 21px;padding-top:12px}
+#assistantThread:not([hidden]) + #launchComposer textarea{height:74px;min-height:60px;max-height:24vh}
+#launchComposer textarea{min-height:105px;font-size:16px;border:0;background:none;resize:vertical;box-shadow:none}
+#launchComposer .actions{display:flex;gap:8px;flex-wrap:wrap}
+#launchComposer .actions select{background:var(--surface);border:0;font-size:13px;max-width:min(240px,55vw)}
+#launchComposer .run{margin-left:auto;min-width:50px;border-radius:11px}
+#launchComposer .advanced{border-top:1px solid var(--border);margin-top:10px;padding:8px 0 0}
+#launchComposer .advanced>*{margin:5px 6px 0 0;max-width:100%}
+.home-job{width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--border);display:flex;gap:12px;padding:14px 6px;align-items:center}
+.home-job span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.home-job small{flex:none;color:var(--muted)}
+.home-job:focus-visible,#launchComposer :focus-visible{outline:2px solid var(--blue)}
+@media(max-width:700px){.home-center{margin-top:35px}.home-shell #themeName{display:none}.home-center #launchComposer .composer{padding:12px}#launchComposer .actions{gap:4px}}
+
+#assistantThread{border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+#assistantThread .conversation-bar{display:flex;align-items:center;gap:8px;padding:12px 18px 4px}
+#assistantThread .conversation-bar strong{margin-right:auto;font-size:14px}
+#assistantThread .conversation-bar button{padding:5px 10px;font-size:12px}
+#assistantThread [role=log]{padding:4px 20px 16px;max-height:clamp(140px,calc(100dvh - 420px),560px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+#assistantThread .question:not(:first-child){margin-top:22px}
+#assistantThread .reply-meta{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;color:var(--muted);margin-top:6px}
+#assistantThread .reply-meta:empty{display:none}
+#assistantThread p{white-space:pre-wrap;line-height:1.75;user-select:text;color:var(--text)}
+#assistantThread .question{margin-left:auto;max-width:90%;width:fit-content;padding:9px 14px;background:var(--up);border-radius:14px}
+#assistantThread a,#assistantThread small{display:inline-block;margin:4px 12px 4px 0;font-size:12px}
+#assistantThread a{color:var(--blue)}
+
+.wire-row{display:grid;gap:6px;margin:12px 0;overflow-wrap:anywhere}.wire-row select{width:100%;min-width:0}

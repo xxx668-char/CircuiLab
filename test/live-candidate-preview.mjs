@@ -28,6 +28,7 @@ try{
   const errors=[],writes=[],verified=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.goto(url)
+  await page.locator('#homeQueue > summary').click()
   await page.locator('#dock [data-id="'+task.id+'"] [data-jump]').click()
   await page.locator('#stream [data-candidate]').first().waitFor()
   page.on('request',req=>{if(req.method()!=='GET'&&req.url().includes('/api/'))writes.push(req.method())})

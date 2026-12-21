@@ -24,7 +24,38 @@ export function shortlist(layouts,inputHash){
   }
 }
 
+export function engineeringMetrics(review,crossings){
+  return {rails:review.routes.filter(r=>r.role!=='回流').map(({net,minMm})=>({net,minMm})),crossings}
+}
+
 export function rankPassed(results){
-  return results.filter(x=>x.passed&&x.readback&&x.erc===0&&x.drcCount===0&&x.ratlineCount===0&&x.opens===0&&Number.isFinite(x.cost))
-    .sort((a,b)=>a.cost-b.cost||a.id.localeCompare(b.id))
+  const rows=results.filter(x=>x.passed&&x.readback&&x.erc===0&&x.drcCount===0&&x.ratlineCount===0&&x.opens===0&&Number.isFinite(x.cost))
+  // Only compare corresponding routes from this verified netlist. This is
+  // relative geometry, not an ampacity model or a substitute for DRC.
+  const best=new Map()
+  for(const row of rows)for(const {net,minMm} of row.engineering?.rails??[])
+    if(minMm>0)best.set(net,Math.max(minMm,best.get(net)??0))
+  const key=row=>{
+    const widths=new Map(row.engineering?.rails.map(p=>[p.net,p.minMm]))
+    const losses=[...best].map(([n,w])=>1-(widths.get(n)||0)/w)
+    return [row.preflight?.missing??0,Math.max(0,...losses),losses.reduce((a,b)=>a+b,0),row.engineering?.crossings??0,row.cost]
+  }
+  const keys=new Map(rows.map(r=>[r,key(r)]))
+  return rows.sort((a,b)=>{
+    const x=keys.get(a),y=keys.get(b)
+    for(let i=0;i<x.length;i++)if(Math.abs(x[i]-y[i])>1e-8)return x[i]-y[i]
+    return a.id.localeCompare(b.id)
+  })
+}
+
+export function explainChoice(winner,rows){
+  const compared=rows.filter(r=>r!==winner).map(r=>{
+    const diff=(a,b)=>((a-b)>0?'+':'')+Number((a-b).toFixed(3))
+    const changes=winner.engineering.rails.flatMap(p=>{
+      const prev=r.engineering.rails.find(q=>q.net===p.net)?.minMm
+      return prev===p.minMm?[]:[p.net+' '+(prev??'未知')+'→'+(p.minMm??'未知')+' mm']
+    })
+    return '对比 '+r.id+' · '+[...changes,'线长 '+diff(winner.lengthMm,r.lengthMm)+' mm','过孔 '+diff(winner.viaCount,r.viaCount),'器件下穿线 '+diff(winner.engineering.crossings,r.engineering.crossings)].join('，')
+  })
+  return ['优先减少物料缺项、关键网络相对缩窄和器件下穿线，再比较布局、线长和过孔。载流与采购成本待核',...compared].join('。')
 }

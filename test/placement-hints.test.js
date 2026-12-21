@@ -8,6 +8,70 @@ import {safeCleanup} from '../core/runtime/project-store.js'
 import {createHash} from 'node:crypto'
 import {createSkillRegistry} from '../core/ecosystem/skills.js'
 import {prepareEngineering} from '../server/engineering.js'
+import {savePlanning,readPlanning,repairReferences,patchComponent} from '../core/eda/auto-board/planning-repair.js'
+import {startServer} from '../server/index.js'
+
+test('unique auto designators preserve nets, anchors and reserved references',()=>{
+  const parts=[{ref:'J_PWR'},{ref:'C26',near:'J_PWR',pins:{1:'J_PWR'}},{ref:'J1'}]
+  assert.equal(repairReferences(parts)[0].ref,'J2')
+  assert.equal(parts[1].near,'J2')
+  assert.equal(parts[1].pins[1],'J_PWR')
+  assert.throws(()=>repairReferences([{ref:'J_PWR'},{ref:'J_PWR'}]),/重复/)
+  assert.throws(()=>repairReferences([{ref:'J_PWR',locked:true}]),/无效/)
+})
+
+test('resume sealed wiring, fix one part only, reject tampering and unrelated edits',async t=>{
+  const {workspace,parts,catalog}=scenario(t)
+  const input=structuredClone({parts})
+  delete input.parts[2].pins[2]
+  const identity=['task','project',1]
+  const hash=savePlanning(workspace,identity,{input,catalog,apiKey:'private'},structuredClone)
+  const draft=readPlanning(workspace,identity,hash)
+  assert.equal(draft.apiKey,undefined)
+  assert.throws(()=>readPlanning(workspace,['other'],hash),/不属于/)
+  let calls=0
+  const {design}=await prepareDesign({workspace,target:'jlc',prompt:'晶振',planningDraft:draft,
+    lookup:async()=>assert.fail('lookup repeated'),client:async({prompt})=>{
+      calls++
+      assert.ok(prompt.includes('FB1')&&!prompt.includes('OSC_OUT'))
+      return {design:{parts:[parts[2]]}}
+    }})
+  assert.equal(calls,1)
+  assert.deepEqual(design.parts.map(p=>p.pins),parts.map(p=>p.pins))
+  assert.throws(()=>patchComponent(input,'FB1',{parts}),/局部修复/)
+  fs.appendFileSync(path.join(workspace,'agent','planning-'+hash+'.json'),' ')
+  assert.throws(()=>readPlanning(workspace,identity,hash),/已变更/)
+})
+
+test('failed planning resumes once after restart without lookup or selection',async t=>{
+  const {workspace,catalog,parts}=scenario(t)
+  const options={dataDir:workspace,projectsRoot:path.join(workspace,'projects'),headless:true,lookup:async()=>assert.fail('lookup repeated')}
+  const dir=path.join(options.projectsRoot,'isolated')
+  for(const d of ['board','uploads','agent'])fs.mkdirSync(path.join(dir,d),{recursive:true})
+  const id='interrupted-1',projectId='draft-1',revision=1
+  const planningSeal=savePlanning(path.join(dir,'revisions','rev-001'),[id,projectId,1],
+    {catalog,input:{parts},options:{prompt:'检查晶振',requireApproval:true,webResearch:false}},structuredClone)
+  fs.writeFileSync(path.join(workspace,'tasks.json'),JSON.stringify([{id,projectId,revision,planningSeal,workspaceDir:dir,mode:'design',status:'failed',steps:[]}]))
+  const {url,server}=await startServer(options)
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const submit=()=>fetch(url+'/api/tasks',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({resumePlanning:id})})
+  const res=await submit()
+  const job=await res.json()
+  assert.equal(res.status,202,job.error)
+  assert.equal((await submit()).status,409)
+  for(let n=0;n<80;n++){
+    const state=await (await fetch(url+'/api/tasks/'+job.id)).json()
+    if(state.status==='awaiting_approval'){
+      assert.notEqual(state.workspaceDir,dir)
+      assert.equal(state.plan.routes.length,0)
+      await fetch(url+'/api/tasks/'+job.id+'/cancel',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+      return
+    }
+    if(state.status==='failed')assert.fail(state.error)
+    await new Promise(resolve=>setTimeout(resolve,25))
+  }
+  assert.fail('approval not reached')
+})
 
 test('planner requests contain the recorded stage-specific guidance, including topics below the top three',async t=>{
   const {workspace,parts,catalog}=scenario(t)
@@ -111,13 +175,14 @@ test('unusable soft target falls back to net placement without moving fixed coor
   assert.deepEqual([fb.near,fb.nearPin,fb.fixed,fb.x,fb.y,fb.rotation],[undefined,undefined,true,4,5,90])
 })
 
-test('bypass errors are reported together and identical invalid output stops early',async t=>{
+test('bypass errors are repaired together with no extra model round',async t=>{
   const {parts,calls,run}=scenario(t)
   parts[5].nearPin=2
   parts[6].nearPin=1
-  await assert.rejects(run(),/重复返回.*C3、C4 的 nearPin/)
-  assert.equal(calls.length,3)
-  assert.match(calls[2],/C3、C4 的 nearPin/)
+  const {design}=await run()
+  assert.equal(calls.length,2)
+  assert.deepEqual(design.parts.slice(5).map(p=>p.nearPin),['1','5'])
+  assert.deepEqual(design.parts.map(p=>p.pins),parts.map(p=>p.pins))
 })
 
 test('bad clock wiring and missing pin declarations remain hard failures',async t=>{
@@ -133,7 +198,7 @@ test('a signal pin on a rail is not a bypass anchor and an incomplete pin map ca
   const signal=scenario(t)
   signal.parts[0].pins[6]='3V3'
   signal.parts[5].nearPin=6
-  await assert.rejects(signal.run(),/C3 的 nearPin/)
+  assert.equal((await signal.run()).design.parts[5].nearPin,'1')
   const dual=scenario(t)
   delete dual.parts[1].pins[1]
   dual.parts[1].nets=['OSC_IN','OSC_OUT']
@@ -148,4 +213,53 @@ test('reordered JSON and changing prose do not consume a second identical retry'
     client:async()=>++calls===1?{queries:['MCU']}:{design:{summary:'重试'+calls,
       parts:parts.map(c=>calls===2?c:Object.fromEntries(Object.entries(c).reverse()))}}}),/重复返回.*晶振两端/)
   assert.equal(calls,3)
+})
+
+test('partial C26 decision preserves J2, rejects replay and cannot bypass approval',async t=>{
+  const {workspace,catalog,parts}=scenario(t)
+  Object.assign(parts[5],{ref:'C26',near:'U99'})
+  parts.push({ref:'J2',part:parts[6].part,pins:{1:'GND'}})
+  const options={dataDir:workspace,projectsRoot:path.join(workspace,'projects'),headless:true,lookup:async()=>assert.fail('lookup repeated')}
+  const dir=path.join(options.projectsRoot,'isolated')
+  for(const d of ['board','uploads','agent'])fs.mkdirSync(path.join(dir,d),{recursive:true})
+  const id='interrupted-1',projectId='draft-1',revision=1
+  const planningSeal=savePlanning(path.join(dir,'revisions','rev-001'),[id,projectId,1],
+    {catalog,input:{parts},options:{prompt:'检查晶振',requireApproval:true,webResearch:false}},structuredClone)
+  fs.writeFileSync(path.join(workspace,'tasks.json'),JSON.stringify([{id,projectId,revision,planningSeal,workspaceDir:dir,mode:'design',status:'failed',steps:[]}]))
+  const {url,server}=await startServer(options)
+  t.after(()=>{server.closeAllConnections();server.close()})
+  const submit=()=>fetch(url+'/api/tasks',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({resumePlanning:id})})
+  const res=await submit()
+  const job=await res.json()
+  assert.equal(res.status,202,job.error)
+  assert.equal((await submit()).status,409)
+  let first
+  const post=(op,body)=>fetch(url+'/api/tasks/'+job.id+'/'+op,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+  for(let n=0;n<80;n++){
+    const state=await (await fetch(url+'/api/tasks/'+job.id)).json()
+    if(state.status==='awaiting_approval'){
+      assert.notEqual(state.workspaceDir,dir)
+      const b=state.wiringReview
+      assert.ok(b)
+      assert.equal((await post('approve',{})).status,409)
+      if(!first){
+        assert.deepEqual(b.issues.map(v=>v.ref),['C26','J2'])
+        first={hash:b.hash,picks:[{index:0,choice:0}]}
+        assert.equal((await post('wiring-review',{...first,picks:[...first.picks,{index:1,choice:999}]})).status,409)
+        assert.equal((await post('wiring-review',first)).status,200)
+        continue
+      }
+      assert.deepEqual(b.issues.map(v=>v.ref),['J2'])
+      assert.equal((await post('wiring-review',first)).status,409)
+      const recovered=readPlanning(path.join(state.workspaceDir,'revisions','rev-001'),[job.id,state.projectId,1],state.planningSeal)
+      assert.equal(recovered.input.parts[5].near,'U1')
+      assert.deepEqual(recovered.input.parts[5].pins,parts[5].pins)
+      assert.deepEqual(recovered.input.parts.at(-1).pins,{1:'GND'})
+      await fetch(url+'/api/tasks/'+job.id+'/cancel',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+      return
+    }
+    if(state.status==='failed')assert.fail(state.error)
+    await new Promise(resolve=>setTimeout(resolve,25))
+  }
+  assert.fail('approval not reached')
 })

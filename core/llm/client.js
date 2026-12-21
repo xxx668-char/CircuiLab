@@ -1,3 +1,4 @@
+import {effortFor,usageFields} from './effort.js'
 import {flash,pro,officialModels,deepseekOrigin,officialDeepSeek,normalizeDeepSeekModel} from './deepseek.js'
 import {accountStatus,cliInvoke,listCliModels} from './cli-client.js'
 import {invokeStructuredStep,readCompletion,schema} from './protocol.js'
@@ -85,7 +86,7 @@ function config(opts){
     if(opts[field]!=null&&typeof opts[field]!=='string')throw Error('模型配置格式无效')
   }
   const model=opts.model?.trim()||p.model
-  const reasoningEffort=opts.reasoningEffort||'medium'
+  const reasoningEffort=opts.reasoningEffort==='auto'?'low':opts.reasoningEffort||'medium'
   if(!['low','medium','high'].includes(reasoningEffort))throw Error('思考强度无效')
   if(p.group==='cli-account')return {p,id:p.id,model,reasoningEffort}
   const url=new URL(opts.baseUrl||p.baseUrl)
@@ -134,11 +135,22 @@ export async function listModels(opts){
 }
 
 const system='仅分析所给数据，不调用外部命令。用中文回复。'
-async function complete(c,{prompt,promptPrefix='',signal,workspace,onDelta,images=[],fetchImpl=globalThis.fetch,responseSchema=schema,probe=false},tier){
+async function complete(c,ctx,tier){
+  const usage={}
+  const done=ctx.meter?.start({stage:ctx.stage||ctx.role||'chat',provider:c.p.id,
+    effort:c.native||c.id==='gemini-cli'?'unconfirmed':c.reasoningEffort||'default',
+    format:tier||'text',retry:!!ctx.retry||!!tier&&tier!=='tools'})
+  try{
+    const result=await send(c,{...ctx,onUsage:data=>Object.assign(usage,usageFields(data))},tier)
+    done?.(true,usage)
+    return result
+  }catch(e){done?.(false,usage);throw e}
+}
+async function send(c,{onUsage,prompt,promptPrefix='',signal,workspace,onDelta,chat=false,images=[],fetchImpl=globalThis.fetch,responseSchema=schema,probe=false},tier){
   if(!c.model)throw Error('请先设置模型名称')
   const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(responseSchema):'')
   const text=promptPrefix+instruction+'\n'+prompt
-  if(c.id)return cliInvoke({...c,probe,responseSchema:tier?responseSchema:undefined,prompt:text+(tier&&tier!=='tools'?'\n上次响应无效。仅输出单个完整 JSON 对象，必须提供字符串 summary，不使用 Markdown。':''),signal,workspace,onDelta})
+  if(c.id)return cliInvoke({...c,probe,chat,responseSchema:tier?responseSchema:undefined,prompt:text+(tier&&tier!=='tools'?'\n上次响应无效。仅输出单个完整 JSON 对象，必须提供字符串 summary，不使用 Markdown。':''),signal,workspace,onDelta})
   const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?promptPrefix+prompt:text}]}
   if(images.length){
     const user=body.messages[0]
@@ -152,13 +164,13 @@ async function complete(c,{prompt,promptPrefix='',signal,workspace,onDelta,image
   }
   if(c.native){
     body.system=instruction
-    body.max_tokens=tier?8192:64
+    body.max_tokens=tier||chat?8192:64
     if(tier==='tools'){
       body.tools=[{name:'engineering_result',input_schema:responseSchema}]
       body.tool_choice={type:'tool',name:'engineering_result'}
     }
   }else{
-    if(tier&&c.reasoningEffort)body.reasoning_effort=c.reasoningEffort
+    if((tier||chat)&&c.reasoningEffort)body.reasoning_effort=c.reasoningEffort
     if(tier==='tools'){
       body.tools=[{type:'function',function:{name:'engineering_result',parameters:responseSchema}}]
       body.tool_choice='required'
@@ -167,7 +179,7 @@ async function complete(c,{prompt,promptPrefix='',signal,workspace,onDelta,image
   }
   const response=await fetchImpl(c.base+(c.native?'/messages':'/chat/completions'),
     {method:'POST',headers:c.headers,body:JSON.stringify(body),redirect:'error',signal})
-  return readCompletion(response,onDelta)
+  return readCompletion(response,onDelta,{chat,onUsage})
 }
 
 export async function testConnection(opts,context){
@@ -240,6 +252,22 @@ function safeDeltas(emit,keys){
   }
 }
 
+export async function askText(opts,context){
+  const c=config(effortFor(opts,"chat")),keys=collectSensitiveKeys(opts,context.providerStore)
+  const explicitlySent=!c.native&&c.id!=='gemini-cli'&&c.reasoningEffort
+  context.onRoute?.({model:redact(c.model,keys),effortLabel:explicitlySent?'请求'+({low:'低',medium:'中',high:'高'})[explicitlySent]+'档':'实际档位未确认'})
+  const stream=safeDeltas(context.onDelta,keys)
+  let sent=false
+  const emit=chunk=>{if(chunk){sent=true;(stream??context.onDelta)?.(chunk)}}
+  const result=await complete(c,{...context,chat:true,onDelta:emit})
+  stream?.()
+  if(!sent){
+    const text=result?.choices?.[0]?.message?.content??result
+    if(typeof text!=='string'||!text.trim())throw Error('模型没有返回正文')
+    context.onDelta?.(redact(text,keys))
+  }
+}
+
 export async function ask(opts,context){
   const role=context.role||'planner',store=snapshot(context.providerStore)
   const primary=resolveRoleOptions(opts,role,{store})
@@ -248,15 +276,16 @@ export async function ask(opts,context){
   const describe=(o,c)=>redact({provider:c.p.id,model:c.model,label:o.label||c.p.name},keys)
   const stream=safeDeltas(context.onDelta,keys)
   const onDelta=stream??context.onDelta
-  const invoke=c=>invokeStructuredStep(({tier})=>complete(c,{...context,signal,onDelta},tier),
+  const invoke=(c,retry=context.retry)=>invokeStructuredStep(({tier})=>complete(c,{...context,signal,onDelta,retry},tier),
     {signal,reasoningEffort:c.reasoningEffort,onRetry:context.onRetry,shouldFailover:fallback?isFailoverEligible:undefined})
-  const c=config(primary),from=describe(primary,c)
+  const c=config(effortFor(primary,context.stage)),from=describe(primary,c)
   context.onRoute?.({role,...from})
   try{return await invoke(c)}
   catch(error){
-    if(!fallback||!isFailoverEligible(error,signal))throw error
-    const backup=config(fallback),to=describe(fallback,backup)
+    if(error.budget||!fallback||!isFailoverEligible(error,signal))throw error
+    const backup=config(effortFor(fallback.provider?.endsWith('-cli')&&opts.reasoningEffort==='auto'
+      ?{...fallback,reasoningEffort:'auto'}:fallback,context.stage)),to=describe(fallback,backup)
     context.onFailover?.({from,to,reason:redact(error.message||'模型请求失败',keys)})
-    return await invoke(backup)
+    return await invoke(backup,true)
   }finally{stream?.()}
 }

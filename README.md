@@ -61,6 +61,10 @@ See the [v1 schemas and examples](docs/PCB_AGENT_CONTRACT.md) and [Harness scaff
 
 ## Status
 
+The development branch combines chat history and input on the home page. Press **Enter** to send and **Shift + Enter** for a new line. The assistant supports adaptive reasoning effort and selective wiring review. See the [Windows verification report](docs/home-agent/verification.zh-CN.md) for test results and remaining hardware checks.
+
+The development build supports a placement checkpoint before routing, a locked handoff to the router and a local comparison history. The history only prioritizes previously checked strategies. Every candidate still needs a fresh check. [Workflow and test scope](docs/PCB_COMPLEX_ROUTING_PLAN.zh-CN.md).
+
 The development branch adds stage-specific hardware checklists, review of electrical changes and a JLCEDA Pro layout comparison mode. [Verification notes](docs/CHECKLIST_AND_COMPARISON.md) distinguish real native checks from offline tests and list unresolved checks.
 
 **Development snapshot v0.9.2.** This branch adds per-revision drawing history, compact and detailed progress views, a pin-to-net review table, guided routing and automatic outline comparison. See the [layout and routing verification report](docs/LAYOUT_AND_HANDOFF_VERIFICATION.md) for the native checks and remaining limits. The portable download above is still v0.7.7.
@@ -113,6 +117,8 @@ DeepSeek 官方配置只保留最新 Flash，使用官方模型 ID `deepseek-fla
 - **免密钥试跑**：分别打开两份示例板，在「交付与 DFM」中检查线宽：正常板 0.20 mm 通过，偏细板 0.10 mm 不通过。关闭原生 Gerber 和 STEP 选项后可以导出本地报告。详见[示例说明](examples/circuilab-kicad-demo/)。
 
 [v0.7.7 干净 Windows 验收报告](docs/V077_CLEAN_WINDOWS_VERIFICATION.md)记录公开 ZIP 的下载和校验、两块示例板的 DFM 结果与免密钥报告导出。
+
+开发版首页将聊天记录和输入框放在一起。首页和 AI 副驾均可用 **Enter 发送**、**Shift + Enter 换行**。中文输入法选词不会发送。详情见[工程助手与验收记录](docs/home-agent/verification.zh-CN.md)。
 
 从启动台发起「模块设计」会自动切换到工作台。任务中按「暂停画板」，等当前安全步骤结束后可留空继续，或输入补充要求重新规划。重画保留草稿，新增模型调用可能消耗额度。若进程中断，请从失败任务「取回需求并修改」后核对附件及设置再提交。
 
@@ -194,7 +200,10 @@ Windows 下，有密钥的供应商配置在下次保存时由当前系统账户
 
 - 在“设置 → EDA 与扩展 → 预置硬件 MCP 套件”点击“一键启用”安装本地只读 `circuilab-ee-calc`。自动测试后显示延迟与六个工具名，可计算 IPC-2221 载流线宽、差分阻抗、E24 分压、RC 滤波、LDO 温升和查询常用基础库料号。
 
-- 在“设置 → EDA 与扩展”查看和启停七项内置 Hardware Skills，包括 STM32 最小系统、USB-C 电源树、运放调理与 ADC 前端、CAN 与 RS485 工业总线、电机驱动与 H 桥、嘉立创生产与贴片、竞赛硬件审板。可用 Markdown 新建 Skill，保存在当前工程总目录的 `.circuilab/skills/<id>/SKILL.md`。简要列表保留前三项，展开“知识依据”可查看各阶段匹配、装入、缩短和省略的条目。检查清单只提供参考，工程验收以工具实测为准。
+- 在“设置 → EDA 与扩展”查看和启停八项内置 Hardware Skills，包括 STM32 最小系统、USB-C 电源树、运放调理与 ADC 前端、CAN 与 RS485 工业总线、电机驱动与 H 桥、嘉立创生产与贴片、竞赛硬件审板、PCB 布局布线与手焊成本预审。可用 Markdown 新建 Skill，保存在当前工程总目录的 `.circuilab/skills/<id>/SKILL.md`。简要列表保留前三项，展开“知识依据”可查看各阶段匹配、装入、缩短和省略的条目。检查清单只提供参考，工程验收以工具实测为准。
+- 嘉立创转板并通过原生检查和回读后，在任务详情点击「核算采购与手焊成本」。默认 5 块，按料号合并用量，填写工艺、日期和库存后再录入报价。未知项留空，已包含的费用填 0。几何推荐、人工复核与成本排名各自独立。[手焊预审与使用限制](docs/PCB_COST_PLAN.zh-CN.md)
+- 在“模块设计”选择「布局后等我接手」，可在第一条线前拖动器件，按 R 旋转，按住 Alt 精调。板边接口沿边移动，原锁定器件不可改动。「预检」核对封装和受影响网络。「锁定后手绘」先保存到新修订，再选同网焊盘手绘或指定区域。「交还 AI」继续自动布线。交还时保留整份已审布局，手动调整或锁定的位号也写入嘉立创原生锁定属性。
+- 多方案按通过校验的真实关键线路比较。复用记录仅保留在本机，可选「多方案 · 停用经验」跳过本次读写。详见[常规复杂板接管与验收](docs/PCB_COMPLEX_ROUTING_PLAN.zh-CN.md)。
 - 在“模块设计”选择嘉立创专业版。默认综合选优，可选工程质量优先、紧凑优先或多方案。多方案共用一次转板结果，最多补搜两轮，串行验证至多三个不同布局，额外重试共用三次。通过后可以分开查看候选的只读 3D。详见[验收记录](docs/CHECKLIST_AND_COMPARISON.md)。
 - 在同一页面添加本地 stdio MCP 服务，填写启动命令、参数和可选环境变量，点击“测试连接”发现工具并测量耗时。默认按只读服务处理。测试和调用会启动本机进程，只添加可信命令。配置与环境变量以明文存入数据目录的 `mcp-servers.json`。
 - 模块设计任务会按报告显示差分对、缝合过孔和 DRC 自修复次数。嘉立创布局布线初次检查失败后最多重试三次，过程记录在 `agent/drc-repair-log.json`。

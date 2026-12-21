@@ -1,3 +1,4 @@
+import {placementDraft} from './placement-draft.js'
 // The live canvas is a viewport onto one immutable routing checkpoint. Browser
 // gestures describe a branch. Only the server may check and accept copper.
 const round=n=>Math.round(n*1e7)/1e7
@@ -99,7 +100,7 @@ function markup(panel){
       '</div>'+
       '<div class="route-dock">'+
         '<div class="route-tools">'+
-          '<button data-route-wire title="选择焊盘或定折点，按住 Shift 切换拐角">走线 W</button>'+
+          '<button data-draw-after hidden>锁定后手绘</button><button data-arrange hidden>调整布局</button><button data-rotate hidden>旋转 R</button><button data-lock hidden>锁定</button><button data-reset-part hidden>还原此件</button><button data-route-wire title="选择焊盘或定折点，按住 Shift 切换拐角">走线 W</button>'+
           '<button data-route-via title="在末端打过孔并换层，按 V 可在光标处打孔">过孔 V</button>'+
           '<button data-route-undo title="撤销上一步 Backspace">撤销</button>'+
           '<button data-route-cancel title="清除这条草稿 Esc">取消</button>'+
@@ -136,6 +137,31 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     const p=target(),a=session?.guide?.points.at(-1)
     return p&&a&&same(a,[p.x,p.y])&&(p.through||(p.layer||1)===a[2])
   }
+  const drawAfter=get('[data-draw-after]')
+  drawAfter.onclick=()=>submit(true,true)
+  const arrange=get('[data-arrange]'),rotate=get('[data-rotate]'),lock=get('[data-lock]'),reset=get('[data-reset-part]')
+  function refreshParts(){
+    const s=session,d=s.placement
+    s.guide=d.moves.length?{revision:s.board.revision,moves:d.moves}:null
+    s.preview=s.issue=s.checked=null
+    s.frame=checkpointFrame(d.image)
+    update();refresh()
+  }
+  arrange.onclick=()=>{
+    if(session.placement){
+      if(session.placement.moves.length&&!confirm('放弃未交还的布局调整？'))return
+      session.placement=null;session.frame=checkpointFrame(session.board)
+      change();refresh()
+    }else{
+      session.placement=placementDraft(session.board)
+      session.tool='arrange'
+      refreshParts()
+    }
+  }
+  rotate.onclick=()=>{session.placement.lock(true);refreshParts()}
+  lock.onclick=()=>{session.placement.lock();refreshParts()}
+  reset.onclick=()=>{session.placement.undo();refreshParts()}
+  const point=e=>boardPoint(surface,session.board,e.clientX,e.clientY)
   function showNotice(message,retry=false){
     take.hidden=false;notice.textContent=message
     pause.hidden=!retry
@@ -216,7 +242,24 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
   }
   function update(rebuild=false){
     const s=session,g=s.guide,p=selected(),boxed=s.tool==='zone'
+    const d=s.placement
+    arrange.hidden=!s.board.parts?.some(p=>!p.locked)
+    arrange.disabled=!!s.busy||!!s.box||!!g&&!d
+    arrange.textContent=d?'回到走线':'调整布局'
+    for(const el of [rotate,lock,reset,drawAfter])el.hidden=!d
+    for(const el of [wire,via,zoneBtn,undo,cancel,get('.route-pins')])el.hidden=!!d
     panel.dataset.route=s.tool
+    if(d){
+      const part=d.selected
+      lock.disabled=reset.disabled=!!s.busy||!part||part.locked
+      rotate.disabled=lock.disabled||part.keepRotation
+      drawAfter.disabled=check.disabled=handoff.disabled=!!s.busy||!d.moves.length||d.moving
+      status.dataset.level=s.issue?'error':s.checked?'ok':'draft'
+      status.textContent=s.busy||s.issue?.message||s.checked||(!part?'拖动器件 · R 旋转 · Alt 精调 · 交还后锁定整份布局':
+        part.ref+(part.locked?' · 固定位置':' · 已调整 '+d.moves.length+' 件')+' · 关联 '+d.nets.join('、'))
+      invalidate()
+      return
+    }
     if(rebuild){
       from.value=p?.id||''
       to.replaceChildren(...s.pads.filter(q=>p&&p.net===q.net&&p.id!==q.id).map(q=>new Option(q.id,q.id)))
@@ -372,6 +415,10 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     if(session.busy||session.box)return true
     e.preventDefault()
     if(document.activeElement?.matches('textarea,select,input'))document.activeElement.blur()
+    if(session.placement){
+      if(session.placement.down(point(e)))panel.setPointerCapture(e.pointerId)
+      update();return true
+    }
     const h=cursor(e)
     if(session.tool==='zone'){
       if(!h.inside){reject('请从板框内开始拖动');return true}
@@ -383,6 +430,7 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
   }
   function move(e){
     if(!active()||session.busy)return
+    if(session.placement?.moving){session.placement.move(point(e),e.altKey);refreshParts();return}
     session.hover=!session.box&&e.target.closest('[data-route-editor],.zoom-drawing')?null:cursor(e)
     invalidate()
   }
@@ -391,6 +439,7 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     return {mode:mode.value,layer:+layer.value,x1:Math.min(x,h.x),x2:Math.max(x,h.x),y1:Math.min(y,h.y),y2:Math.max(y,h.y)}
   }
   function up(e){
+    if(session?.placement?.moving){session.placement.end(e.type!=='pointerup');refreshParts();return}
     if(!active()||session.box?.id!==e.pointerId)return
     const h=cursor(e),zone=region(h)
     session.box=null
@@ -406,6 +455,7 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     if(!active()||!panel.isConnected||!panel.getClientRects().length||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||
       e.target.isContentEditable||e.target.closest?.('input,textarea,select')||document.querySelector('dialog[open]'))return
     const k=e.key.toUpperCase()
+    if(session.placement){if(k==='R'&&!e.repeat){e.preventDefault();rotate.click()}return}
     if(!['W','V','B','BACKSPACE','ESCAPE'].includes(k))return
     e.preventDefault();e.stopImmediatePropagation()
     if(e.repeat||session.busy)return
@@ -419,7 +469,7 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     }
   },true)
 
-  async function submit(resume){
+  async function submit(resume,pauseBeforeCopper=false){
     const s=session
     if(s.busy)return
     const root='tasks/'+s.id
@@ -433,11 +483,12 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
       if(s!==session)return
       if(!res.ok){reject(res.message||'预检未通过，请调整草稿',res);return}
       s.preview=res
+      if(res.board){s.frame=checkpointFrame(res.board);refresh()}
       const auto=res.paths?.some(p=>!p.manual)
       s.checked=(res.message||'预检通过 · 仍需整板检查')+(auto?' · 虚线为 AI 试走':'')
-      if(!resume)return
+      if(!resume||res.change&&!reviewed){if(res.change)s.checked+=' · 再点交还确认';return}
       s.busy='正在交还 AI…';update()
-      const job=await api(root+'/resume-routing',{guide:s.guide,live:true})
+      const job=await api(root+'/resume-routing',{guide:s.guide,live:true,...(pauseBeforeCopper?{pauseBeforeCopper}: {})})
       try{sessionStorage.removeItem(draftKey(s))}catch{}
       if(s!==session&&!(task?.id===s.id&&!session))return
       s.sent=true
@@ -471,6 +522,13 @@ export function createRoutingEditor(panel,canvas,{api,onPaused,onHandoff,refresh
     function ring(x,y,r,color){
       ctx.strokeStyle=color;ctx.lineWidth=3/scale
       ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.stroke()
+    }
+    if(session.placement){
+      const d=session.placement,marked=new Set(d.moves.map(p=>p.ref))
+      for(const p of (preview?.board||d.image).pads){
+        if(marked.has(p.ref)||d.selected?.ref===p.ref)ring(p.x,p.y,Math.max(p.w,p.h)/2+3/scale,d.selected?.ref===p.ref?'#fdda64':'#66ffb9')
+      }
+      ctx.restore();return
     }
     function boxAt(z){
       const color=zoneColors[z.mode]||zoneColors.must

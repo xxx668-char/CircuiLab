@@ -105,7 +105,7 @@ export function normalizeProbeModel(id, model) {
   }
   return model
 }
-export function buildCliArgs({ id, model, reasoningEffort = 'medium', probe = false, schemaFile, printPrompt }) {
+export function buildCliArgs({ id, model, chat=false, reasoningEffort = 'medium', probe = false, schemaFile, printPrompt }) {
   const effectiveModel = probe ? normalizeProbeModel(id, model) : model
   const effectiveEffort = probe ? 'low' : reasoningEffort
   if (id === 'agy-cli') {
@@ -142,7 +142,7 @@ export function buildCliArgs({ id, model, reasoningEffort = 'medium', probe = fa
     '--approval-mode',
     'plan',
     '-p',
-    probe ? 'Reply OK only.' : '思考强度 ' + effectiveEffort + '。仅根据标准输入返回 JSON。',
+    probe ? 'Reply OK only.' : chat ? '只用正文回答，不调用工具。' : '思考强度 ' + effectiveEffort + '。仅根据标准输入返回 JSON。',
   ]
 }
 // Codex rejects open objects and optional fields in --output-schema before it
@@ -159,7 +159,7 @@ export function acceptsStrictOutput(schema){
   if(schema.anyOf&&!schema.anyOf.every(acceptsStrictOutput))return false
   return true
 }
-export async function cliInvoke({ id, model, reasoningEffort = 'medium', probe = false, responseSchema, signal, workspace, prompt, onDelta }) {
+export async function cliInvoke({ id, model, chat=false, reasoningEffort = 'medium', probe = false, responseSchema, signal, workspace, prompt, onDelta }) {
   const cli = detectCli(id)
   if (!cli) throw Error('未检测到所选命令行工具')
   if (id === 'agy-cli') {
@@ -184,7 +184,7 @@ export async function cliInvoke({ id, model, reasoningEffort = 'medium', probe =
       printPrompt = '请阅读并严格按工作区文件 ' + path.basename(tmpFile) + ' 中的全部指令执行，仅返回所需结果。'
       cwd = baseDir
     }
-    const args = buildCliArgs({ id, model, reasoningEffort, probe, schemaFile, printPrompt })
+    const args = buildCliArgs({ id, model, chat, reasoningEffort, probe, schemaFile, printPrompt })
     const cleanup = () => {
       safeCleanup(tmpFile)
       safeCleanup(schemaFile)
@@ -195,8 +195,8 @@ export async function cliInvoke({ id, model, reasoningEffort = 'medium', probe =
     proc.stderr.setEncoding('utf8').on('data', (s) => { diagnostic = (diagnostic + s).slice(-2000) })
     proc.on('error', (e) => { cleanup(); reject(e) }).on('close', (code) => {
       cleanup()
-      const hint = /quota|rate.limit|429/i.test(diagnostic) ? '额度或频率受限' : /unauthorized|login|401|403/i.test(diagnostic) ? '账号登录或权限异常' : /timeout|timed.out/i.test(diagnostic) ? '请求超时' : '请检查登录状态与模型权限'
-      code ? reject(Object.assign(Error('命令行调用失败，' + hint), { code: 'CLI_EXIT', exitCode: code })) : resolve(out)
+      const hint = /quota|rate.limit|429|usage.limit/i.test(diagnostic) ? '额度或频率受限' : /unauthorized|login|401|403/i.test(diagnostic) ? '账号登录或权限异常' : /timeout|timed.out/i.test(diagnostic) ? '请求超时' : /stream disconnected|connection reset|network|connect error/i.test(diagnostic)?'网络连接中断':/context length|too large|exceeds.*limit/i.test(diagnostic)?'输入过长': '请检查登录状态与模型权限'
+      code ? reject(Object.assign(Error('命令行调用失败，' + hint), { code: 'CLI_EXIT', exitCode: code, status:hint.includes('额度')?429:hint.startsWith('账号')?401:undefined })) : resolve(out)
     })
     if (id === 'agy-cli') proc.stdin.on('error', () => {}).end()
     else proc.stdin.on('error', () => {}).end(probe ? 'OK' : prompt)

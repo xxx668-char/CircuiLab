@@ -159,7 +159,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     let sequence=0
     const controller = new AbortController(), signal = controller.signal
     const {attachments:files=[],metrics,request}=meta
-    const state = clean({id,title:meta.title||'工程任务',boardId:meta.boardId,mode:meta.mode,scope:meta.scope,
+    const state = clean({id,reasoningEffort:meta.reasoningEffort,title:meta.title||'工程任务',boardId:meta.boardId,mode:meta.mode,scope:meta.scope,
       canPause:meta.mode==='design',canSteer:meta.canSteer===true,requireApproval:meta.requireApproval===true,attachments:files.map(a=>a.info),
       created:Date.now(),status:'queued',progress:0,steps:[],output:''})
     const root=typeof projectsRoot==='function'?projectsRoot():projectsRoot
@@ -234,7 +234,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const {id,title,mode,workspaceDir,projectId,revision,created}=state
       store.saveTask(clean({id,title,mode,workspaceDir,projectId,revision,created,ended:Date.now(),
         progress:state.progress,status:'failed',interrupted:true,steps:state.steps,output:'',error:'上次任务未正常结束，请检查需求并重新提交。',
-        checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,guided:state.guided,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
+        reasoningEffort:state.reasoningEffort,modelSends:state.modelSends,planningSeal:state.planningSeal,checkpoint:state.checkpoint,layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,guided:state.guided,retryPrompt:[request,state.note].filter(Boolean).join('\n')}))
     }
     recoverable()
     const trace=[]
@@ -247,8 +247,33 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       const {output,...record}=state
       save('project.circuilab.json',record)
     }
-    const context={id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
+    const context={experienceDir:dataDir,id,workspace,projectId:state.projectId,revision,revisionDir,recent,signal,emit,clean,
       images:files.flatMap(a=>a.visionInputs??[]),withEdaLock:fn=>withEdaLock(fn,signal)}
+    context.onWiringReview=async(batch,apply)=>{
+      signal.throwIfAborted()
+      const gate=Promise.withResolvers()
+      job.choose=body=>{
+        const selected=apply(body)
+        delete job.choose
+        gate.resolve(selected)
+      }
+      signal.addEventListener('abort',gate.resolve,{once:true})
+      try{
+        emit('plan',{status:'awaiting_approval',canPause:false,wiringReview:batch})
+        const next=await gate.promise
+        signal.throwIfAborted()
+        emit('resume',{status:'running',wiringReview:null})
+        return next
+      }finally{
+        delete job.choose
+        signal.removeEventListener('abort',gate.resolve)
+      }
+    }
+    context.recordPlanningCheckpoint=seal=>{
+      signal.throwIfAborted()
+      state.planningSeal=seal
+      recoverable()
+    }
     context.recordRoutingCheckpoint=(seal,failure=null)=>{
       state.routingSeal=seal
       const code=failure?.failureCode||failure?.code
@@ -271,6 +296,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       recoverable()
     }
     job.pause=()=>emit('pause-request',{pauseRequested:true})
+    context.requestLayoutPause=job.pause
     context.isRoutingPauseRequested=()=>state.pauseRequested
     context.isViewingRoutes=()=>job.listeners.size>0
     context.confirmChanges=async(review,evaluate)=>{
@@ -525,6 +551,11 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(!j?.controller||j.controller.signal.aborted||!j.state.canPause||j.state.pauseRequested||j.state.status!=='running')return false
       j.pause()
       return true
+    },
+    chooseWiring(id,body){
+      const j=jobs.get(id)
+      if(!j?.choose||j.controller.signal.aborted||j.state.status!=='awaiting_approval')return false
+      try{j.choose(body);return true}catch{return false}
     },
     approve(id,{note='',pinEvidence,changeHash}={}){
       const j=jobs.get(id)

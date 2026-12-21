@@ -165,7 +165,7 @@ test('scene and enclosure use component, cloud and estimated heights in order',(
 
 test('all seven built-in hardware skills load and match their triggers',t=>{
   const dir=temp(t),registry=createSkillRegistry({builtinDir:path.resolve('skills'),projectsRoot:dir,dataDir:dir})
-  assert.equal(registry.list().filter(s=>s.builtin).length,7)
+  assert.equal(registry.list().filter(s=>s.builtin).length,8)
   for(const [prompt,id] of [['DRV8833','motor-driver-hbridge'],['运放 ADC 采样','analog-opamp-adc'],['CAN 总线','bus-can-rs485']])
     assert.ok(registry.match({prompt}).matchedSkills.some(s=>s.id===id))
 })

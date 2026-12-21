@@ -5,9 +5,10 @@ import path from 'node:path'
 import { prepareDesign } from '../core/eda/auto-board/index.js'
 import { safeCleanup } from '../core/runtime/project-store.js'
 import { placeBoard } from '../core/eda/auto-board/placement.js'
+import { drivePlacement } from '../core/eda/auto-board/drive-placement.js'
 import { routeBoard } from '../core/eda/auto-board/router.js'
 import { checkLayout } from '../core/eda/auto-board/measure.js'
-import { tidyRoutes, layoutReview } from '../core/eda/auto-board/layout-review.js'
+import { tidyRoutes, layoutReview, widenDrivePaths } from '../core/eda/auto-board/layout-review.js'
 import { estimateComponent3D } from '../core/eda/enclosure-3d.js'
 
 const mil = (mmVal) => +(mmVal / 0.0254).toFixed(3)
@@ -131,6 +132,48 @@ function ne555Fixture() {
   }
   return { design: { name: 'NE555', width: 36, height: 24, layers: 2, autoFitBoard: true, parts }, raw }
 }
+
+test('motor widening respects a blocked channel, a locked track and a paired line',()=>{
+  const line=(net,y)=>({net,a:[-3,y],b:[3,y],width:.15,layer:1})
+  const model={width:14,height:12,pads:{},vias:[],paths:[
+    line('OUT',0),line('logic',.31),line('SUPPLY',2),{...line('LOCK',3),locked:true},line('BUS',-3)],
+    driveNets:['OUT','SUPPLY','LOCK','BUS'],diffPairs:[{pos:'BUS',neg:'BUS_N'}]}
+  const before=structuredClone(model)
+  assert.deepEqual(widenDrivePaths(model).map(p=>p.net),['SUPPLY'])
+  assert.equal(model.paths[2].width,.6)
+  assert.deepEqual(checkLayout(model).errors,[])
+  assert.deepEqual(model.paths.map(p=>({...p,width:.15})),before.paths)
+  assert.deepEqual(widenDrivePaths({...before,branches:[{}]}),[])
+})
+
+test('driver candidate follows the four output nets, leaves source and locks intact',()=>{
+  const map=values=>Object.fromEntries(values.map((v,i)=>[i+1,v]))
+  const pads={},parts=[]
+  function add(ref,device,pins,names,edge){
+    parts.push({ref,device,role:device,footprint:edge?'HDR-TH_4P':'SSOP-24',x:0,y:0,rotation:0,autoCoord:true,
+      autoRotation:true,pins:map(pins),pinNames:map(names),edge})
+    pads[ref]=edge?pins.map((_,i)=>({...makeXh2PinPads()[0],num:String(i+1),centerX:mil((i-1.5)*2.54)})):
+      pins.map((_,i)=>makeSmd2Pin(i+1,(i%12-5.5)*.65,i<12?-3:3,.4,1.2))
+  }
+  const out=['M1','M2','M3','M4'],control=['A','B','C','D'],bank=['S1','S2','S3','S4']
+  const gap=Array(8).fill('')
+  add('U7','TB6612FNG',[...out,...gap,...control,...gap],['AO1','AO2','BO2','BO1',...gap,...control,...gap])
+  add('U3','Processor',[...bank,...gap,...control,...gap],[...bank,...gap,...control,...gap])
+  add('J4','HDR',out,out,'right')
+  add('J3','HDR',bank,bank,'bottom')
+  const design={width:60,height:50,layers:4,parts}
+  const previous=structuredClone(design)
+  const layout=drivePlacement({pads},design)
+  assert.deepEqual(layout.driveNets,out)
+  assert.equal(layout.pos.U7[2],90)
+  assert.ok(layout.pos.U7[0]>layout.pos.U3[0])
+  assert.deepEqual(design,previous)
+  parts[0].keepRotation=true
+  assert.equal(drivePlacement({pads},design),undefined)
+  parts[0].keepRotation=false
+  parts[1].locked=true
+  assert.equal(drivePlacement({pads},design),undefined)
+})
 
 test('NE555 auto-layout places J1 on edge, keeps safe margins, centers parts and routes cleanly', async () => {
   const { design, raw } = ne555Fixture()
@@ -287,10 +330,9 @@ test('model plans correct invalid bypass hints and retain requested dimensions a
       return replies.shift()
     },
   })
-  assert.equal(prompts.length, 3)
-  assert.match(prompts[2], /C1 的 nearPin/)
+  assert.equal(prompts.length, 2)
   assert.deepEqual([plan.width, plan.height, plan.fixedSize], [72, 48, true])
-  assert.equal(plan.parts.find(c => c.ref === 'C1').nearPin, 8)
+  assert.equal(Number(plan.parts.find(c => c.ref === 'C1').nearPin), 8)
   assert.equal(plan.parts.find(c => c.ref === 'J1').autoRotation, false)
 })
 

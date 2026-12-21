@@ -99,3 +99,25 @@ test('reject stale, forged IDs, net mismatch, diagonal jump, malformed zone, via
     {points:[[-8,0,1],[8,0,2]]},{points:[[-8,0,1],[NaN,0,1]]}])await assert.rejects(plan(opts,c))
   assert.equal(c.routedPaths.length,0)
 })
+
+test('a directly crossed automatic GPIO can take a detour, never a locked, paired or manual one',async()=>{
+  const cp=root()
+  Object.assign(cp.editor.pads,{A:pad('A',0,-4,'PB3'),B:pad('B',0,4,'PB3')})
+  cp.routedNets=['PB3']
+  cp.routedPaths=[{a:[0,-4],b:[0,4],layer:1,net:'PB3',width:.2}]
+  const points=[[-8,0,1],[8,0,1]]
+  await assert.rejects(plan({points},cp),e=>e.code==='GUIDE_CLEARANCE')
+  cp.editor.movableSignals=['PB3']
+  for(const flag of ['locked','manual']){
+    const blocked=structuredClone(cp)
+    blocked.routedPaths[0][flag]=true
+    await assert.rejects(plan({points},blocked),e=>e.code==='GUIDE_CLEARANCE')
+  }
+  const before=structuredClone(cp)
+  const {next,preview}=await plan({points},cp)
+  assert.equal(preview.change.net,'PB3')
+  assert.deepEqual(cp,before)
+  const board=await finish(next)
+  assert.equal(verifyGuides(board,next.branches)[0].manualLines,1)
+  assert.ok(board.paths.filter(p=>p.net==='PB3').every(p=>p.width>=.2))
+})

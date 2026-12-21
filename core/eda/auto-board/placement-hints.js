@@ -1,9 +1,9 @@
 // Use library names, never a free-form role or a rail-like net alone, as pin evidence.
-export const supplyPin = name => /^(?:[ADP]?V(?:DD|CC)|VDDIO|VBAT|VREG|VIN|VOUT|VREF\+?|VUSB|V\+)(?:[_-]?\d+|A|D)?$/i.test(String(name??'').trim())
+export const supplyPin = name => /^(?:[ADP]?V(?:DD|CC)|VDDIO|VBAT|VREG|VIN|VOUT|VREF\+?|VUSB|VM|V\+)(?:[_-]?\d+|A|D)?$/i.test(String(name??'').trim())
 
 // Validate the model's optional placement preferences after pin normalization.
 // Never infer or rewire a net from a proximity hint. Board locks are independent.
-export function resolvePlacementHints(parts) {
+export function resolvePlacementHints(parts, conflicts) {
   const refs = new Map(parts.map(c => [c.ref, c]))
   const notes = []
   const errors = []
@@ -32,12 +32,25 @@ export function resolvePlacementHints(parts) {
     const ldoPin=/^(?:V?I|V?O|IN|OUT)$/i.test(pinName) && /稳压|LDO|regulator|1117/i.test(host?.device+' '+host?.role)
     if (!shared || !/^U\d/.test(host.ref) || !net || net === 'GND' || !(supplyPin(pinName)||ldoPin) ||
         !nets.includes(net) || !nets.includes('GND')) {
-      errors.push(c.ref)
+      const valid = shared && /^U\d/.test(host.ref) && nets.includes('GND') ?
+        Object.entries(host.pins).filter(([n,v])=>v && v!=='GND' && nets.includes(v) && supplyPin(host.pinNames?.[n])) : []
+      if(valid.length){
+        // Keep the actual netlist. A shared rail with several physical pins is
+        // an affinity, not enough evidence to invent a specific pin number.
+        if(valid.length===1)c.nearPin=valid[0][0]
+        else delete c.nearPin
+        notes.push({ref:c.ref,code:'SUPPLY_ANCHOR_REPAIRED',near:c.near,nearPin:c.nearPin})
+      }else if(!explicit){
+        delete c.nearPin
+        if(!shared)delete c.near
+        notes.push({ref:c.ref,code:'PLACEMENT_HINT_SIMPLIFIED'})
+      }else errors.push(c.ref)
       continue
     }
     if (typeof c.nearPin === 'string') c.nearPin = pin
   }
-  if (errors.length) {
+  if(conflicts)conflicts.push(...errors)
+  else if (errors.length) {
     throw Error(errors.slice(0,10).join('、') + ' 的 nearPin 必须指向 near 芯片上同网的供电脚。共 ' +
       errors.length + ' 处，请核对供电脚编号，不要改动电气连接来满足布局。')
   }

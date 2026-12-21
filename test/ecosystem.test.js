@@ -112,7 +112,7 @@ test('技能检索、持久启停、动态根目录和链接越界',()=>{
   const make=()=>createSkillRegistry({builtinDir:path.resolve('skills'),dataDir,projectsRoot:()=>root})
   const s=make()
   assert.deepEqual(s.list().map(v=>v.id).sort(),['analog-opamp-adc','bus-can-rs485','contest-review-checklist',
-    'jlc-smt-dfm','motor-driver-hbridge','power-tree-usbc','stm32-minsys'])
+    'jlc-smt-dfm','motor-driver-hbridge','pcb-layout-review','power-tree-usbc','stm32-minsys'])
   assert.ok(s.list().every(v=>v.builtin))
   const match=()=>make().match({prompt:'STM32F103 最小系统'})
   assert.match(match().promptContext,/BOOT0/)
@@ -128,7 +128,7 @@ test('技能检索、持久启停、动态根目录和链接越界',()=>{
   assert.throws(()=>s.remove('stm32-minsys'),/内置/)
   for(const id of ['../x','..\\y','CON','a/b'])assert.throws(()=>s.create({...custom,id}))
   s.remove(custom.id)
-  assert.equal(s.list().length,7)
+  assert.equal(s.list().length,8)
   root=temp()
   fs.symlinkSync(dataDir,path.join(root,'.circuilab'),'junction')
   assert.throws(()=>s.create(custom),/链接/)
@@ -187,7 +187,7 @@ test('REST skills, MCP discovery, plan metadata and attachment persistence',asyn
     return data
   }
   assert.equal((await api('health')).version,'0.9.2')
-  assert.equal((await api('skills')).length,7)
+  assert.equal((await api('skills')).length,8)
   await api('skills',custom)
   assert.equal((await api('skills/toggle',{id:custom.id,enabled:false})).enabled,false)
   await api('skills/'+custom.id,undefined,'DELETE')

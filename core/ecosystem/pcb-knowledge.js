@@ -1,5 +1,9 @@
 // Guidance is data. Only backend measurements and native tool results are evidence.
+import {budgetMessage} from './hand-budget.js'
 const sources={
+  'pcb-layout-review':['嘉立创 · 布局指导','https://wiki.lceda.cn/zh-hans/design-production/pcb-design/layout-guidance.html','按封装与板框复核'],
+  RETURN_PATH:['嘉立创 · 返回路径','https://wiki.lceda.cn/zh-hans/design-production/pcb-design/knowledge-point/return-current-path.html','结合实际叠层复查'],
+  QUOTE:['JLCPCB · 报价因素','https://jlcpcb.com/blog/pcb-pricing-breakdown','以本批报价为准'],
   K9:['KiCad 9 · 设计流程','https://docs.kicad.org/9.0/en/getting_started_in_kicad/getting_started_in_kicad.html','流程复核'],
   JLC:['JLCPCB · 工艺能力','https://jlcpcb.com/capabilities/pcb-capabilities','对照实际订单'],
   TI1149:['TI AN-1149 · 开关电源','https://www.ti.com/lit/an/snva021c/snva021c.pdf','回路审阅'],
@@ -34,7 +38,7 @@ const common={
   edit:'保留锁定项与电气映射，局部试改后复查间距、连通和原生 DRC',
   manufacture:'核对工艺、钻孔、Gerber、贴装坐标、BOM 与版本一致性'
 }
-export function compileGuidance(docs,query){
+export function compileGuidance(docs,query,budget=null){
   const topicsByStage={}
   for(const [stage,description] of Object.entries(common)){
     const entries=new Map()
@@ -43,9 +47,15 @@ export function compileGuidance(docs,query){
       if(!entries.has(key))entries.set(key,{id,target,condition,source,text})
     }
     add('FLOW-'+stage,'board',stage,'K9',description)
+    if(budget&&['selection','edit','manufacture'].includes(stage))add('HAND_BUDGET','assembly','hand',budget.source,budgetMessage(budget))
     for(const doc of docs){
       const topic=doc.builtin&&topics[doc.id]
       if(topic)add(topic[0],doc.id,stage,doc.id,topic[1])
+    }
+    if(docs.some(d=>d.builtin&&d.id==='pcb-layout-review')){
+      if(['wiring','inspect','edit'].includes(stage))add('LOOP','power','return','RETURN_PATH','按电源和回流跟踪最窄段、换层、开槽与耦合，缺少负载或叠层时保留待核项')
+      if(['wiring','edit','inspect'].includes(stage))add('HANDOFF','board','guided','pcb-layout-review','保留接口约束、锁件、必经区与手绘铜。拥堵先局部绕行，逐网比较瓶颈、回流和过孔，过往经验只影响尝试顺序。')
+      if(stage==='manufacture')add('BATCH','assembly','quote','QUOTE','按实际数量、包装和库存比较现金支出。检查焊接和返修空间，缺价不排名')
     }
     if(/开关电源|降压变换|升压变换|buck|boost/i.test(query))
       add('HOT','converter','switching','TI1149','缩小高 di/dt 回路，反馈取样避开开关节点')
@@ -63,7 +73,7 @@ export function compileGuidance(docs,query){
     }
     topicsByStage[stage]=[...entries.values()]
   }
-  return {matched:docs.map(d=>d.id),topicsByStage}
+  return {matched:docs.map(d=>d.id),topicsByStage,budget}
 }
 
 export function guidanceFor(knowledge,stage,limit=1800){

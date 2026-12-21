@@ -39,17 +39,32 @@ try{
       postData:JSON.stringify({...route.request().postDataJSON(),layoutPolicy:policy})
     }))
     await page.goto(url)
+    await page.locator('#homeQueue > summary').click()
     await page.locator('#dock [data-id="'+parent.id+'"] [data-jump]').click()
     const resumed=page.waitForResponse(r=>r.url().endsWith('/'+parent.id+'/resume-layout')&&r.request().method()==='POST')
     await page.locator('#stream [data-resume-layout="'+parent.id+'"]').click()
     const response=await resumed
     assert.equal(response.status(),202)
     job=await response.json()
+  }else if(!manual&&process.env.CIRCUILAB_HOME_ACCEPTANCE==='1'){
+    const res=await fetch(url+'/api/providers/store',{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({profiles:[{id:'host-test',label:'本机 CLI',provider,model,active:true,group:'cli-account'}]})})
+    assert.ok(res.ok)
+    await page.goto(url)
+    await page.locator('#launchComposer .service').selectOption('host-test')
+    await page.locator('#launchInput').fill(prompt)
+    const response=page.waitForResponse(r=>r.url().endsWith('/api/tasks')&&r.request().method()==='POST',{timeout:15000})
+    await page.locator('#launchComposer .run').click()
+    const submitted=await response
+    job=await submitted.json()
+    assert.equal(submitted.status(),202,job.error)
+    assert.equal(submitted.request().postDataJSON().reasoningEffort,'auto')
   }else{
-    const input=manual?{prompt:spec.prompt,componentPlan:spec.design}:{provider,model,reasoningEffort:'medium',prompt}
+    const input=manual?{prompt:spec.prompt,componentPlan:spec.design}:{provider,model,reasoningEffort:'auto',prompt}
     job=await api('tasks',{mode:'design',...input,target:'jlc',layers:4,requireApproval:false,
       layoutPolicy:process.env.CIRCUILAB_LAYOUT_POLICY||'balanced',webResearch:!manual})
     await page.goto(url)
+    await page.locator('#homeQueue > summary').click()
     await page.locator('#dock [data-id="'+job.id+'"] [data-jump]').click()
   }
   console.log('real job',provider,model,path.relative(process.cwd(),dataDir))
@@ -85,7 +100,7 @@ try{
     if(['completed','cancelled','failed','awaiting_approval'].includes(task.status)){
       const saved=JSON.parse(fs.readFileSync(path.join(dataDir,'tasks.json'))).find(row=>row.id===job.id)
       const g=saved?.result?.report
-      Object.assign(record,{status:task.status,parts:task.plan?.catalogPreview?.length,error:task.error,
+      Object.assign(record,{modelSends:task.modelSends,status:task.status,parts:task.plan?.catalogPreview?.length,error:task.error,
         guidance:task.plan?.guidance,comparison:task.comparison,needsReview:task.plan?.pinReview?.needsReview,
         readback:g?.readback,layers:g?.layers,drc:g?.drcCount,ratlines:g?.ratlineCount,opens:g?.geometry?.opens,
         routes:repeat?[]:task.plan?.routes?.map(({model,provider})=>({provider,model})),sha256:g?.pcbHash,schHash:g?.schHash,

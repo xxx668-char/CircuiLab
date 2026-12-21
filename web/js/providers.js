@@ -197,7 +197,7 @@ export function setupProviders({presets,initialStore,api,esc,safe,toast,refresh,
       select.title=select.selectedOptions[0].text
     }
     const active=profiles.find(p=>p.active)?.id||''
-    for(const select of services)fill(select,'本地几何检查',active)
+    for(const select of services)fill(select,select.closest('#launchComposer')?'本地知识库与检查':'本地几何检查',active)
     onModelChange?.()
   }
   list.onchange=safe(e=>{

@@ -162,6 +162,31 @@ async function run(){
     const editor=await api(url,endpoint)
     assert.equal(editor.revision,parked.routingSeal)
     assert.equal(editor.pads.length,frame.pads)
+    if(process.argv.includes('--placement')){
+      const revision=editor.revision
+      assert.ok(editor.parts?.length)
+      let selected
+      const errors=[]
+      for(const p of editor.parts.filter(p=>!p.locked&&!p.keepRotation&&/^[CR]/.test(p.ref))){
+        const moves=[{ref:p.ref,x:p.x+.25,y:p.y,rotation:(p.rotation+90)%360}]
+        const preview=await api(url,endpoint,{revision,moves})
+        if(!preview.ok){errors.push(preview.message);continue}
+        selected={revision,moves}
+        break
+      }
+      assert.ok(selected,JSON.stringify(errors))
+      assert.equal((await api(url,endpoint,{...selected,revision:'stale'})).code,'GUIDE_STALE')
+      assert.deepEqual(await api(url,endpoint),editor)
+      const resumed=await api(url,route+'/resume-routing',{guide:selected},202)
+      const task=await waitState(url,'/'+resumed.id,'completed')
+      const {report}=task.result
+      assert.equal(task.result.verified,true)
+      assert.deepEqual([report.ercErrorCount,report.drcCount,report.ratlineCount,report.geometry.opens,report.readback],[0,0,0,0,true])
+      assert.equal(await hash(pcb),sourcePcb)
+      assert.equal(await hash(sch),sourceSch)
+      console.log('placement OK',selected.moves,report.pcbHash)
+      return
+    }
     const guides=mixed?[await viaEscape(editor,source.design,guide=>api(url,endpoint,guide))]:[...guidesFor(editor)]
     assert.ok(guides.length,'断点没有尚未完成的双焊盘网络')
     const invalid={...guides[0],to:guides[0].from}

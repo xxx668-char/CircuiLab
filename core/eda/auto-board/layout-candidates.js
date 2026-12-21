@@ -1,10 +1,11 @@
+import {drivePlacement} from './drive-placement.js'
 import {placeBoard,canAutoSize} from './placement.js'
 import {layoutReview} from './layout-review.js'
 import {checkLayout} from './measure.js'
 import {LayoutConflict} from './router.js'
 import {supplyPin} from './placement-hints.js'
 
-const labels = {balanced:'功能分区', local:'引脚就近', channels:'预留走线通道',zones:'接口分区',compact:'紧凑分区',adaptive:'按接口密度收紧板框',sparse:'按器件与接口收紧板框'}
+const labels = {'drive-compact':'保留驱动分区并收紧板框',drive:'电机输出与控制总线分区','drive-inline':'缩短控制路径','drive-wide':'拉开电机与逻辑分区',balanced:'功能分区', local:'引脚就近', channels:'预留走线通道',zones:'接口分区',compact:'紧凑分区',adaptive:'按接口密度收紧板框',sparse:'按器件与接口收紧板框'}
 const round = n => +n.toFixed(3)
 const distance = (a,b) => Math.hypot(a.x-b.x, a.y-b.y)
 const clock = /OSC|XTAL|HSE|LSE/i
@@ -191,6 +192,7 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
   const frozen = design.dip40 || design.moduleFit || design.parts.every(c=>c.locked || c.fixed)
   const strategies = frozen ? ['balanced'] : ['balanced','local','channels']
   if(!frozen&&design.parts.some(p=>/^C\d/.test(p.ref)&&p.nearPin!=null&&!p.fixed&&!p.locked))strategies.push('bypass')
+  if(!frozen&&!attempt&&design.parts.some(p=>/^TB6612FNG/i.test(p.device)))strategies.unshift('drive')
   const ports = design.parts.filter(c=>c.autoCoord && c.edge).length
   if (!frozen && ports>=3) strategies.push('zones')
   const auto=!frozen&&canAutoSize(design,attempt,repair)
@@ -201,7 +203,9 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     strategies.push('sparse')
   }
   const fitBase=typeof restore==='string'&&restore.startsWith('fit-')?restore.slice(4):null
-  const extra=frozen?[]:[['inlet','aligned'],['fanout',...(auto?strategies.map(s=>'fit-'+s):[])]]
+  const motor=strategies.includes('drive')
+  if(motor&&auto&&(policy==='compare'||policy==='compact'||restore==='drive-compact'))strategies.push(...(policy==='compare'?['drive-inline','drive-wide']:[]),'drive-compact')
+  const extra=frozen?[]:[['inlet','aligned',...(motor?['drive-inline']:[])],['fanout',...(motor?['drive-wide']:[]),...(auto?strategies.filter(s=>!s.startsWith('drive')).map(s=>'fit-'+s):[])]]
   if (restore!==undefined && !strategies.includes(restore) && !extra.flat().includes(restore)&& !(auto&&strategies.includes(fitBase))) throw Error('无法恢复指定的布局方案')
   const candidates = [], seen = new Map()
   const eligible=[]
@@ -220,7 +224,7 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
   }
   for (let strategy of trials()) {
     if(strategy===null){
-      if(!best||best.strategy==='sparse')continue
+      if(!best||best.strategy==='sparse'||best.strategy.startsWith('drive'))continue
       strategy='fit-'+best.strategy
     }
     signal?.throwIfAborted()
@@ -228,7 +232,8 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     candidates.push(row)
     let layout, evaluation
     try {
-      layout = placeBoard(original,design,attempt,repair,{strategy,signal})
+      layout = strategy.startsWith('drive')?drivePlacement(original,design,signal,strategy):placeBoard(original,design,attempt,repair,{strategy,signal})
+      if(!layout){row.rejected='未识别到可自动分区的电机接口和控制总线';continue}
       const key = JSON.stringify([layout.width,layout.height,layout.pos])
       if (seen.has(key)) {
         row.duplicateOf = seen.get(key)
@@ -275,6 +280,26 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
       basis,suggested:[design.width,design.height],areaMm2:round(layout.width*layout.height),
       reason:restore?'沿用已校验的布线断点布局':'通过布局预检，按关键引脚距离、连线估长、交叉、拥堵、空白和分布均衡度择优',candidates}
   }
-  onRanked?.(eligible.sort((a,b)=>a.score-b.score).slice(0,policy==='compare'?3:1).map(c=>c.layout))
+  const order=eligible.sort((a,b)=>a.score-b.score)
+  const pool=new Set([best])
+  if(policy==='compare'){
+    const area=c=>c.layout.width*c.layout.height
+    const smallest=order.toSorted((a,b)=>area(a)-area(b))[0]
+    if(area(smallest)<area(best))pool.add(smallest)
+    // Pad access proxy: smallest package-to-package gap at a multi-pin IC.
+    const gap=({layout})=>{
+      const boxes=Object.entries(layout.footprints).map(([ref,f])=>({...f.box,ref}))
+      let min=Infinity
+      for(const a of boxes.filter(b=>/^U\d/.test(b.ref)))for(const b of boxes)if(a!==b){
+        min=Math.min(min,Math.hypot(Math.max(0,Math.abs(a.x-b.x)-(a.w+b.w)/2),
+          Math.max(0,Math.abs(a.y-b.y)-(a.h+b.h)/2)))
+      }
+      return min
+    }
+    const accessible=order.toSorted((a,b)=>gap(b)-gap(a))[0]
+    pool.add(accessible)
+    for(const row of order)if(pool.size<3)pool.add(row)
+  }
+  onRanked?.([...pool].map(c=>c.layout))
   return best.layout
 }

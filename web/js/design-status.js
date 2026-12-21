@@ -41,7 +41,7 @@ export function designStatus(task, preview) {
     state:preview==='shown'?'is-done':preview==='loading'?'is-current':''})
   const stage = stages[index]?.[1]
   let message = ''
-  if (task.status === 'awaiting_approval') message = '等待确认设计方案'
+  if (task.status === 'awaiting_approval') message = task.wiringReview?'接线待核对 · '+task.wiringReview.issues.length+' 项，尚未转板':'等待确认设计方案'
   else if (stopped) {
     message = stage ? (active ? '停止于' : '最后记录') + ' · ' + stage : '任务已停止，未记录执行阶段'
     if (index >= 0 && index < 5 && !steps.some(s => indexOf(s) >= 5))

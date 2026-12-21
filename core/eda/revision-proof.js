@@ -5,7 +5,7 @@ import {sha256} from './modular-edit.js'
 import {runNativeJlcDrc,edaStatus} from './jlc-bridge.js'
 import {runKicadDrc} from './kicad-bridge.js'
 
-const members=['bom.json','part-evidence.json','schematic-preview.svg','connectivity.json','design.json','erc-report.json','drc-report.json','drc-repair-log.json']
+const members=['bom.json','part-evidence.json','schematic-preview.svg','connectivity.json','design.json','pcb-plan.json','pcb-preflight.json','erc-report.json','drc-report.json','drc-repair-log.json']
 export function revisionPath(root,n){
   return workspaceFile(root,'revisions','rev-'+String(n).padStart(3,'0'))
 }

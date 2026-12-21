@@ -13,15 +13,16 @@ export async function invokeStructuredStep(invoke,{signal,reasoningEffort='mediu
       if(!data?.summary||typeof data.summary!=='string'||!data.summary.trim())throw Error('模型未返回工程结论')
       return data
     } catch(e){
-      if(signal?.aborted||e.name==='AbortError'||tier==='json'||[401,403,429].includes(e.status)||shouldFailover?.(e))throw e
+      if(e.budget||e.code==='CLI_EXIT'||signal?.aborted||e.name==='AbortError'||tier==='json'||[401,403,429].includes(e.status)||shouldFailover?.(e))throw e
       onRetry?.(tier,e)
     }
   }
 }
-export async function readCompletion(response,onDelta){
+export async function readCompletion(response,onDelta,{chat=false,onUsage}={}){
   if(!response.ok)throw Object.assign(Error('模型请求失败，HTTP '+response.status),{status:response.status})
   if(!response.headers.get('content-type')?.includes('text/event-stream')){
     const data=await response.json()
+    onUsage?.(data)
     if(!Array.isArray(data.content))return data
     return data.content.find(b=>b.type==='tool_use')?.input??
       data.content.filter(b=>b.type==='text').map(b=>b.text).join('')
@@ -32,6 +33,7 @@ export async function readCompletion(response,onDelta){
     const data=line.slice(5).trim()
     if(!data||data==='[DONE]')return
     const event=JSON.parse(data)
+    onUsage?.(event)
     if(event.choices?.[0]?.finish_reason==='length'||event.delta?.stop_reason==='max_tokens')throw Error('模型输出被截断')
     if(event.type==='error')throw Error('模型流式请求失败')
     if(event.content_block?.type==='tool_use'&&toolIndex===undefined){
@@ -43,6 +45,7 @@ export async function readCompletion(response,onDelta){
     if(delta?.tool_calls?.length>1||delta?.tool_calls?.[0]?.index>0||event.content_block?.type==='tool_use'&&event.index!==toolIndex)throw Error('一次仅接受一项工程操作')
     const fragment=delta?.tool_calls?.[0]?.function?.arguments??
       (toolIndex===undefined||event.index===toolIndex?delta?.partial_json:'')??''
+    if(chat&&(fragment||toolIndex!==undefined))throw Error('普通问答不能执行工具')
     content+=text
     args+=fragment
     if(text||fragment)onDelta?.(text||fragment)

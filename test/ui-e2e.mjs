@@ -162,17 +162,26 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   }
   const home=await page.goto(url)
   assert.equal(home.headers()['content-security-policy'],"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'")
-  await $('#runtime .row').first().waitFor()
-  for(const width of [1600,1024,1440]){
+  await $('#runtime .row').first().waitFor({state:'attached'})
+  for(const width of [760,1280,1600,1024,1440]){
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
   assert.equal(await $('.brand small').innerText(),'v0.9.2')
   assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.2')
   assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.2'})
+  assert.equal(await $('#launchComposer .effort').inputValue(),'auto')
+  await $('#launchInput').fill('怎么选择电机驱动芯片？')
+  await $('#launchInput').dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true})
+  assert.equal(await $('#assistantThread').isVisible(),false)
+  await $('#launchInput').fill('')
+  await click('#homeMore > summary')
+  await click('#lessons summary')
+  await $('#lessons div').filter({hasText:'重新布线'}).waitFor()
+  await click('#lessons summary')
   const skillStatus=$('#runtime .row').filter({hasText:'Hardware Skills'})
   const mcpStatus=$('#runtime .row').filter({hasText:'MCP 工具扩展'})
-  assert.match(await skillStatus.innerText(),/已启用 7 \/ 7 项/)
+  assert.match(await skillStatus.innerText(),/已启用 8 \/ 8 项/)
   assert.match(await mcpStatus.innerText(),/已连接或配置 0 项/)
   await shot('launchpad-dark')
   async function checkLayers(name){
@@ -201,6 +210,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await mode.selectOption('read')
     assert.ok(await layers.isHidden()&&await target.isHidden())
   }
+  await click('#launchComposer .advanced-toggle')
   await checkLayers('launch')
   const presets=await (await fetch(url+'/api/providers')).json()
   const seeded=presets.filter(p=>p.group==='cli-account'&&p.available)
@@ -255,11 +265,12 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       assert.equal(mem.profiles[0].group,'api')
       assert.equal(mem.profiles[0].label,legacy.label)
       assert.equal(mem.profiles[0].model,legacy.model)
-      await fresh.locator('#runtime .row').first().waitFor()
+      await fresh.locator('#runtime .row').first().waitFor({state:'attached'})
       await fresh.locator('#launchComposer .manage-providers').click()
       assert.equal(await fresh.locator('#roleRoutingCard').count(),0)
       await fresh.locator('#rail [data-nav=launchpad]').click()
       await fresh.locator('#launchComposer .service').selectOption(legacy.id)
+      await fresh.locator('#launchComposer .advanced-toggle').click()
       await fresh.locator('#launchComposer .mode').selectOption('design')
       await fresh.locator('#launchBoardLayers').selectOption('4')
       await fresh.locator('#launchInput').fill('四层电源模块')
@@ -284,6 +295,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(await $('.provider-card.is-active').count(),Math.min(1,seeded.length))
   if(!seeded.length)await $('#providers .empty').waitFor()
   await click('#rail [data-nav=launchpad]')
+  if(!await $('#fixture').isVisible())await click('#homeMore > summary')
   await click('#fixture')
   const canvas=$('#pcbCanvas')
   await $('#metrics').filter({hasText:'150 器件'}).waitFor()
@@ -442,9 +454,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('[aria-controls=edaSettings]')
   await $('#edaTools').filter({hasText:'KiCad CLI'}).waitFor()
   assert.ok(await $('#providerSettings').isHidden())
-  const builtin=['analog-opamp-adc','bus-can-rs485','contest-review-checklist','jlc-smt-dfm','motor-driver-hbridge','power-tree-usbc','stm32-minsys']
+  const builtin=['analog-opamp-adc','bus-can-rs485','contest-review-checklist','jlc-smt-dfm','motor-driver-hbridge','pcb-layout-review','power-tree-usbc','stm32-minsys']
   assert.deepEqual((await $('#skillsPanel article').evaluateAll(rows=>rows.map(row=>row.dataset.skill))).sort(),builtin)
-  assert.equal(await $('#skillsPanel article').filter({hasText:'内置'}).count(),7)
+  assert.equal(await $('#skillsPanel article').filter({hasText:'内置'}).count(),8)
   assert.doesNotMatch(await $('#skillsPanel').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   assert.equal(await $('#skillsPanel [data-action=delete]').count(),0)
   const stm='[data-skill="stm32-minsys"]'
@@ -456,9 +468,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await $(row+' [role=switch][aria-checked="'+enabled+'"]').waitFor()
   }
   await toggle(stm,false)
-  await skillStatus.filter({hasText:'已启用 6 / 7 项'}).waitFor({state:'attached'})
+  await skillStatus.filter({hasText:'已启用 7 / 8 项'}).waitFor({state:'attached'})
   await toggle(stm,true)
-  await skillStatus.filter({hasText:'已启用 7 / 7 项'}).waitFor({state:'attached'})
+  await skillStatus.filter({hasText:'已启用 8 / 8 项'}).waitFor({state:'attached'})
   async function fillDialog(selector,values){
     await $(selector+'[open]').waitFor()
     for(const [key,value] of Object.entries(values))await $(selector+' [name="'+key+'"]').fill(value)
@@ -480,7 +492,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click(custom+' summary')
   await $(custom+' pre').filter({hasText:'检查 <LSE> 电容'}).waitFor()
   await deleteRow(custom)
-  assert.equal(await $('#skillsPanel article').count(),7)
+  assert.equal(await $('#skillsPanel article').count(),8)
 
   await click('#addMcp')
   const mock='[data-server="trace-tools"]'
@@ -524,7 +536,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(await $('#roleRoutingCard').count(),0)
   await page.evaluate(()=>localStorage.clear())
   await page.reload()
-  await $('#runtime .row').first().waitFor()
+  await $('#runtime .row').first().waitFor({state:'attached'})
   await click('#launchComposer .manage-providers')
   assert.equal(await $('.provider-card').count(),seeded.length+2)
   assert.equal(await $(relay).getAttribute('data-profile'),relayId)
@@ -542,6 +554,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await click('#themeToggle')
   // Restore the loopback peer and reopen the in-memory board lost on reload.
   await click('#rail [data-nav=launchpad]')
+  if(!await $('#fixture').isVisible())await click('#homeMore > summary')
   await click('#fixture')
   await $('#metrics').filter({hasText:'150 器件'}).waitFor()
   await click('#aiBtn')
@@ -549,16 +562,25 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   for(const title of ['电源网络分析','CAN 总线检查']){
     await $('#copilotInput').fill(title)
     const submitted=page.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST')
-    await click('#copilotComposer .run')
+    if(title.startsWith('电源')){
+      await $('#copilotInput').press('Shift+Enter')
+      assert.equal(await $('#copilotInput').inputValue(),title+'\n')
+      await $('#copilotInput').press('Enter')
+    }else await click('#copilotComposer .run')
     const body=(await submitted).postDataJSON()
     assert.equal(body.profileId,relayId)
     assert.equal(body.provider,'custom')
     assert.deepEqual(body.roleRouting,{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''})
     await $('#stream .step.active').filter({hasText:'分析工程请求'}).waitFor()
-    if(title.startsWith('电源'))await click('#newTask')
+    if(title.startsWith('电源')){
+      await click('#newTask')
+      assert.equal(await $('#copilotComposer .effort').inputValue(),'auto')
+      await $('#copilotComposer .effort').selectOption('high')
+    }
   }
   await $('#badge').filter({hasText:'2'}).waitFor()
   await click('#rail [data-nav=launchpad]')
+  await click('#homeQueue > summary')
   await $('#dock .running .agent-work-card progress').nth(1).waitFor()
   assert.equal(await $('#dock .running').count(),2)
   await click('#rail [data-nav=tasks]')
@@ -625,9 +647,11 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   })
   await pill.waitFor()
   await $('#launchComposer .service').selectOption(relayId)
+  if(!await $('#launchComposer .policy').isVisible())await click('#launchComposer .advanced-toggle')
   await $('#launchComposer .policy').selectOption({label:'先规划后确认'})
   await $('#launchInput').fill('按要求核对电源')
   await click('#launchComposer .run')
+  assert.ok(await $('#homeQueue').evaluate(el=>el.open))
   const dock=$('#dock .plan-approval-card')
   await dock.waitFor()
   assert.equal(await dock.locator('li').count(),3)
@@ -697,6 +721,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     assert.equal(response.status,202)
     const task=await response.json()
     await page.reload()
+    await click('#homeQueue > summary')
     await $('#dock [data-id="'+task.id+'"] [data-jump]').click()
     return task
   }
@@ -710,8 +735,8 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#stream .cancelled').waitFor()
   catalogGate=Promise.withResolvers()
   await click('#rail [data-nav=launchpad]')
-  await $('#launchComposer .mode').selectOption('design')
-  await $('#launchInput').fill('核对封装并暂停')
+  assert.equal(await $('#launchComposer .mode').inputValue(),'auto')
+  await $('#launchInput').fill('设计一块四层小车控制板，核对封装并暂停')
   // Supply only the plan offline. Keep the actual task route, SSE and pause UI.
   let launchPayload
   await page.route('**/api/tasks',route=>{
@@ -728,6 +753,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(launchPayload.scope,undefined)
   assert.equal(launchPayload.continueInWorkspace,false)
   assert.equal(launchPayload.mode,'design')
+  assert.equal(launchPayload.layers,4)
   await click('#stream [data-pause]')
   await $('#stream small').filter({hasText:'本步骤结束后暂停'}).waitFor()
   catalogGate.resolve()
@@ -748,6 +774,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       svg:'/api/drawing/hold-frame',focus:{width:1600,height:1900,x:900,y:450,w:280,h:220}}}),{times:1})
     await page.route('**/api/drawing/hold-frame',route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1900"><rect x="840" y="320" width="120" height="130" fill="navy"/></svg>'}))
     await page.reload()
+    await click('#homeQueue > summary')
     await click('#dock [data-id=hold-frame] [data-jump]')
     await $('#liveDesign figcaption').filter({hasText:'未验证草稿'}).waitFor()
     await page.waitForFunction(()=>document.querySelector('#liveDesign img').naturalWidth>0)
@@ -903,6 +930,7 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     created:1,ended:2,matchedSkills:[{id:'power-tree-usbc'}],result:{report,modelRoutingSummary:{role:'fast',model:'spare'}}
   }]}),{times:1})
   await page.reload()
+  await click('#homeQueue > summary')
   await $('#dock .task-geometry').filter({hasText:'差分对 1 组 · 缝合过孔 12 颗 · DRC 自修复 1 次'}).waitFor()
   assert.match(await $('#dock .task-geometry').innerText(),/4 层内电栈/)
   assert.match(await $('#dock .task-routing').innerText(),/快速审图 · spare · 自动容灾切换/)
@@ -1217,11 +1245,11 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
     }
   }
   await page.goto(url)
-  await $('#runtime .row').first().waitFor()
-  assert.equal(await $('.starters button').count(),4)
-  await $('.starters button').filter({hasText:'STM32F103'}).click()
-  assert.match(await $('#launchInput').inputValue(),/STM32F103C8T6.*SWD/)
-  assert.equal(await $('#launchComposer .mode').inputValue(),'design')
+  await $('#runtime .row').first().waitFor({state:'attached'})
+  assert.equal(await $('.starters button').count(),0)
+  assert.equal(await $('#launchInput').inputValue(),'')
+  assert.equal(await $('#launchComposer .mode').inputValue(),'auto')
+  assert.ok(await $('#launchComposer .advanced').isHidden())
   assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   await sizes()
   await click('#themeToggle');await sizes();await click('#themeToggle')
@@ -1352,6 +1380,7 @@ test('v0.5.0 Chromium · 工程模板、硬件 MCP、三维装配与 Canvas 回�
   assert.ok(await $('#stage3d').isVisible())
   await click('#rail [data-nav=launchpad]')
   const fixture=response('/boards/scene3d')
+  if(!await $('#fixture').isVisible())await click('#homeMore > summary')
   await click('#fixture')
   assert.equal((await (await fixture).json()).components.length,150)
   await $('#sceneStatus').filter({hasText:'4 层内电栈'}).waitFor()
@@ -1586,7 +1615,7 @@ test('v0.9.1 Chromium · V1.0 五阶段流程、核验树、上下文栏与工�
   await approve.click()
   const {modelOverride}=(await approval).postDataJSON()
   assert.deepEqual(modelOverride,{profileId:provider.id,provider:provider.provider,baseUrl:provider.baseUrl,apiKey:'',
-    model:'deepseek-v4-pro',roleRouting:{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''},reasoningEffort:'medium'})
+    model:'deepseek-v4-pro',roleRouting:{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''},reasoningEffort:'auto'})
   const cancel=await fetch(url+'/api/tasks/'+task.id+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
   assert.deepEqual(await cancel.json(),{ok:true})
   assert.deepEqual(pageErrors,[])

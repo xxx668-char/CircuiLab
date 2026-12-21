@@ -106,7 +106,17 @@ export function routePolicy(model,attempt=0){
   return {via:attempt===2?4:7,power:attempt===0 ? .36 : attempt===1 ? .28 : .24,bend:6,reverse:attempt===1,groundEscape}
 }
 
-export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet = async () => {}, checkpoint = null, onCheckpoint = null, shouldPause, onPause, branch, expandedLimit = null, seenLimit = 5000000 } = {}) {
+// Unknown and special-purpose nets retain their established routing order.
+export const ordinarySignal=n=>/^(?:P[A-K]\d{1,2}|GPIO_?\d+|(?:UART\d?_)?[RT]X[D]?|ENC\d+_[AB]|TRK\d+|MOT_STBY)$/i.test(n)
+export function nearbyRoute(plan,obstacles,paired,isClock){
+  for(const p of obstacles){
+    if(!ordinarySignal(p.net)||!['track','via'].includes(p.kind)||paired.has(p.net)||isClock(p.net))continue
+    const auto=plan.find(r=>r.net===p.net)
+    if(auto&&![...auto.paths,...auto.vias].some(v=>v.locked||v.manual))return auto
+  }
+}
+
+export async function routeBoard(model, { attempt = 0, signal, onPreview, onRepair, onNet = async () => {}, checkpoint = null, onCheckpoint = null, shouldPause, onPause, branch, expandedLimit = null, seenLimit = 5000000 } = {}) {
   signal?.throwIfAborted();
   let routeStartMs = Date.now();
   async function externalWait(fn,payload){
@@ -131,6 +141,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
   model._complexBoard = complexBoard;
   const dense = (model.dualRow === true || complexBoard) && !model.onlyNet && !model.traceWidth && !model.diffPairs?.length;
   const complexSearch = dense && !model.dualRow;
+  const fanout = complexSearch && model.driveFanout===true && !branch;
   const policy = routePolicy(model, attempt);
   const candidates = model.diffPairs ?? knownPairs.map(([pos,neg])=>({pos,neg}));
   if (!Array.isArray(candidates)) throw Error('差分对格式无效');
@@ -305,10 +316,10 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
             // This is a provisional route used to choose which branches to rip up.
             // Charging a large cost per sample makes a short crossing cost more
             // than exploring much of the board.
-            addCost(x-.30,y-.30,x+.30,y+.30,complexSearch?24:pass>100?160:80,p.layer)
+            addCost(x-.30,y-.30,x+.30,y+.30,fanout?65:complexSearch?24:pass>100?160:80,p.layer)
           }
         }
-        for(const v of r.vias)addCost(v.x-.46,v.y-.46,v.x+.46,v.y+.46,complexSearch?35:pass>100?220:120,3)
+        for(const v of r.vias)addCost(v.x-.46,v.y-.46,v.x+.46,v.y+.46,fanout?95:complexSearch?35:pass>100?220:120,3)
       }
     }
     if (!isClock(net)) {
@@ -550,12 +561,15 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       gx = end % W,
       gy = Math.floor(end / W),
       q = new Queue();
-    const viaPrice = ((polishing?8:!dense&&pass>1?4:policy.via) * 10) / pitch;
+    const viaPrice = ((polishing?8:!dense&&pass>1?4:fanout?1.4:policy.via) * 10) / pitch;
     best.fill(Infinity);
-    const hWeight = reverse ? 3 : polishing || !dense ? 1 : complexSearch ? (soft ? 2.5 : 1.6) : 1.25;
+    // In a dense fanout the same cell can otherwise consume most of the
+    // search budget through repeated arrivals. Only close a popped cell.
+    const closed=fanout?new Uint8Array(2*N):null
+    const hWeight = reverse ? 3 : polishing || !dense ? 1 : fanout ? (soft?1.4:1.12) : complexSearch ? (soft ? 2.5 : 1.6) : 1.25;
     const congestionScale = reverse ? 0.25 : 1;
     function visit(i, g, prev) {
-      if (blocked[i] || g >= best[i]) return;
+      if (closed?.[i] || blocked[i] || g >= best[i]) return;
       best[i] = g;
       parent[i] = prev;
       const u = Math.abs(gx - (i % W)),
@@ -565,10 +579,11 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
     }
     for (const { i } of start.entries) visit(i, start.wireTip?Math.round(10*Math.hypot(point(i)[0]-start.x,point(i)[1]-start.y)/pitch):0, -1);
     let expanded = 0;
-    const maxExpanded = expandedLimit ?? (dense ? Math.min(2 * N, 140000) : Math.min(2 * N, 300000));
+    const maxExpanded = expandedLimit ?? (dense ? Math.min(2 * N, fanout?48000:140000) : Math.min(2 * N, 300000));
     while (q.data.length) {
       const { i, g } = q.pop();
       if (g !== best[i]) continue;
+      if(closed)closed[i]=1
       if (targets.has(i)) {
         const path = [];
         for (let k = i; k !== -1; k = parent[k]) path.push(k);
@@ -592,7 +607,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
             lx = lastDir - ly * W;
           if (lx * dx + ly * dy < 0) continue;
         }
-        const turn = bend ? Math.round((polishing?10:policy.bend) / pitch) : 0;
+        const turn = bend ? Math.round((polishing?10:fanout?2.2:policy.bend) / pitch) : 0;
         visit(j, g + (dx && dy ? 14 : 10) + turn + congestionScale * (cost[j] + history[j]) + (i >= N ? 1 : 0), i);
       }
       if (!noHole[i % N] && !isClock(net)) {
@@ -787,12 +802,23 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
   }
   const jobs=order.flatMap(n=>ports.get(n).map((pads,i)=>({name:n,pads,i})))
   const len=job=>Math.hypot(job.pads[0].x-job.pads.at(-1).x,job.pads[0].y-job.pads.at(-1).y)
-  jobs.sort((a,b)=>(isClock(b.name)-isClock(a.name))||len(a)-len(b))
+  // Preserve feedback after splitting multi-terminal nets. Previously the
+  // length sort silently discarded the failed net's priority on retries.
+  const escape=job=>fanout&&len(job)>4&&job.pads.every(fine)?-1:0
+  jobs.sort((a,b)=>(isClock(b.name)-isClock(a.name))||
+    escape(a)-escape(b)||(!fanout&&(Number(priority.has(b.name))-Number(priority.has(a.name))))||len(a)-len(b))
   order.splice(0,order.length,...jobs)
   }
   let polishing=false
   let soft,current,bestCount=0,lastImprovement=0
   const plan = [];
+  const localRepairs=[]
+  const recordRepair=(target,lost,retained,reason)=>{
+    const released=[...new Set(lost.map(r=>r.net))]
+    const info={target,released,retained,reason,pass:pass+1}
+    if(localRepairs.length<3)localRepairs.push(info)
+    if(released.length&&pass<3)onRepair?.(info)
+  }
   let pairTrials = 0;
   // Try the opposite lane first on a terminated multi-drop bus. Starting the
   // resistor at its centre avoids two unnecessary outward escapes. Reconsider
@@ -965,21 +991,32 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         signal?.throwIfAborted()
       }
       const timedOut = dense && !model.dualRow && pass >= 8 && Date.now() - routeStartMs > 60000;
-      if (timedOut || pass >= (dense ? (model.dualRow ? 180 : 60) : 4) || dense && (isClock(net) || pass - lastImprovement >= (model.dualRow ? 40 : 20))) {
+      if (timedOut || pass >= (dense ? (model.dualRow ? 180 : fanout?160:60) : 4) || dense && (isClock(net) || pass - lastImprovement >= (model.dualRow ? 40 : fanout?60:20))) {
         e.diagnostics.sampleViolations = [{ net, pins: failedPair?.map((p) => p.id) || [], passes: pass + 1 }];
         throw e;
       }
       if(!dense){
       negotiate();
+      // First move only a nearby automatic net behind the blocked net.
+      // Never release a clock, pair, confirmed copper, or the frozen prefix.
+      const victim=pass<3&&ordinarySignal(net)&&!paired.has(net)&&!isClock(net)&&
+        nearbyRoute(plan,e.diagnostics.nearbyObstacles??collectNearbyObstacles(failedPair||[]),paired,isClock)
+      if(victim){
+        plan.splice(plan.indexOf(victim),1)
+        const later=order.slice(plan.length+2)
+        order.splice(0,order.length,...plan.map(r=>r.job),net,victim.job,...later)
+        recordRepair(net,[victim],plan.length,'邻近通道试让')
+      }else{
       const clockCount = order.filter(isClock).length;
       const moveIdx = isClock(net) ? 0 : clockCount;
       order.splice(order.indexOf(net), 1);
       order.splice(moveIdx, 0, net);
       plan.length = pass >= 2 ? 0 : moveIdx;
+      }
       }else{
       // Allow a provisional crossing to discover the blocking branches.
       // Clock routes and physical obstacles remain hard constraints.
-      if(pass<30)negotiate()
+      if(!fanout&&pass<30)negotiate()
       if(pass>100&&pass%25===0)history.fill(0)
       paths.length=fixedPathCount
       vias.length=fixedViaCount
@@ -1003,7 +1040,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
             if(distance({x1:x,x2:x,y1:y,y2:y},other)>.55)continue
             for(let k=-2;k<=2;k++)for(let h=-2;h<=2;h++)for(const l of [1,2])if(l&p.layer&q.layer){
               const i=at(x,y,l)+k+h*W
-              history[i]=Math.min(145,history[i]+1)
+              history[i]=Math.min(145,history[i]+(fanout?2:1))
             }
           }
         }
@@ -1011,6 +1048,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       const rest=order.slice(plan.length+1)
       const retained=plan.filter(r=>!lost.includes(r))
       plan.length=0
+      recordRepair(net,lost,retained.length,"试走冲突")
       plan.push(...retained,route)
       order.splice(0,order.length,...plan.map(r=>r.job),...rest,...lost.map(r=>r.job))
       }
@@ -1077,7 +1115,7 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
       onPreview?.({net,paths,vias,pass,index:plan.length,total:plan.length,refine:true})
     }
   }
-  model.routing = { pitchMm: pitch, ripUps: pass, improved };
+  model.routing = { pitchMm: pitch, ripUps: pass, improved, localRepairs };
   if (pairTrials) Object.assign(model.routing, {pairTrials, balancedPairs:plan.filter(r => r.balanced).length});
   captureCheckpoint();
   const counts=new Map()

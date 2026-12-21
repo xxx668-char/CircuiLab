@@ -1,3 +1,8 @@
+import {listLessons,revokeLesson} from '../core/eda/auto-board/experience.js'
+import {intent} from '../web/js/assistant-intent.js'
+import {chatChannel} from './chat.js'
+import {planPlacement} from '../core/eda/auto-board/placement-handoff.js'
+import {readPlanning} from '../core/eda/auto-board/planning-repair.js'
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
 import {applyCopper} from '../core/eda/modular-edit.js'
 import {checkEdit,snapshot,evidence,revisionPath,verifyProofBinding,recordManufacturingCheck} from '../core/eda/revision-proof.js'
@@ -7,7 +12,8 @@ import {openEditor,planBranch} from '../core/eda/auto-board/routing-guidance.js'
 import {GuideError} from '../core/eda/auto-board/route-zone.js'
 import {requirements,localDesignTarget} from '../core/eda/auto-board/circuit-ir.js'
 import {readLayoutCheckpoint,stageGuidedHandoff} from '../core/eda/auto-board/transfer-checkpoint.js'
-import {member as candidateMember} from '../core/eda/auto-board/native.js'
+import {member as candidateMember,sheet as candidateSheet} from '../core/eda/auto-board/native.js'
+import {compareOrders} from '../core/agent/hand-cost.js'
 import {isHarnessAuthorized,runPcbTask} from './pcb-harness.js'
 import {errorResult} from '../core/agent/contracts.js'
 import http from 'node:http'
@@ -39,7 +45,7 @@ const three=path.resolve(root,'node_modules/three/build')
 const csp="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
 
 function taskOptions(body,saved,{localOnly=false}={}){
-  if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare'].includes(body.layoutPolicy))throw Error('布局策略无效')
+  if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare','manual'].includes(body.layoutPolicy))throw Error('布局策略无效')
   if(body.layers!=null&&![2,4].includes(body.layers))throw Error('仅支持两层或四层板')
   body.lockedLayers=body.layers===2||body.layers===4
   body.layers=body.layers===4?4:2
@@ -101,6 +107,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
   const taskModelUpdaters=new Map()
   const skills=createSkillRegistry({dataDir,projectsRoot:config.root,builtinDir:path.join(root,'skills')})
+  const chat=chatChannel({providerStore,skills,dataDir,lookup,tasks})
   const mcpRegistry=createMcpRegistry({dataDir})
   function project(id,dir){
     const rows=[...tasks.list(),...store.recent()]
@@ -278,10 +285,11 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
-        const limitMiB=url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
+        const limitMiB=url==='/api/assistant/chat'?.1:url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
         for await(const part of req){if((size+=part.length)>limitMiB*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
       }
+      if(req.method==='POST'&&url==='/api/assistant/chat')return await chat(body,res,send)
       if(req.method==='POST'&&url==='/api/pcb/run-task'){
         if(!isHarnessAuthorized(req.headers.authorization,pcbHarness.token)||!pcbHarness.projectId)
           return send(errorResult('HARNESS_UNAUTHORIZED','input','Harness 本地授权无效'),403)
@@ -403,6 +411,10 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             res.once('close',()=>controller.abort())
             return send(await tasks.withEdaLock(async()=>{
               const {board,text,name,file,sha256:fileSha256}=editable(prior)
+              if(includeNativeGerber||includeStep3D){
+                const review=tasks.list().find(t=>t.workspaceDir===workspace&&t.revision===board.revision)?.result?.report?.preflight
+                if(review?.work.missing.length)throw Error('封装或焊盘数据待核对，暂不可导出原生制造文件')
+              }
               if((!board.proof?.verified||board.proof.hash!==fileSha256)&&(includeNativeGerber||includeStep3D)&&name.endsWith('.epcb2'))throw Error('未验证草稿不可导出原生制造文件')
               const projectDir=board.proof?.project?workspaceFile(workspace,board.proof.project):path.basename(path.dirname(file))==='pcb'?path.dirname(path.dirname(file)):undefined
               const pack=await exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir})
@@ -426,6 +438,8 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       }
       switch(req.method+' '+url){
         case 'GET /api/health':return send({ok:true,version:'0.9.2'})
+        case 'GET /api/lessons':return send(listLessons(dataDir))
+        case 'POST /api/lessons/revoke':return revokeLesson(dataDir,body)?send({ok:true}):send({error:'该记录已更新或停用'},409)
         case 'GET /api/skills':return send(skills.list())
         case 'POST /api/skills':return send(skills.create(body))
         case 'POST /api/skills/toggle':return send(skills.toggle(body.id,body.enabled))
@@ -484,6 +498,19 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         case 'GET /api/cli/focus':return send(cliFocus&&Date.now()-cliFocus.time<30000?cliFocus:{})
         case 'GET /api/tasks':return send(tasks.list())
         case 'POST /api/tasks':{
+          let planningDraft,planningParent
+          if(body.resumePlanning){
+            planningParent=body.resumePlanning
+            const job=tasks.get(planningParent)
+            if(!job||job.mode!=='design'||job.status!=='failed'||!job.planningSeal||job.layoutSeal||job.routingSeal||job.note)
+              return send({error:'接线断点不可用'},409)
+            const {workspace}=project(job.projectId,job.workspaceDir)
+            try{
+              planningDraft=readPlanning(revisionPath(workspace,job.revision),[job.id,job.projectId,job.revision],job.planningSeal)
+            }catch{return send({error:'接线断点校验失败，请取回需求重新提交'},409)}
+            body={...planningDraft.options,reasoningEffort:planningDraft.options.reasoningEffort??'auto',mode:'design',target:'jlc',profileId:body.profileId,
+              layers:planningDraft.options.lockedLayers?planningDraft.options.layers:undefined}
+          }
           const continuing=body.continueInWorkspace===true
           const prior=continuing?project(body.projectId,body.workspaceDir):null
           if(prior&&revising.has(prior.workspace))throw Error('正在保存修订')
@@ -491,6 +518,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(!['edit','read','design'].includes(body.mode))throw Error('任务模式无效')
           if(body.requireApproval!==undefined&&typeof body.requireApproval!=='boolean')throw Error('执行策略无效')
           if(typeof body.prompt!=='string'||!body.prompt.trim())throw Error('请输入工程任务')
+        if(body.autoIntent&&body.mode==='edit'&&(intent(body.prompt,{hasBoard:true})!=='edit'||!body.scope||!Object.keys(body.scope).length||!body.requireApproval))throw Error('局部改板需要明确目标和方案确认')
         const request=body.mode==='design'?requirements(body.prompt):{}
         if(request.localOnly){
           body.target=localDesignTarget(request,body.componentPlan,body.target)
@@ -501,24 +529,32 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           let saved=providerStore.load()
           const taskProviderStore={load:()=>saved}
           sensitive=collectSensitiveKeys(body,saved)
-          body=taskOptions(request.localOnly?body:restoreProfile(body,saved),saved,request)
+          if(!planningDraft?.input?.parts?.length||body.profileId||body.peerReview||saved.profiles.some(p=>p.active))
+            body=taskOptions(request.localOnly?body:restoreProfile(body,saved),saved,request)
           const files=await attachments(body.attachments,sensitive)
           const src=prior?latest(prior):boards.get(body.boardId)
           if(prior)body.boardId=src?.board.id
           if(!src&&(body.boardId||!prior&&body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
           if(body.mode==='edit'&&!src?.text)throw Error('压力测试板仅用于检查')
           delete body.attachments
-          const match=skills.match({prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
-          const {id,done}=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
+          const match=skills.match({design:body.mode==='design',prompt:body.prompt,board:src?.board,explicitIds:body.skillIds??body.explicitIds})
+          if(planningParent&&!tasks.claimResume(planningParent))return send({error:'接线断点已在使用'},409)
+          let started
+          try{
+            started=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
             canSteer:body.mode==='design'&&!!body.provider&&!body.componentPlan,
-            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,providerStore:taskProviderStore}):undefined,matchedSkills:match.matchedSkills,
-            title:body.prompt.slice(0,100),request:body.prompt,boardId:body.boardId,mode:body.mode,scope:body.scope,
+            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,planningDraft,providerStore:taskProviderStore}):undefined,matchedSkills:match.matchedSkills,
+            title:body.prompt.slice(0,100),request:body.prompt,reasoningEffort:body.reasoningEffort,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
               const result=await runEngineeringTask(ctx,src,body,{...match,mcpRegistry,providerStore:taskProviderStore,verifyNative})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },sensitive)
+          }finally{
+            if(planningParent)tasks.finishResume(planningParent,started?.id)
+          }
+          const {id,done}=started
           if(!request.localOnly&&!body.componentPlan){
             const modelFields=['profileId','provider','baseUrl','apiKey','model','roleRouting','roleConfigs','label']
             taskModelUpdaters.set(id,override=>{
@@ -552,6 +588,34 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"})
         return res.end(svg)
       }
+      const costs=url.match(/^\/api\/tasks\/([\w-]{6,64})\/hand-cost$/)
+      if(costs&&req.method==='POST'){
+        const job=tasks.get(costs[1]),report=job?.result?.report
+        if(job?.status!=='completed'||!job.result.verified||!report?.preflight)return send({error:'缺少已验证修订'},409)
+        const prior=project(job.projectId,job.workspaceDir)
+        let src
+        try{src=editable(prior)}
+        catch{return send({error:'无法确认当前工程和快照一致，暂不可核价'},409)}
+        if(!src.board.proof?.verified||src.board.revision!==job.revision||src.sha256!==report.pcbHash)return send({error:'修订已变化，请重新预审'},409)
+        const dir=revisionPath(prior.workspace,job.revision)
+        const read=(...parts)=>fs.readFileSync(workspaceFile(dir,...parts))
+        if(sha256(read('board',candidateSheet))!==report.schHash)return send({error:'原理图已变化'},409)
+        const stored=JSON.parse(read('agent','drc-report.json'))
+        if(stored.pcbHash!==report.pcbHash||stored.schHash!==report.schHash||
+          JSON.stringify(stored.preflight)!==JSON.stringify(report.preflight)||JSON.stringify(stored.comparison)!==JSON.stringify(report.comparison))
+          return send({error:'任务与工程预审记录不一致'},409)
+        const reviews=report.comparison?report.comparison.results.filter(r=>r.passed).map(row=>{
+          if(!/^L[123]$/.test(row.id)||row.inputHash!==report.comparison.inputHash)throw Error('候选来源不符')
+          const file=(...p)=>read('candidates',row.id,...p)
+          const {preflight:r}=JSON.parse(file('agent','drc-report.json'))
+          if(!r||sha256(JSON.stringify(r))!==row.reviewHash||r.pcbHash!==row.sha||r.schHash!==report.schHash||
+             sha256(file('board',candidateMember))!==r.pcbHash||sha256(file('board',candidateSheet))!==r.schHash)
+            throw Error('候选工程或预审记录已变化，请重新核价')
+          return {...r,id:row.id}
+        }):[{...report.preflight,id:'PCB'}]
+        const result=compareOrders(reviews,body,skills.handBudget())
+        return send({...result,reviews:reviews.map(({id,size,access,work,routes})=>({id,size,access,missing:work.missing,routes:routes.map(({net,role,minMm,viaCount,narrowTotalMm})=>({net,role,minMm,viaCount,narrowTotalMm}))}))})
+      }
       const preview=url.match(/^\/api\/tasks\/([\w-]{6,64})\/candidate\/(L[123])$/)
       if(preview&&req.method==='GET'){
         const job=tasks.get(preview[1])
@@ -569,13 +633,13 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         const bom=JSON.parse(fs.readFileSync(workspaceFile(dir,'agent','bom.json'),'utf8'))
         return send({id:row.id,sha:row.sha,scene:buildBoard3DScene(parseBoardText(text,candidateMember),bom)})
       }
-      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|pause|frame|activity|resume-layout|resume-routing|routing-editor))?$/)
+      const match=url.match(/^\/api\/tasks\/([\w-]{6,64})(?:\/(stream|cancel|approve|wiring-review|pause|frame|activity|resume-layout|resume-routing|routing-editor))?$/)
       if(match&&tasks.get(match[1])){
         const [,id,op]=match
         if(!op)return send(tasks.get(id))
         if(req.method==='POST'&&op==='resume-layout'){
           const job=tasks.get(id)
-          if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare'].includes(body.layoutPolicy))
+          if(body.layoutPolicy!=null&&!['balanced','quality','compact','compare','manual'].includes(body.layoutPolicy))
             return send({error:'布局策略无效'},400)
           const fallback=error=>send({error,code:'LAYOUT_CHECKPOINT_UNAVAILABLE',task:tasks.get(id)},409)
           if(job.guided&&job.routingSeal)return fallback('本修订包含已确认走线，请从布线断点恢复')
@@ -640,7 +704,8 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
               if(!layoutTransfer)return send({error:'缺少已校验的原理图转板断点，不能接手'},409)
               try{
                 if(req.method==='GET')return send(openEditor(saved.checkpoint,job.routingSeal))
-                const {next,preview}=await planBranch(saved.checkpoint,job.routingSeal,editing?body:body.guide)
+                const guide=editing?body:body.guide
+                const {next,preview}=guide?.moves?planPlacement(saved.checkpoint,job.routingSeal,guide,layoutTransfer):await planBranch(saved.checkpoint,job.routingSeal,guide)
                 if(editing)return send(preview)
                 saved.checkpoint=next
               }catch(e){
@@ -652,7 +717,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             if(!layoutTransfer&&tasks.isBusy(workspace))return send({error:'工程仍在执行'},409)
             if(layoutTransfer&&!edaStatus().available)return send({error:'嘉立创后台不可用，请检查后重试。'},409)
             const resumeId='resume-'+randomUUID().slice(0,12)
-            const guided=!!saved.checkpoint.branches?.length
+            const guided=!!saved.checkpoint.branches?.length||!!layoutTransfer?.prepared.design.reviewedPlacement
             if(guided&&!layoutTransfer)return send({error:'缺少转板断点，已保留手绘分支'},409)
             const stopping=tasks.stopPausedForResume(id)
             if(stopping)await stopping
@@ -668,6 +733,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
                   saved=readRoutingCheckpoint({...target,sealHash:seals.routingSeal})
                   ctx.stagedTransfer=true
                 }
+                ctx.pauseBeforeCopper=body.pauseBeforeCopper===true&&!!body.guide?.moves
                 const result=await runEngineeringTask(ctx,undefined,{mode:'design'},{layoutTransfer,routingTransfer:saved.checkpoint})
                 return {...result,resumedFrom:id,projectId:ctx.projectId}
               }
@@ -690,6 +756,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           return send(publicFrame(id,tasks.frame(id,seq),seq)||{})
         }
         if(req.method==='POST'&&op==='pause')return tasks.pause(id)?send({ok:true}):send({error:'当前步骤已结束或不支持暂停'},409)
+        if(req.method==='POST'&&op==='wiring-review')return tasks.chooseWiring(id,body)?send({ok:true}):send({error:'选择无效或核对内容已更新，请查看当前任务'},409)
         if(req.method==='POST'&&op==='approve'){
           let rollback,approved=false
           try{

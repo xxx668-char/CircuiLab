@@ -1,4 +1,4 @@
-const extensions='.eprj3,.epcb2,.kicad_pcb,.epro2,.zip,.stl,.step,.csv,.tsv,.net,.md,.txt,.json,.pdf,.png,.jpg,.jpeg'
+const extensions='.eprj3,.pcbdoc,.epcb2,.kicad_pcb,.epro2,.zip,.stl,.step,.csv,.tsv,.net,.md,.txt,.json,.pdf,.png,.jpg,.jpeg'
 export function encodeFile(file){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader()

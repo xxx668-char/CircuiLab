@@ -263,7 +263,7 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     const layersVal=comp?.querySelector('.board-layers')?.value||'2'
     const profileVal=comp?.querySelector('.board-profile')?.value||'mcu'
     const policyVal=comp?.querySelector('.policy')?.value||'auto'
-    const effortVal=comp?.querySelector('.effort')?.value||'medium'
+    const effortVal=comp?.querySelector('.effort')?.value||'auto'
     const serviceSel=comp?.querySelector('.service')
     const serviceLabel=serviceSel?.options?.[serviceSel.selectedIndex]?.textContent||'未选择模型'
     const hasService=Boolean(serviceSel?.value)
@@ -316,7 +316,7 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
         [['mcu','MCU 通用'],['usb','USB 接口'],['analog','模拟采集'],['power','电源控制']].map(([v,t])=>'<option value="'+v+'"'+(v===profileVal?' selected':'')+'>'+t+'</option>').join('')+
         '</select></label>':'')+
       '<label>推理强度<select id="v1Effort">'+
-      [['low','低'],['medium','中'],['high','高']].map(([v,t])=>'<option value="'+v+'"'+(v===effortVal?' selected':'')+'>'+t+'</option>').join('')+
+      [['auto','自动'],['low','低'],['medium','中'],['high','高']].map(([v,t])=>'<option value="'+v+'"'+(v===effortVal?' selected':'')+'>'+t+'</option>').join('')+
       '</select></label>'+
       '<div class="v1-stackup"><h4>叠层模板说明 <span class="v1-chip is-off">未做阻抗求解</span></h4>'+
       stack.map(([l,desc,cls])=>'<div class="v1-stack-row"><span class="v1-layer-dot" data-l="'+cls+'"></span><b class="mono">'+l+'</b><span>'+desc+'</span></div>').join('')+'</div>'+

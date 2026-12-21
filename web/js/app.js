@@ -1,7 +1,10 @@
+import {intent,isBoardFile} from './assistant-intent.js'
+import {chatView} from './assistant-chat.js'
+import {openBudget,preflightCard} from './hand-cost.js'
 import {createDrawing} from './drawing.js'
 import {bom,setupCatalog,setupSheet,planningView,showPart} from './library.js'
 import {attachFiles,encodeFile} from './attachments.js'
-import {icon,logo,artwork} from './art.js'
+import {icon,logo} from './art.js'
 import {createCanvas,colors} from './pcb-canvas.js'
 import {fillModelSelectors,setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
@@ -14,7 +17,11 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let board,scope,active,toastTimer,providers=[],manager,edaStatus={},singleLayer=false,wbV1,focusMemory=null
 let wbModelSwitched=false
 function setActive(id){
-  if(active!==id)wbModelSwitched=false
+  if(active!==id){
+    wbModelSwitched=false
+    const field=$('#copilotComposer .effort')
+    if(field&&jobs.get(id)?.reasoningEffort)field.value=jobs.get(id).reasoningEffort
+  }
   active=id
 }
 function syncWorkbenchModelBar(){
@@ -41,11 +48,34 @@ async function api(url,body,method='POST'){
   return data
 }
 const safe=fn=>async(...args)=>{try{await fn(...args)}catch(e){toast(e.message)}}
+async function showLessons(){
+  const list=await api('lessons')
+  const box=$('#lessons div')
+  box.textContent='只为相同设计调整候选顺序，有效期 30 天。每次仍重新布线和核验。'
+  if(!list.length)box.append(' 当前没有可用的对照记录。')
+  for(const lesson of list){
+    const {key,proof,time,state,measured,alternative,trials}=lesson
+    const row=document.createElement('p')
+    const passed=trials.filter(s=>s==='PASSED').length
+    const measure=a=>a[0].toFixed(1)+' mm / '+a[1]+' 过孔 / '+a[2]+' 交叉'
+    row.textContent=[lesson.strategy,({verified:'可复验',revoked:'已停用',suspended:'已暂停',expired:'已过期'})[state],
+      new Date(time).toLocaleDateString(),lesson.version,proof.slice(0,12),
+      '通过 '+passed+'/'+trials.length,'优选 '+measure(measured),'对照 '+measure(alternative),...trials.filter(s=>s!=='PASSED')].join(' · ')
+    if(state!=='revoked'){
+      const button=document.createElement('button')
+      button.textContent='停用此经验'
+      button.onclick=safe(async()=>{await api('lessons/revoke',{key,time,proof});await showLessons()})
+      row.append(button)
+    }
+    box.append(row)
+  }
+}
+$('#lessons').ontoggle=safe(async()=>{if($('#lessons').open)await showLessons()})
 const tabs={launchpad:'启动台',workbench:'工作台',catalog:'器件库',tasks:'任务舱',settings:'设置'}
 $('#rail').innerHTML=logo+Object.entries(tabs).map(([k,v])=>'<button data-nav="'+k+'" title="'+v+'" aria-label="'+v+'">'+icon(k)+(k==='tasks'?'<span id="badge" hidden></span>':'')+'</button>').join('')+'<button id="themeToggle" data-theme-button></button><span id="edaStatusDot"></span>'
 all('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon))
 if(window.circuilab){document.documentElement.dataset.desktop='true';$('#titlebar').hidden=false}
-$('#dropzone').insertAdjacentHTML('beforeend',artwork())
+
 let returnView='launchpad'
 function navigate(view){
   if(view==='catalog')returnView=$('[data-view=workbench]').hidden?'launchpad':'workbench'
@@ -162,6 +192,142 @@ function drawer(name,open){
     requestAnimationFrame(()=>{renderer.invalidate();viewer3d?.resize()})
   }
 }
+function ensureCopilotInputReady(){
+  drawer('aiBtn',true)
+  setCopilotBottomCollapsed(false)
+}
+let setCopilotBottomCollapsed=()=>{}
+function initCopilotVerticalLayout(){
+  const host=$('#copilotDrawer'),bottom=$('#copilotBottom'),bottomHandle=$('#copilotBottomResizer')
+  const localEdit=$('#localEditPanels'),localHandle=$('#localEditResizer')
+  const toggleBtn=$('#copilotStreamToggle'),restoreBtn=$('#copilotBottomRestore')
+  const growBtn=$('#copilotBottomGrow'),shrinkBtn=$('#copilotBottomShrink')
+  if(!host||!bottom||!bottomHandle)return
+  const bottomBounds=()=>{
+    const h=host.clientHeight||window.innerHeight||820
+    return [88,Math.max(180,Math.floor(h*0.72))]
+  }
+  const localBounds=()=>{
+    const h=host.clientHeight||window.innerHeight||820
+    return [64,Math.max(140,Math.floor(h*0.62))]
+  }
+  const setBottomCollapsed=collapsed=>{
+    const flag=Boolean(collapsed)
+    host.dataset.bottomCollapsed=flag?'true':'false'
+    localStorage.copilotBottomCollapsed=flag?'true':'false'
+    if(restoreBtn)restoreBtn.hidden=!flag
+    if(toggleBtn){
+      toggleBtn.textContent=flag?'恢复输入':'放大过程'
+      toggleBtn.setAttribute('aria-pressed',String(flag))
+    }
+  }
+  setCopilotBottomCollapsed=setBottomCollapsed
+  const setBottomHeight=px=>{
+    if(px===null){
+      host.style.removeProperty('--copilot-bottom-h')
+      localStorage.removeItem('copilotBottomH')
+      return
+    }
+    const [minH,maxH]=bottomBounds()
+    const next=Math.round(Math.min(maxH,Math.max(minH,px)))
+    setBottomCollapsed(false)
+    host.style.setProperty('--copilot-bottom-h',next+'px')
+    localStorage.copilotBottomH=String(next)
+  }
+  const setLocalHeight=px=>{
+    if(px===null){
+      host.style.removeProperty('--local-edit-h')
+      localStorage.removeItem('localEditH')
+      return
+    }
+    const [minH,maxH]=localBounds()
+    const next=Math.round(Math.min(maxH,Math.max(minH,px)))
+    host.style.setProperty('--local-edit-h',next+'px')
+    localStorage.localEditH=String(next)
+  }
+  const savedBottom=Number(localStorage.copilotBottomH)
+  if(Number.isFinite(savedBottom)&&savedBottom>=88)setBottomHeight(savedBottom)
+  setBottomCollapsed(localStorage.copilotBottomCollapsed==='true')
+  const savedLocal=Number(localStorage.localEditH)
+  if(Number.isFinite(savedLocal)&&savedLocal>=64)setLocalHeight(savedLocal)
+
+  if(toggleBtn)toggleBtn.onclick=()=>setBottomCollapsed(host.dataset.bottomCollapsed!=='true')
+  if(restoreBtn)restoreBtn.onclick=()=>setBottomCollapsed(false)
+  if(growBtn)growBtn.onclick=()=>{
+    if(host.dataset.bottomCollapsed==='true')return setBottomCollapsed(false)
+    setBottomHeight((bottom.getBoundingClientRect().height||220)+90)
+  }
+  if(shrinkBtn)shrinkBtn.onclick=()=>{
+    if(host.dataset.bottomCollapsed==='true')return
+    const cur=bottom.getBoundingClientRect().height||220
+    if(cur<=140)setBottomCollapsed(true)
+    else setBottomHeight(Math.max(88,cur-90))
+  }
+
+  bottomHandle.addEventListener('dblclick',e=>{
+    if(e.target.closest('button'))return
+    setBottomCollapsed(false)
+    setBottomHeight(null)
+  })
+  bottomHandle.addEventListener('pointerdown',e=>{
+    if(e.button!==0||e.target.closest('button'))return
+    e.preventDefault()
+    const startY=e.clientY
+    const startH=host.dataset.bottomCollapsed==='true'?32:bottom.getBoundingClientRect().height
+    bottomHandle.setPointerCapture(e.pointerId)
+    document.body.classList.add('is-vresizing')
+    bottomHandle.classList.add('is-dragging')
+    const onMove=ev=>{
+      const raw=startH+(startY-ev.clientY)
+      if(raw<64)setBottomCollapsed(true)
+      else setBottomHeight(raw)
+    }
+    const onUp=ev=>{
+      bottomHandle.releasePointerCapture?.(ev.pointerId)
+      document.body.classList.remove('is-vresizing')
+      bottomHandle.classList.remove('is-dragging')
+      bottomHandle.removeEventListener('pointermove',onMove)
+      bottomHandle.removeEventListener('pointerup',onUp)
+      bottomHandle.removeEventListener('pointercancel',onUp)
+    }
+    bottomHandle.addEventListener('pointermove',onMove)
+    bottomHandle.addEventListener('pointerup',onUp)
+    bottomHandle.addEventListener('pointercancel',onUp)
+  })
+
+  if(localHandle&&localEdit){
+    localHandle.addEventListener('dblclick',()=>setLocalHeight(null))
+    localHandle.addEventListener('pointerdown',e=>{
+      if(e.button!==0)return
+      e.preventDefault()
+      const startY=e.clientY
+      const startH=localEdit.getBoundingClientRect().height
+      localHandle.setPointerCapture(e.pointerId)
+      document.body.classList.add('is-vresizing')
+      localHandle.classList.add('is-dragging')
+      const onMove=ev=>setLocalHeight(startH+(ev.clientY-startY))
+      const onUp=ev=>{
+        localHandle.releasePointerCapture?.(ev.pointerId)
+        document.body.classList.remove('is-vresizing')
+        localHandle.classList.remove('is-dragging')
+        localHandle.removeEventListener('pointermove',onMove)
+        localHandle.removeEventListener('pointerup',onUp)
+        localHandle.removeEventListener('pointercancel',onUp)
+      }
+      localHandle.addEventListener('pointermove',onMove)
+      localHandle.addEventListener('pointerup',onUp)
+      localHandle.addEventListener('pointercancel',onUp)
+    })
+  }
+  window.addEventListener('resize',()=>{
+    const cur=Number(localStorage.copilotBottomH)
+    if(Number.isFinite(cur)&&cur>=88&&!host.hidden){
+      const [,maxH]=bottomBounds()
+      if(cur>maxH)setBottomHeight(maxH)
+    }
+  })
+}
+initCopilotVerticalLayout()
 $('#aiBtn').onclick=()=>drawer('aiBtn')
 $('#layerBtn').onclick=()=>drawer('layerBtn')
 $('#focusCanvasBtn').onclick=toggleFocusMode
@@ -218,7 +384,7 @@ const offsets=all('#shellOffsets input'),maskSelect=$('#solderMaskSelect')
 let viewer3d,sceneRequest=0,savedShell,view='pcb',stackup='',cloudHeights=0
 const loadSheet=setupSheet({safe,assist:(word,ids)=>{
   renderer.spotlight(word)
-  drawer('aiBtn',true)
+  ensureCopilotInputReady()
   const input=$('#copilotComposer textarea')
   input.value='审阅 '+word+' 的连接（'+ids.join('、')+'），请提出修改方案。'+input.value
   input.focus()
@@ -258,7 +424,7 @@ function showFit({shell,fit}){
   for(const button of report.querySelectorAll('[data-hit]'))button.onclick=()=>renderer.spotlight(button.dataset.hit)
   $('#fitToCopilot').onclick=()=>{
     if(active&&(busy(jobs.get(active))||jobs.get(active)?.projectId!==board.projectId)){setActive(null);renderTasks()}
-    drawer('aiBtn',true)
+    ensureCopilotInputReady()
     const input=$('#copilotInput')
     input.value=fit.aiPromptDraft
     input.focus()
@@ -697,18 +863,19 @@ async function updateRuntime(){
     row('terminal','MCP 工具扩展','已连接或配置 '+enabledMcp+' 项',enabledMcp||connectedMcp)
   wbV1?.refresh()
 }
+const assistant=chatView($('#assistantThread'))
 function composer(launch){
   const host=$(launch?'#launchComposer':'#copilotComposer')
-  host.innerHTML='<div class="composer"><input class="attachment-input" type="file" multiple hidden><div class="attachments"></div><button class="scope" hidden></button><textarea id="'+(launch?'launchInput':'copilotInput')+'" placeholder="'+(launch?'描述诊断目标、指定网络的改板需求，或要设计的电路模块…':'输入工程任务，可限定网络、位号或框选区域…')+'"></textarea><div class="actions">'+
+  host.innerHTML='<div class="composer"><input class="attachment-input" type="file" multiple hidden><div class="attachments"></div><button class="scope" hidden></button><textarea id="'+(launch?'launchInput':'copilotInput')+'" placeholder="'+(launch?'':'输入工程任务，可限定网络、位号或框选区域…')+'"></textarea><div class="actions">'+
     '<button class="upload" title="拖入附件或选择文件，每次最多 8 个，单个不超过 20 MiB">'+icon('clip')+'上传文件</button>'+
     '<select aria-label="执行策略" class="policy"><option value="auto">智能自动</option><option value="approve">先规划后确认</option></select>'+
     '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理模型…</button>'+
-    '<select aria-label="思考强度" class="effort"><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select>'+
+    '<select aria-label="思考强度" class="effort" title="自动按阶段选择，后台 CLI 保持轻量。实际支持取决于模型"><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
     '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版 (.eprj3)</option><option value="altium">Altium Designer (.PrjPcb/.PcbDoc)</option><option value="kicad">KiCad (.kicad_pcb)</option></select>'+
     '<select class="board-layers" id="'+(launch?'launchBoardLayers':'copilotBoardLayers')+'" aria-label="板层结构" hidden><option value="2">2 层板 (默认)</option><option value="4">4 层板 (内电层 GND+PWR)</option></select>'+
     '<select class="board-profile" aria-label="四层设计策略" hidden><option value="mcu">MCU 通用</option><option value="usb">USB 接口</option><option value="analog">模拟采集</option><option value="power">电源控制</option></select>'+
-    '<select class="layout-policy" aria-label="布局选优方式" hidden><option value="balanced">综合选优</option><option value="quality">工程质量优先</option><option value="compact">紧凑优先</option><option value="compare">多方案 · 验证前三名</option></select>'+
+    '<select class="layout-policy" aria-label="布局选优方式" hidden><option value="balanced">综合选优</option><option value="quality">工程质量优先</option><option value="compact">紧凑优先</option><option value="compare">多方案 · 验证前三名</option><option value="compare-fresh">多方案 · 停用经验</option><option value="manual">布局后等我接手</option></select>'+
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
@@ -753,7 +920,7 @@ function composer(launch){
   }
   get('.board-layers').onchange=get('.mode').onchange=e=>{
     review.hidden=get('.mode').value!=='design'
-    research.hidden=review.hidden
+    research.hidden=!launch&&review.hidden
     get('.layout-policy').hidden=review.hidden||!['auto','jlc'].includes(get('.target').value)
     if(e?.target===get('.board-layers'))e.target.dataset.explicit='yes'
     get('.target').hidden=get('.board-layers').hidden=get('.mode').value!=='design'
@@ -762,28 +929,24 @@ function composer(launch){
   }
   syncParams()
   if(launch){
-    const starters=[
-      ['STM32F103 最小系统','design','设计 STM32F103C8T6 最小系统，包含 3.3 V 去耦、复位、启动配置、8 MHz 晶振和 SWD 接口。请列出引脚分配和布局约束。'],
-      ['USB-C 5V→3.3V 稳压','design','设计 USB-C 5V 输入、3.3V / 300 mA 输出的稳压模块，包含 CC 下拉、输入保护与滤波，核算压降与温升。'],
-      ['电源热评估与审板','read','检查当前板的电源路径，列出各稳压器的压差、损耗和温升，核对载流线宽与散热铜面积。注明需要补充的负载和环境参数。'],
-      ['3D 装壳干涉校验','read','根据 3D 视图的装配预检报告，逐项复核板边、安装孔及顶底盖净空，按位号列出超高量与调整建议。缺少报告时请先列出所需尺寸。']
-    ]
-    const chips=document.createElement('div')
-    chips.className='starters'
-    chips.setAttribute('role','group')
-    chips.setAttribute('aria-label','工程起手模板')
-    for(const [label,mode,prompt] of starters){
-      const chip=document.createElement('button')
-      chip.textContent=label
-      chip.onclick=()=>{
-        get('.mode').value=mode
-        get('.mode').onchange()
-        get('textarea').value=prompt
-        get('textarea').focus()
-      }
-      chips.append(chip)
-    }
-    host.prepend(chips)
+    const advanced=document.createElement('div'),toggle=document.createElement('button')
+    advanced.className='advanced'
+    advanced.hidden=true
+    toggle.textContent='更多'
+    toggle.className='advanced-toggle'
+    toggle.setAttribute('aria-expanded','false')
+    toggle.onclick=()=>{advanced.hidden=!advanced.hidden;toggle.setAttribute('aria-expanded',String(!advanced.hidden))}
+    get('.mode').prepend(new Option('自动识别','auto',true,true))
+    get('.mode').value='auto'
+    for(const key of ['policy','mode','target','board-layers','board-profile','layout-policy'])advanced.append(get('.'+key))
+    advanced.append(research,review)
+    research.hidden=false
+    get('.run').before(toggle)
+    get('.composer').append(advanced)
+    get('textarea').setAttribute('aria-label','输入消息或工程需求')
+    get('.manage-providers').textContent='模型设置'
+    get('.run').textContent='发送'
+    get('.run').title='Ctrl + Enter'
   }
   const savedTarget=localStorage.edaTarget
   if(savedTarget&&[...get('.target').options].some(o=>o.value===savedTarget))get('.target').value=savedTarget
@@ -791,19 +954,50 @@ function composer(launch){
     localStorage.edaTarget=get('.target').value
     all('.target').forEach(s=>{
       s.value=localStorage.edaTarget
-      s.closest('.actions').querySelector('.mode').onchange()
+      s.closest('.composer').querySelector('.mode').onchange()
     })
   }
-  get('.effort').value=localStorage.effort||'medium'
-  get('.effort').onchange=()=>{
-    localStorage.effort=get('.effort').value
-    all('.effort').forEach(s=>s.value=localStorage.effort)
+  get('.effort').value='auto'
+  const input=get('textarea')
+  input.setAttribute('aria-label',launch?'输入消息':'输入工程任务')
+  input.title='Enter 发送，Shift + Enter 换行'
+  input.onkeydown=e=>{
+    if(e.key!=='Enter'||e.isComposing||e.keyCode===229||e.shiftKey||e.altKey||e.metaKey)return
+    e.preventDefault()
+    if(e.repeat||host.inert||get('.run').hidden||!input.value.trim())return
+    get('.run').click()
   }
-  get('textarea').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'&&!get('.run').hidden)get('.run').click()}
   get('.run').onclick=safe(async()=>{
-    const prompt=get('textarea').value.trim(),profileId=get('.service').value,mode=get('.mode').value
-    if(host.inert||get('.run').hidden)return
+    const prompt=get('textarea').value.trim(),profileId=get('.service').value
+    let mode=get('.mode').value
+    const auto=mode==='auto'
+    if(host.inert||get('.run').hidden||launch&&assistant.busy)return
+    if(auto)mode=intent(prompt,{hasBoard:!!board,files:attachments.files,followup:assistant.active})
     if(!prompt)throw Error('请输入工程任务')
+    if(mode==='resume'){
+      const rows=[...jobs.values()].filter(t=>busy(t)||t.status==='failed'&&(t.planningSeal||t.routingSeal||t.layoutSeal)).filter(t=>!t.checkpointConsumedBy)
+      if(rows.length!==1){navigate('tasks');return toast(rows.length?'请选择要继续的任务':'未找到可继续的任务')}
+      return all('#strip [data-jump]').find(b=>b.dataset.jump===rows[0].id)?.click()
+    }
+    if(mode==='ask'){
+      const draft=input.value
+      host.inert=true
+      try{
+        if(profileId&&!await manager.flush())throw Error('模型未保存，请检查设置')
+        input.value=''
+        if(await assistant.send(prompt,{profileId,reasoningEffort:get('.effort').value,research:research.firstChild.checked}))get('.effort').value='auto'
+        else input.value=draft
+      }catch(e){input.value=draft;throw e}
+      finally{
+        host.inert=false
+        if(document.activeElement===document.body||host.contains(document.activeElement))input.focus({preventScroll:true})
+      }
+      return
+    }
+    const boards=attachments.files.filter(isBoardFile)
+    if(boards.length>1||boards.length&&mode!=='read')throw Error('请先单独载入要处理的工程，再指定操作')
+    if(auto&&mode==='edit'&&(!board||!scope||!Object.keys(scope).length))throw Error('请打开工程并选中要修改的对象')
+    if(auto&&mode==='read'&&!boards.length&&/上传的|附件/.test(prompt)&&!attachments.files.length)throw Error('请先添加要检查的文件')
     if(!board&&mode!=='design'&&(!attachments.files.length||mode==='edit'))return choose()
     const peerReview=mode==='design'&&review.firstElementChild.checked
     const requireApproval=peerReview||get('.policy').value==='approve'
@@ -821,14 +1015,24 @@ function composer(launch){
       if(profileId&&!await manager.flush()&&Object.values(model.roleRouting).some(Boolean))
         throw Error('模型分工未同步，请重新保存后再运行')
       const freshDesign=launch&&mode==='design'
-      job=await api('tasks',{boardId:freshDesign?undefined:board?.id,continueInWorkspace:!!projectId,projectId,target:get('.target').value,
-        layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:freshDesign?undefined:scope,mode,...model,reasoningEffort:get('.effort').value,
-        layoutPolicy:get('.layout-policy').hidden?'balanced':get('.layout-policy').value,
-        webResearch:mode==='design'&&research.firstChild.checked,peerReview,requireApproval,attachments:await Promise.all(attachments.files.map(encodeFile))})
+      let inspected
+      if(boards.length){
+        if(/\.eprj3$/i.test(boards[0].name))throw Error('请用打开目录选择完整 .eprj3 工程')
+        inspected=await api('boards/open',await encodeFile(boards[0]))
+        if(!inspected.id)throw Error('未能载入附件中的板')
+        toast('检查 '+inspected.name+' · 修订 '+(inspected.revision??'源文件'))
+      }
+      job=await api('tasks',{boardId:freshDesign?undefined:inspected?.id??board?.id,continueInWorkspace:!inspected&&!!projectId,projectId:inspected?undefined:projectId,target:get('.target').value,
+        layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:freshDesign||inspected?undefined:scope,mode,autoIntent:auto,...model,reasoningEffort:get('.effort').value,
+        layoutPolicy:get('.layout-policy').hidden?'balanced':get('.layout-policy').value==='compare-fresh'?'compare':get('.layout-policy').value,
+        useExperience:get('.layout-policy').value!=='compare-fresh',
+        webResearch:mode==='design'&&research.firstChild.checked,peerReview,requireApproval:requireApproval||auto&&mode==='edit',attachments:await Promise.all(attachments.files.map(encodeFile))})
+      if(launch)get('.effort').value='auto'
       attachments.clear()
       get('textarea').value=''
     }finally{host.inert=false}
-    setActive(job.id);jobs.set(active,job);watch(active);renderTasks()
+    if(launch&&mode!=='design')$('#homeQueue').open=true
+    jobs.set(job.id,job);setActive(job.id);watch(active);renderTasks()
     if(launch&&mode==='design'){navigate('workbench');wbV1?.setStage('review')}
     if(!launch||mode==='design')drawer('aiBtn',true)
     wbV1?.refresh()
@@ -850,7 +1054,7 @@ function followRouting(job){
 const drawing=createDrawing($('#liveDesign'),{api,onHandoff:followRouting,onPaused:async id=>{
   jobs.set(id,await api('tasks/'+id));renderTasks()
 },start(){
-  drawer('aiBtn',true);designMode();$('#copilotInput').focus()
+  ensureCopilotInputReady();designMode();$('#copilotInput').focus()
 }})
 const notes=new Map()
 function folderRow(dir){
@@ -962,9 +1166,10 @@ function designEvidence(t){
     '</b> · 可再重试 '+esc(comp.remaining)+' 次'+comp.results.map(r=>'<p><b>'+esc(r.id+' · '+r.strategy+' · 第 '+(r.attempt+1)+' 次')+'</b><br>'+
       (r.passed?esc(r.width+' × '+r.height+' mm · 估分 '+r.score+' · 实际线长 '+r.lengthMm.toFixed(1)+' mm · '+r.viaCount+' 个过孔')+
         '<br>'+esc('ERC '+(r.erc??'未核验')+' · DRC '+r.drcCount+' · 飞线 '+r.ratlineCount+' · 回读通过')+
+        (r.engineering?'<br>'+esc(r.engineering.rails.map(p=>p.net+' '+(p.minMm??'待核')+' mm').join(' · ')+' · 器件下穿线 '+r.engineering.crossings+' 段'):'')+
         (t.result?.verified?'<br><button data-candidate="'+r.id+'" data-job="'+t.id+'">查看 '+r.id+' 的 3D</button>':''):esc('未通过 · '+r.error))+'</p>').join('')+
     '<small>'+esc(comp.reason||'仅从通过检查的候选中推荐')+'</small></section>':''
-  return '<div class="design-evidence">'+rows+'<p>'+badges+'</p>'+list+'</div>'
+  return '<div class="design-evidence">'+rows+preflightCard(t)+'<p>'+badges+'</p>'+list+'</div>'
 }
 async function previewCandidate(task,id){
   const row=task.result.report.comparison.results.find(r=>r.id===id&&r.passed)
@@ -1007,10 +1212,22 @@ function recovery(t){
     [/DEVICE_NOT_FOUND|查库|料号|未检索到/,'请补充制造商型号、封装或准确 C 编号。'],
     [/ERC|引脚|接线/,'请核对器件引脚表和未接脚，补充电源与接口要求。'],
     [/DRC|布线|间距|板框/,'请复核固定尺寸、接口位置与走线空间。'],
-    [/401|403|鉴权/,'请在模型设置里核对账号及权限。']
+    [/额度|频率|429/,'请求受到限制，请检查额度或稍后再继续。'],
+    [/401|403|鉴权|登录|权限/,'请在模型设置里核对账号及权限。']
   ].find(([pattern])=>pattern.test(t.error))
   return '<p>'+esc(hint?.[1]||'请检查最后一个步骤的输出。')+'</p>'+
+    (t.planningSeal&&!t.checkpointConsumedBy&&!t.layoutSeal&&!t.routingSeal&&!t.note?'<button data-plan-retry="'+t.id+'">从选料与接线断点续画</button>':'')+
     (t.retryPrompt?'<button data-retry="'+t.id+'">取回需求并修改</button>':'')
+}
+function sendStats(t){
+  const rows=t.modelSends
+  if(!rows?.length)return ''
+  const secs=rows.reduce((n,r)=>n+(r.elapsedMs||0),0)/1000
+  return '<details><summary>模型请求 '+rows.length+'/8 · 重试 '+rows.filter(r=>r.retry).length+' · '+secs.toFixed(1)+' 秒</summary>'+
+    rows.map(r=>'<div>'+esc([r.provider,({selection:'选型',wiring:'接线',fast:'审图',planner:'规划'})[r.stage]||r.stage,({low:'请求低档',medium:'请求中档',high:'请求高档',default:'服务默认'})[r.effort]||'强度未确认',
+      r.elapsedMs==null?'未收到结果':r.elapsedMs+' ms',r.state==='failed'?'请求失败':'',
+      '输入 / 输出 '+(r.inputCount??'未知')+' / '+(r.outputCount??'未知')].filter(Boolean).join(' · '))+'</div>').join('')+
+    '<small>实际推理强度未确认，费用未知。用量以服务返回为准。</small></details>'
 }
 function engineeringBadges(t){
   const skills=t.matchedSkills??t.plan?.matchedSkills??[]
@@ -1031,7 +1248,22 @@ function engineeringBadges(t){
     (geometry?.signal?.pairs?.length?'<details><summary>差分检查 · '+geometry.signal.warnings.length+' 条提示</summary>'+geometry.signal.pairs.map(p=>esc(p.pos+' / '+p.neg+' · 长度差 '+p.deltaMm.toFixed(3)+' mm · 换层 '+p.vias.join('/'))).join('<br>')+'<br>'+esc(geometry.signal.warnings.join(' · '))+'<br>阻抗及参考平面需结合实际叠层复核</details>':'')+
     (routing.length?'<div class="task-routing">'+esc(routing.join(' · '))+'</div>':'')
 }
+const pendingChoices=new Map()
+document.addEventListener('change',e=>{
+  const key=e.target.dataset.wireKey
+  if(key)pendingChoices.set(key,e.target.value)
+})
 function approvalCard(t){
+  const batch=t.wiringReview
+  if(batch){
+    const prefix=t.id+'-'+batch.hash+'-'
+    return '<div class="plan-approval-card" data-batch="'+batch.hash+'"><strong>原理图前核对 · '+batch.issues.length+' 项待定</strong>'+
+      '<p>已检查 '+batch.checked+' 个器件的引脚表。仅提交选中项，完成后重新检查全部接线。</p>'+
+      batch.issues.map(({ref,before,choices},i)=>'<label class="wire-row">'+esc(ref+' · '+before)+
+        '<select data-index="'+i+'" data-wire-key="'+prefix+i+'"><option value="">暂不决定</option>'+
+        choices.map((o,j)=>'<option value="'+j+'" '+(pendingChoices.get(prefix+i)===String(j)?'selected':'')+'>'+esc(o.label)+'</option>').join('')+'</select></label>').join('')+
+      '<div class="actions"><button class="primary" data-choose-wiring="'+t.id+'">确认已选项</button><button data-cancel="'+t.id+'">取消</button></div></div>'
+  }
   const p=t.plan
   return '<div class="plan-approval-card"><strong>执行规划</strong><p>'+esc(p.summary)+'</p>'+
     (t.changeReview?'<strong>请确认本次电气变更 · '+esc(t.revision)+'</strong>'+
@@ -1145,7 +1377,7 @@ function taskCard(t,kind){
       '<i class="step-icon" aria-hidden="true">'+iconGlyph(s.status)+'</i>'+
       '<span class="step-title">'+(i+1)+'. '+esc(s.label)+'</span>'+
       '<time'+liveAttr+'>'+esc(dur)+'</time></summary><pre>'+
-      esc(s.summary||(s.node==='failover'?s.label:(s.status==='pending'?'等待执行':'等待工具输出')))+
+      esc(s.summary||(s.node==='failover'?s.label:(['stopped','cancelled','failed'].includes(s.status)?(t.error||'已停止'):s.status==='pending'?'等待执行':s.status==='done'?'已完成':'等待工具输出')))+
       (s.detail?'\n'+esc(JSON.stringify(s.detail,null,2)):'')+'</pre></details>'
   }).join('')
   const work='<div class="work-header"><span data-work-time="'+t.id+'">'+formatWorkDuration(t)+'</span>'+
@@ -1170,7 +1402,7 @@ function taskCard(t,kind){
     '<h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
     (failText?'<div class="failure-badge">'+esc(failText)+'</div>':'')+
     obstacles+
-    engineeringBadges(t)+
+    engineeringBadges(t)+sendStats(t)+
     (design?.message?'<div class="task-routing">'+esc(design.message)+'</div>':'')+
     (design&&kind==='dock'&&t.status==='failed'&&t.error?'<div class="answer">'+esc(t.error)+'</div>':'')+
     (kind!=='dock'?designEvidence(t)+pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
@@ -1207,13 +1439,19 @@ function renderTasks(){
   $('#badge').hidden=!count;$('#badge').textContent=count
   const empty='<div class="empty"><svg class="wave" viewBox="0 0 190 46" fill="none" stroke="currentColor"><path d="M0 23h55l6-5 8 10 9-18 10 31 11-37 10 25 8-11 6 5h67" stroke-width="1.6"/><circle cx="132" cy="23" r="3" fill="var(--copper)" stroke="none"/></svg><strong>暂无运行中的任务</strong>提交工程任务后，可在这里查看进度</div>'
   const open=all('details[open][data-step]').map(d=>d.dataset.step)
+  $('#homeJobs').innerHTML=list.slice(0,4).map(t=>'<button class="home-job" data-jump="'+esc(t.id)+'">'+icon('chip')+'<span>'+esc(t.title)+'</span><small>'+esc(status[t.status]||t.status)+'</small></button>').join('')
   $('#workspaces').innerHTML=list.filter(t=>t.workspaceDir).map(t=>'<div class="saved-task"><button class="subtle" data-jump="'+t.id+'">'+icon('tasks')+esc(t.title)+'</button>'+folderRow(t.workspaceDir)+'</div>').join('')
   $('#dock').innerHTML=list.slice(0,Math.max(count,4)).map(t=>taskCard(t,'dock')).join('')||empty
   $('#taskList').innerHTML=list.map(t=>taskCard(t,'list')).join('')||empty
   const strip=$('#strip'),left=strip.scrollLeft
   strip.innerHTML='<button id="newTask" title="新并行任务">'+icon('plus')+'并行新任务</button>'+[...jobs.values()].sort((a,b)=>a.created-b.created).map((t,i)=>'<button data-jump="'+t.id+'" class="'+t.status+(t.id===active?' active':'')+'"><b class="dot"></b>#'+(i+1)+' '+esc(t.title.slice(0,8))+'</button>').join('')
   strip.scrollLeft=left
-  $('#stream').innerHTML=active?taskCard(jobs.get(active),'stream'):'<div class="empty">'+(board?'选择网络或框选区域，限定本次任务的范围。':'输入芯片型号、接口和供电要求，开始绘制。')+'</div>'
+  const streamEl=$('#stream')
+  const prevStreamTop=streamEl.scrollTop
+  const streamAtBottom=streamEl.scrollHeight-streamEl.clientHeight-prevStreamTop<28
+  const prevActiveJob=streamEl.dataset.job||''
+  streamEl.dataset.job=active||''
+  streamEl.innerHTML=active?taskCard(jobs.get(active),'stream'):'<div class="empty">'+(board?'选择网络或框选区域，限定本次任务的范围。':'输入芯片型号、接口和供电要求，开始绘制。')+'</div>'
   const current=jobs.get(active)
   designHistory.update(current)
   drawing.show(current,!!board)
@@ -1246,6 +1484,11 @@ function renderTasks(){
     input?.setSelectionRange(focused.selectionStart,focused.selectionEnd)
   }
   all('details[data-step]').forEach(d=>{if(open.includes(d.dataset.step))d.open=true})
+  if(prevActiveJob===(active||'')){
+    streamEl.scrollTop=streamAtBottom&&busy(current)?streamEl.scrollHeight:prevStreamTop
+  }else{
+    streamEl.scrollTop=0
+  }
   wbV1?.refresh()
 }
 $('#thread').ontoggle=safe(async e=>{
@@ -1303,6 +1546,19 @@ document.addEventListener('click',safe(async e=>{
   if(!el)return
   const d=el.dataset
   const resumeId=d.approve||d.resumeRouting||d.resumeLayout
+  if(d.budget)return openBudget(d.budget,api)
+  if(d.reviewTarget){
+    const job=jobs.get(d.task)
+    if(!job)throw Error('找不到对应任务')
+    if(board?.projectId!==job.projectId)await openBoard({projectId:job.projectId})
+    if(board?.revision!==job.revision||board?.proof?.hash!==job.result.report.pcbHash)throw Error('请打开对应的原始修订再定位')
+    navigate('workbench')
+    wbV1?.setStage('review')
+    switchView('pcb')
+    const track=d.index?board.tracks.find(t=>t.index===Number(d.index)&&t.net===d.reviewTarget):null
+    renderer.spotlight(d.reviewTarget,track)
+    return
+  }
   if(d.candidate)return previewCandidate(jobs.get(d.job),d.candidate)
   if(d.logMode!=null){
     designHistory.mode(d.logMode)
@@ -1372,6 +1628,15 @@ document.addEventListener('click',safe(async e=>{
     setActive(job.id);jobs.set(active,job);watch(active)
     navigate('workbench');drawer('aiBtn',true);renderTasks()
   }
+  if(d.planRetry){
+    el.disabled=true
+    try{
+      const job=await api('tasks',{resumePlanning:d.planRetry,profileId:$('[data-view=launchpad] .service')?.value})
+      jobs.get(d.planRetry).checkpointConsumedBy=job.id
+      jobs.set(job.id,job);setActive(job.id);watch(active)
+      navigate('workbench');drawer('aiBtn',true);renderTasks()
+    }finally{el.disabled=false}
+  }
   if(d.retry){
     const task=jobs.get(d.retry)
     const input=$('#launchInput')
@@ -1385,6 +1650,17 @@ document.addEventListener('click',safe(async e=>{
   if(d.pause){
     el.disabled=true
     try{await api('tasks/'+d.pause+'/pause',{})}finally{el.disabled=false}
+  }
+  if(d.chooseWiring){
+    const box=el.closest('[data-batch]'),id=d.chooseWiring
+    const picks=[...box.querySelectorAll('select')].filter(s=>s.value!=='').map(s=>({index:+s.dataset.index,choice:+s.value}))
+    if(!picks.length)return toast('请先选择需要确认的项目')
+    el.disabled=true
+    try{
+      await api('tasks/'+id+'/wiring-review',{hash:box.dataset.batch,picks})
+      for(const s of box.querySelectorAll('select'))pendingChoices.delete(s.dataset.wireKey)
+    }finally{el.disabled=false;watch(id)}
+    return
   }
   if(d.approve){
     el.disabled=true
@@ -1402,7 +1678,7 @@ document.addEventListener('click',safe(async e=>{
         if(d.approve===active&&wbModelSwitched){
           const profile=manager.activeProfile()
           approval.modelOverride=profile?{...manager.settings(profile.id),roleRouting:manager.roleRouting(),
-            reasoningEffort:$('#copilotComposer .effort')?.value||localStorage.effort||'medium'}:null
+            reasoningEffort:$('#copilotComposer .effort')?.value||'auto'}:null
         }
       }
       await api('tasks/'+d.approve+'/approve',approval)
@@ -1417,7 +1693,13 @@ document.addEventListener('click',safe(async e=>{
   if(d.tool)d.tool==='K'?renderer.fit():d.tool==='S'?renderer.toggle():renderer.tool(d.tool)
   if(d.layer){renderer.layer(d.layer);el.closest('label').querySelector('input').checked=true}
   if(el.classList.contains('scope'))renderer.spotlight('')
-  if(el.id==='newTask'){setActive(null);renderTasks();$('#copilotInput').focus()}
+  if(el.id==='newTask'){
+    setActive(null);ensureCopilotInputReady()
+    const field=$('#copilotComposer .effort')
+    field.value='auto'
+    field.dispatchEvent(new Event('change',{bubbles:true}))
+    renderTasks();$('#copilotInput').focus()
+  }
   if(d.cancel||el.classList.contains('stop')){
     const id=d.cancel||active
     await api('tasks/'+id+'/cancel',{})
@@ -1460,7 +1742,7 @@ wbV1=setupWorkbenchV1({
       if(!board)return toast('请先加载板图')
       wbV1.setStage('review')
       if(ref){switchView(targetView==='view3d'?'view3d':'pcb');renderer.spotlight(ref)}
-      drawer('aiBtn',true)
+      ensureCopilotInputReady()
       const input=$('#copilotInput')
       if(input){
         input.value=input.value.trim()?input.value.trim()+'\n'+prompt:prompt

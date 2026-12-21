@@ -3,6 +3,9 @@ import {checkF103PinMap,stm32PackageSource} from './package-fit.js'
 // Exact order code + package, including the MCP6001 suffix: R/U swap supply pins.
 // A public search result can help find a document, never create a pin rule.
 const references=[
+  {model:/^TB6612FNG(?:\(O,C,8,EL\)?)?$/,manufacturer:/^TOSHIBA\b/i,pkg:/^SSOP-24(?:_L8\.4-W5\.8-P0\.65-|-208mil$)/i,
+    source:'Toshiba TB6612FNG · p.7',url:'https://toshiba.semicon-storage.com/info/TB6612FNG_datasheet_en_20141001.pdf?did=10660&prodName=TB6612FNG#page=7',
+    names:'AO1 AO1 PGND1 PGND1 AO2 AO2 BO2 BO2 PGND2 PGND2 BO1 BO1 VM2 VM3 PWMB BIN2 BIN1 GND STBY VCC AIN1 AIN2 PWMA VM1'.split(' ')},
   {model:/^STM32F103C8T6(?:TR)?$/,manufacturer:/^(?:ST\b|STMicroelectronics|意法半导体)/i,
     pkg:/^LQFP[-_ ]?48(?=$|[ _(-])/i,source:'ST DS5319 Rev 20 · 图 8',url:stm32PackageSource+'#page=26',stm32:true},
   {model:/^AP2112K-3\.3TRG1$/,manufacturer:/^Diodes\b/i,pkg:/^SOT[-_ ]?25(?:[-_ ]5)?(?:[_ -]|$)/i,
@@ -37,6 +40,25 @@ export function wiringCatalog(catalog){
     return !r.names||item.pins.every(p=>r.names[Number(p.pinNumber)-1]===norm(p.pinName))
   }).sort((a,b)=>Number(!!referenceFor(b))-Number(!!referenceFor(a)))
 }
+// Rank only the prompt projection. Keep the full library for deterministic validation.
+export function promptCatalog(catalog,request){
+  const rows=wiringCatalog(catalog)
+  if(rows.length<=44)return rows
+  const query=norm(request)
+  const score=(p,i)=>{
+    const model=norm(p.manufacturerPart||p.name).split(/[ (,]/)[0]
+    if(query.includes(p.part)||model.length>=5&&query.includes(model))return 0
+    if(referenceFor(p)||i<6)return 1
+    if(/0603|0805|HDR|TERMINAL|开关|排针|接线端子|连接器|SWITCH/i.test([p.footprint,p.name,p.value].join(' ')))return 2
+    return 3
+  }
+  const sorted=rows.map((p,i)=>({p,score:score(p,i)})).sort((a,b)=>a.score-b.score)
+  const shown=new Set()
+  for(const {p,score} of sorted)if(score===0||shown.size<34)shown.add(p)
+  for(const p of rows.slice(-10))shown.add(p)
+  return [...shown]
+}
+
 export function inspectPins(design,catalog,{research=[],generated=false}={}){
   const parts=[],needsReview=[],conflicts=[]
   const library=new Map(catalog.map(c=>[c.part,c]))

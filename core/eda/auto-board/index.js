@@ -1,7 +1,11 @@
+import {reviewWiring} from './wiring-review.js'
+import {routingExperience,caseKey} from './experience.js'
+import {checkLocks} from './placement-handoff.js'
+import {planPcb,reviewPcb,candidateMetrics} from '../../agent/pcb-planner.js'
 import {restoreLayoutBoard} from './transfer-checkpoint.js'
 import {assertRoutingHashes,hashRoutingInputs,sealRoutingCheckpoint} from './routing-checkpoint.js'
 import {designAttemptSummary,DESIGN_ATTEMPTS} from '../../agent/task-summary.js'
-import {tidyRoutes,layoutReview,widenPowerRoutes} from './layout-review.js'
+import {tidyRoutes,layoutReview,widenPowerRoutes,widenDrivePaths} from './layout-review.js'
 import {signalReview,profiles} from './signal-review.js'
 import {searchTerms,requirements,verifyRequest,circuitGraph,localDesignTarget} from './circuit-ir.js'
 import fs from 'node:fs'
@@ -14,15 +18,16 @@ import {runKicadDrc} from '../kicad-bridge.js'
 import {makeBlank} from './blank.js'
 import {member,digest} from './native.js'
 import {runSchematicErc} from './erc.js'
+import {repairReferences,patchComponent} from './planning-repair.js'
 import {resolvePlacementHints} from './placement-hints.js'
 import {collectDesignKnowledge} from './design-knowledge.js'
 import {createSheet,importSheet} from './sheet.js'
 import {importedBoard,encodeBoard} from './format.js'
 import {chooseLayout} from './layout-candidates.js'
-import {shortlist,rankPassed} from './comparison.js'
+import {shortlist,rankPassed,engineeringMetrics,explainChoice} from './comparison.js'
 import {reviewEvidence} from './review-evidence.js'
 import {publicResearch} from './public-research.js'
-import {inspectPins,requireEvidence,referenceFor,wiringCatalog} from './pin-review.js'
+import {inspectPins,requireEvidence,referenceFor,wiringCatalog,promptCatalog} from './pin-review.js'
 import {captureEditor,verifyGuides} from './routing-guidance.js'
 import {routeBoard,LayoutConflict,routePolicy} from './router.js'
 import {checkLayout} from './measure.js'
@@ -108,7 +113,7 @@ const seedMilestones=(active='selection')=>DESIGN_MILESTONES.map(([node,label],i
   return {node,label,milestone:true,status:i<activeIdx?'done':i===activeIdx?'active':'pending'}
 })
 export async function prepareDesign({prompt,client,componentPlan,lookup=cli.lookupCatalog,withEdaLock=direct,
-  workspace,revisionDir,userRequest,profile,lockedLayers=false,signal,target='auto',layers,webResearch=true,emit=()=>{}}){
+  workspace,revisionDir,userRequest,planningDraft,onPlanningDraft,onWiringReview,profile,lockedLayers=false,signal,target='auto',layers,webResearch=true,emit=()=>{}}){
   signal?.throwIfAborted()
   const constraints=requirements(userRequest??(typeof prompt==='string'?prompt:''))
   const rule=Object.hasOwn(profiles,profile)?profiles[profile]:null
@@ -122,7 +127,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
   if(normTarget==='jlc'&&lookup===cli.lookupCatalog&&!cli.edaStatus().available)throw Error('指定嘉立创不可用，请检查后台服务')
   const offline=isKicad||isAltium||lookup===cli.lookupCatalog&&!cli.edaStatus().available
   if(!structured)emit('step',{progress:1,steps:seedMilestones('selection')})
-  let initial=structured||await model(client,(offline?
+  let initial=planningDraft?.input||structured||await model(client,(offline?
     '优先返回 design 对象，含 width,height (mm) 和 parts 数组，每项有 ref,value,footprint,pins (引脚号到网络名映射),x,y（板中心为原点）。支持常规两端 R/C/L/D 的 0402 至 1206 封装。其他元件需提供可靠的 footprintSource 或 pads 数组 (num,x,y,w,h 毫米)，否则给出含嵌入符号库与完整封装的 KiCad schematic 和 pcb 源码。':
     '仅返回 {summary,queries}。为嘉立创提供所需器件的 queries 数组，请严格使用检索字符串而非猜测料号，优先精确型号及常用阻容规格（如 10uF 0805），C编号需有把握。每项尽量短，避免重复和泛词。包括电源、端口及外围器件。需求：')+request,signal)
   let prepared
@@ -140,7 +145,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
     if(constraints.dip40)throw Error('DIP40 需要结构化设计以核对 STM32 引脚和两排直插封装，请提交包含 parts、pinNames 和焊盘的方案')
     prepared=kicadPlan(initial.pcb?initial:await model(client,'按此方案生成完整 KiCad schematic 和 pcb 源码 '+JSON.stringify(initial),signal))
   }else{
-    let catalog=[]
+    let catalog=planningDraft?.catalog??[]
     const searched=new Set()
     const add=async queries=>{
       if(!Array.isArray(queries)||!queries.length||queries.length>48||queries.some(q=>typeof q!=='string'||!q.trim()))throw Error('缺少器件检索条件')
@@ -156,7 +161,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
       const items=await lookup(fresh,{withEdaLock,dataDir:path.join(workspace,'agent','catalog'),signal,
         onProgress:({completed,total,candidates})=>emit('step',{
           progress:catalog.length?4:completed===total?3:2,
-          steps:[{node:'library',label:'云端查询 '+completed+'/'+total+' · 本轮有效候选 '+candidates+' 个',status:'active'}]
+          steps:[{node:'library',label:'云端查询 '+completed+'/'+total+' · 本轮有效候选 '+candidates+' 个'+(catalog.length?' · 之前已保留 '+catalog.length+' 个':''),status:'active'}]
         })
       })
       const before=catalog.length
@@ -165,7 +170,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
       catalog=[...new Map([...catalog,...items].map(d=>[d.part,d])).values()]
       return catalog.length>before
     }
-    for(let n=0;n<3;n++){
+    for(let n=0;!catalog.length&&n<3;n++){
       try{
         await add(initial.queries||initial.parts?.map(p=>p.part))
         if(catalog.length)break
@@ -175,20 +180,34 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         initial=await model(client,'重新选型，返回 summary 和 queries 字符串数组，换用精确型号。'+request,signal)
       }
     }
-    const spec=()=>('目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。仅在需求明确限定板框时给出 fixedSize:true，其他情况下按接口、器件和必要走线通道估算紧凑尺寸，避免预留大片空板。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。按实际连接用 group 标出供电入口、稳压、主控与时钟、模拟采集、通信等功能组，role 写具体功能。接插件朝板外，同组的滤波、终端电阻和保护器件用 near 靠近服务对象，USB-C 下拉电阻靠近对应接口。沿信号流安排输入、处理和输出，模拟输入远离开关与时钟。要求引出 GPIO 时按需求合并排针，避免碎排针。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。仅芯片供电去耦电容 C 可填 nearPin，near 为 U 位号，nearPin 为与该电容同网的实际供电脚编号。每个供电脚分别安排。晶振、磁珠、复位、负载电容等只用 near 表达靠近哪个器件，不填 nearPin。晶振负载电容 near 指向晶振。布局提示与接线分开，不改变 pins。按芯片同侧 GPIO 的顺序安排自由排针，保持用户给定的引脚顺序。x,y (mm，板中心为原点)、rotation (90 度倍数) 仅在有明确机械要求时填写。锁定器件时给出 fixed:true 和 x,y,rotation，固定接口方向用 autoRotation:false，固定板边用 edge (left/right/top/bottom)。其他位置与朝向交给布局器。每项 ref,part (仅选已核验 C 编号),role,group,pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
-      JSON.stringify(wiringCatalog(catalog).map(({part,name,manufacturerPart,footprint,pins})=>({part,name,manufacturerPart,footprint,pins:pins.map(p=>[p.pinNumber,p.pinName])})))+
+    let reviewed=planningDraft?.reviewed===true
+    const checkpoint=input=>{
+      if(!structured&&catalog.length)onPlanningDraft?.({input,catalog,reviewed})
+    }
+    checkpoint(initial)
+    const spec=()=>('每个 ref 用字母加数字且唯一，如 J1、U1。外部模块用有明确型号和引脚定义的排针接出。只使用目录中存在的器件编号，不得虚构。目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。仅在需求明确限定板框时给出 fixedSize:true，其他情况下按接口、器件和必要走线通道估算紧凑尺寸，避免预留大片空板。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。按实际连接用 group 标出供电入口、稳压、主控与时钟、模拟采集、通信等功能组，role 写具体功能。接插件朝板外，同组的滤波、终端电阻和保护器件用 near 靠近服务对象，USB-C 下拉电阻靠近对应接口。沿信号流安排输入、处理和输出，模拟输入远离开关与时钟。要求引出 GPIO 时按需求合并排针，避免碎排针。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。仅芯片供电去耦电容 C 可填 nearPin，near 为 U 位号，nearPin 为与该电容同网的实际供电脚编号。每个供电脚分别安排。晶振、磁珠、复位、负载电容等只用 near 表达靠近哪个器件，不填 nearPin。晶振负载电容 near 指向晶振。布局提示与接线分开，不改变 pins。按芯片同侧 GPIO 的顺序安排自由排针，保持用户给定的引脚顺序。x,y (mm，板中心为原点)、rotation (90 度倍数) 仅在有明确机械要求时填写。锁定器件时给出 fixed:true 和 x,y,rotation，固定接口方向用 autoRotation:false，固定板边用 edge (left/right/top/bottom)。其他位置与朝向交给布局器。每项 ref,part (仅选已核验 C 编号),role,group,pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
+      JSON.stringify(promptCatalog(catalog,request).map(({part,name,manufacturerPart,footprint,pins,value})=>({part,name,manufacturerPart,footprint,value:String(value||'').slice(0,60),pins:pins.map(p=>[p.pinNumber,p.pinName])})))+
       '\n已收录的原厂表索引（仅限匹配的订货号和封装），优先从以下已核实清单选芯片，不得用开发板替代裸芯片。'+JSON.stringify(wiringCatalog(catalog).map(referenceFor).filter(Boolean).slice(0,12))
     const planning=(label,progress)=>emit('step',{progress,steps:[{node:'wiring',label,status:'active'}]})
     if(!structured)planning('正在为器件逐脚分配网络 · 已核验 '+catalog.length+' 个候选',4)
-    let input=initial.parts?.every(p=>p.pins||p.nets)?initial:await model(client,spec(),signal,'wiring')
-    let design, lastRejected, placementNotes=[]
+    let input=initial.parts?.every(p=>p.pins||p.nets)?initial:await model(client,spec()+(planningDraft?.sends?.some(s=>s.stage==='wiring')?'已按上轮要求补充查库，请优先利用已确认的型号完成 design。无法满足要求时明确缺口。':''),signal,'wiring')
+    let design, lastRejected, placementNotes=[],renames=[]
     for(let i=0;i<3;i++){
       try{
+        checkpoint(input)
         if(!input||typeof input!=='object')throw Error('设计内容必须是对象')
         if(input.queries?.length&&!input.parts){
           if(i===2)throw Error('模型仍未生成接线，请核对缺失器件 '+input.queries.slice(0,4).join('、').slice(0,125))
           const expanded=await add(input.queries)
           throw Error((expanded?'目录已更新':'相同请求没有新增候选')+'，请立即使用已核验目录返回完整 design 和逐脚连接，不要重复请求 queries。')
+        }
+        if(!structured&&Array.isArray(input.parts)){
+          renames.push(...repairReferences(input.parts))
+          if(onWiringReview){
+            try{input=await reviewWiring(input,catalog,onWiringReview,next=>{reviewed=true;checkpoint(next)})}
+            catch(e){e.reviewBlocked=true;throw e}
+          }
+          if(renames.length)planning('已规范位号 · '+renames.map(n=>n.before+' → '+n.ref).join('、').slice(0,100),5)
         }
         if(!structured&&Array.isArray(input.parts))for(const part of input.parts){
           const d=catalog.find(c=>c.part===part.part)
@@ -198,7 +217,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
             throw Error(part.ref+' 引脚数量不匹配，所有未接脚也须明确填空串')
         }
         design=normalize(input,catalog,layers,!structured)
-        if(!structured)placementNotes=resolvePlacementHints(design.parts)
+        if(!structured)placementNotes=[...renames,...resolvePlacementHints(design.parts)]
         if(lockedLayers)design.layers=layers
         if(rule&&design.layers===4)design.profile=profile
         if(!structured||constraints.dip40)verifyRequest(design,catalog,constraints)
@@ -219,7 +238,9 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         break
       }catch(e){
         signal?.throwIfAborted()
-        if(i===2||!client)throw e
+        if(e.budget||e.reviewBlocked||i===2||!client)throw e
+        if(reviewed)throw Error('已保留人工核对的接线，完整复查未通过。'+e.message)
+        if(/nearPin 必须指向/.test(e.message))throw e
         // Identical rejected specifications cannot make progress by replaying
         // the same repair. A library expansion can change the outcome.
         if (Array.isArray(input?.parts)) {
@@ -229,14 +250,26 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         } else lastRejected=undefined
         planning('修正选料或引脚分配 · '+(i+1)+'/2 · '+e.message.slice(0,64),5+i)
         signal?.throwIfAborted()
-        input=await model(client,spec()+' 修正以下问题 '+e.message+JSON.stringify(input),signal,'wiring')
+        const ref=/^([A-Z][A-Z0-9_]*\d) (?:未找到已核验料号|引脚数量不匹配|引脚与器件库不符|网络名称无效)/.exec(e.message)?.[1]
+        const part=ref&&input.parts?.find(p=>p.ref===ref)
+        if(part){
+          planning('局部修复 '+ref+' · 其余器件保持不变',5+i)
+          const pins=catalog.find(c=>c.part===part.part)?.pins
+          const choices=pins??wiringCatalog(catalog).map(c=>[c.part,c.manufacturerPart,c.footprint,c.pins.map(p=>p.pinName)])
+          const reply=await model(client,'只修复一个器件，返回 design.parts 单元素数组，仅含 ref,part,pins。保留已有连接，未接脚填空串，不可改动其他器件。'+e.message+JSON.stringify({part,choices}),signal,'wiring')
+          try{input=patchComponent(input,ref,reply)}
+          catch(error){throw Error(e.message+'。'+error.message)}
+        }else{
+          checkpoint(input)
+          input=await model(client,spec()+' 修正以下问题 '+e.message+JSON.stringify(input),signal,'wiring')
+        }
       }
     }
     const catalogPreview=design.parts.map(({ref,role,part})=>({...catalog.find(d=>d.part===part),ref,role}))
     if (placementNotes.length) {
       const refs = placementNotes.slice(0,10).map(n=>n.ref).join('、')
       emit('step',{steps:[{node:'wiring',status:'done',label:'引脚分配与原理图 ERC',
-        summary:refs+' 等 '+placementNotes.length+' 个器件改用器件或网络定位，保留原接线。'}]})
+        summary:refs+' 等 '+placementNotes.length+' 处位号或定位提示已调整，保留原接线。'}]})
     }
     prepared={design,catalog,catalogPreview,backend:'JLCEDA',placementNotes}
   }
@@ -409,6 +442,12 @@ export async function designBoardOnJlc(options){
     const compare=policy==='compare'&&!routingCheckpoint
     const initialPlacement={...design,autoFitBoard:!design.fixedSize&&!design.dip40&&!design.moduleFit}
     const inputHash=digest(JSON.stringify(['layout-v1',schHash,digest(input),design]))
+    const planner=planPcb(design,inputHash)
+    const imported=parseBoardText(input,member)
+    save(output,'pcb-plan.json',planner)
+    emit('step',{steps:[{node:'preflight',label:'规划分区、关键电源与手焊检查',status:'done',
+      summary:planner.layers+' 层 · '+planner.fixed.length+' 个位置约束 · '+planner.nets.map(n=>n.net).join('、')}]})
+    const experience=routingExperience(options.experienceDir,caseKey(design,original),compare&&plan?.useExperience!==false)
     const results=[],passed=new Map()
     let queue,job
     function announce(current){
@@ -417,7 +456,8 @@ export async function designBoardOnJlc(options){
       emit('comparison',{comparison})
     }
     if(compare){
-      chooseLayout(original,initialPlacement,0,{},{signal,policy,onRanked:layouts=>{queue=shortlist(layouts,inputHash)}})
+      chooseLayout(original,initialPlacement,0,{},{signal,policy,onRanked:layouts=>{queue=shortlist(experience.order(layouts),inputHash)}})
+      if(experience.hit)emit('step',{steps:[{node:'learning',status:'done',label:'优先复验 '+experience.hit,summary:'拓扑、封装与布局约束匹配 · '+experience.reference+' · 重新计算全部走线'}]})
       job=queue.next()
     }
     let prevFeedback,lastRouting,fallbackSize
@@ -477,6 +517,9 @@ export async function designBoardOnJlc(options){
           onCandidate:checkpoint?undefined:(candidate,caption)=>paint(caption,{},candidate)})
         Object.assign(layout,{profile:design.profile,diffPairs:design.diffPairs,signalRules:design.signalRules,repairAvoid:repair.repairAvoid,
           priorityNets:repair.priorityNets,clearanceBoostMm:repair.clearanceBoostMm,stitchGnd:design.stitchGnd})
+        if(design.reviewedPlacement)Object.assign(layout,{driveNets:design.reviewedDrive,driveFanout:design.reviewedFanout})
+        layout.lockedRefs=design.reviewedPlacement||[]
+        checkLocks(design,layout.pos)
         hashes=hashRoutingInputs({inputText:input,pads:layout.pads,rules:{design,repair,layers:layout.layers,
           width:layout.width,height:layout.height,holes:layout.holes,footprintHoles:layout.footprintHoles,policy:routePolicy(layout,attempt)}})
         if(checkpoint)assertRoutingHashes(checkpoint,hashes)
@@ -505,10 +548,11 @@ export async function designBoardOnJlc(options){
         // Give an attached canvas a chance to request control before the first
         // net is committed. No delayed replay and no wait for unattended jobs.
         if(options.isViewingRoutes?.()&&!options.isRoutingPauseRequested?.())await delay(750,undefined,{signal})
+        if(options.pauseBeforeCopper||policy==='manual'&&!routingCheckpoint&&!attempt)options.requestLayoutPause?.()
         const seenNets=new Set()
         await routeBoard(layout,{attempt,signal,checkpoint,
           onCheckpoint:snapshot=>{
-            latestRouting={...snapshot,editor:captureEditor(layout),retryParams:{...snapshot.retryParams,strategy:choice.selected,
+            latestRouting={...snapshot,editor:captureEditor(layout,design),retryParams:{...snapshot.retryParams,strategy:choice.selected,
               ...((job||useSeed)?{compareSeed:true,candidateId:job?.id??checkpoint.retryParams.candidateId}:{})}}
             lastRouting={snapshot:latestRouting,hashes,repair}
           },
@@ -516,6 +560,10 @@ export async function designBoardOnJlc(options){
           onPause:()=>{
             paint('已暂停 · 已保留整网和确认分支',{paths:latestRouting.routedPaths,vias:latestRouting.routedVias})
             return pauseWithRouting('布线断点已保存')
+          },
+          onRepair:({target,released,retained,reason,pass})=>{
+            emit('step',{steps:[{node:'local_'+pass,label:target+' · '+reason+' · 第 '+pass+' 轮',status:'done',
+              summary:'暂移 '+released.join('、')+' · 保留 '+retained+' 条自动支路和全部已确认线路'}]})
           },
           onPreview:stage=>{
             const now=performance.now()
@@ -533,16 +581,19 @@ export async function designBoardOnJlc(options){
             }
           },
           onNet:({net,lines})=>progress(7,'布线 '+net,lines+' 段')})
+        const localChange=checkpoint?.retryParams?.localChange
+        if(localChange)emit('step',{steps:[{node:'guided_local',status:'done',label:'已绕开手绘线 · '+localChange.net,
+          summary:'线段 '+localChange.oldSegments+'→'+localChange.newSegments+' · 过孔变化 '+localChange.viaDelta}]})
         const tidy=tidyRoutes(layout)
         // If native DRC rejects the first result, retry without the optional widening.
-        const widened=attempt===0?widenPowerRoutes(layout):[]
+        const widened=attempt===0?[...widenPowerRoutes(layout),...(!checkpoint||design.reviewedPlacement?widenDrivePaths(layout):[])]:[]
         paint('复核几何与网络')
         await pauseWithRouting('布线完成')
         geometry=checkLayout(layout)
         layout.branches=checkpoint?.branches||[]
         if(layout.branches.length)geometry.guides=verifyGuides(layout,layout.branches)
         geometry.placement=choice
-        geometry.routing=layout.routing
+        geometry.routing=localChange?{...layout.routing,localChange}:layout.routing
         geometry.review={...layoutReview(layout,design,geometry,prepared.catalogPreview),tidy,widened}
         geometry.evidence=reviewEvidence(geometry,plan)
         geometry.signal=signalReview(layout,geometry,design.signalRules||{})
@@ -560,6 +611,8 @@ export async function designBoardOnJlc(options){
         emit('step',{steps:[{node:'drc',label:'嘉立创后台 DRC',status:'done',summary:'DRC '+drc.drcCount+' 项，飞线 '+drc.ratlineCount+' 条'},
           {node:'readback',label:'核对工程回读',status:'active'}]})
         board=parseBoardText(proof.text,member)
+        checkLocks(design,Object.fromEntries(board.components.map(c=>[c.ref,[c.x+board.origin.x,-c.y-board.origin.y,-c.angle]])))
+        for(const ref of layout.lockedRefs)if(!board.components.some(c=>c.ref===ref&&c.locked))throw Error(ref+' 原生器件锁定未保留')
         const physicalFit=design.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
         if(layout.layers===4&&!['TOP','BOTTOM','INNER_1','INNER_2'].every(layer=>board.layers.includes(layer)))
           throw Error('四层铜箔读回不完整')
@@ -574,6 +627,10 @@ export async function designBoardOnJlc(options){
         save(output,'drc-repair-log.json',repairHistory)
         report={...drc,geometry,attempts,readback:true,schHash,pcbHash:proof.sha,
           ...(transfer?{resumedFromRevision:transfer.revision}:{}),innerPowerNet:layout.innerPowerNet,...(physicalFit?{physicalFit}:{})}
+        report.preflight=reviewPcb(planner,design,layout,board,report,imported)
+        const {work}=report.preflight
+        emit('step',{steps:[{node:'assembly',label:(job?job.id+' · ':'')+'手焊与成本预审',status:'done',
+          summary:work.bom.length+' 种料号 · 每块 '+(work.through+work.smd)+' 个焊盘 · 待核工艺与报价'}]})
         if(compare){
           const candidateDir=path.join(output,'candidates',job.id)
           const dest=path.join(candidateDir,'board')
@@ -582,7 +639,8 @@ export async function designBoardOnJlc(options){
           const row={id:job.id,key:job.key,inputHash,attempt,strategy:choice.selected,score:choice.score,
             passed:true,readback:true,erc:drc.ercErrorCount,drcCount:drc.drcCount,ratlineCount:drc.ratlineCount,
             opens:geometry.opens,sha:proof.sha,lengthMm,viaCount,width:layout.width,height:layout.height,
-            warnings:geometry.review.warnings,cost:+(choice.score+lengthMm+viaCount*3).toFixed(3)}
+            engineering:engineeringMetrics(report.preflight,geometry.review.aesthetics.underBodyCrossings),
+            reviewHash:digest(JSON.stringify(redact(report.preflight))),preflight:candidateMetrics(report.preflight),warnings:geometry.review.warnings,cost:+(choice.score+lengthMm+viaCount*3).toFixed(3)}
           results.push(row)
           save(candidateDir,'drc-report.json',{...report,candidate:row})
           passed.set(job.id,{dest,report,board,artifact})
@@ -607,7 +665,8 @@ export async function designBoardOnJlc(options){
           geometry,diffPairs:geometry?.diffPairs||[],taskSummary:designAttemptSummary(design,{attempts,repairHistory})})
         // Another placement would invalidate locked manual copper.
         if(compare){
-          results.push({id:job.id,key:job.key,inputHash,strategy:job.layout.placementSummary.selected,
+          experience.disable(job.layout.placementSummary.selected)
+          results.push({failureCode:e.diagnostics?.failureCode||"LAYOUT_CONFLICT",id:job.id,key:job.key,inputHash,strategy:job.layout.placementSummary.selected,
             attempt,passed:false,error:e.message.slice(0,320)})
           queue.retry(job,prevFeedback)
           if(!queue.pending)sealRouting(latestRouting?.failure??{code:'ROUTING_FAILED',message:e.message})
@@ -621,7 +680,7 @@ export async function designBoardOnJlc(options){
     }
     if(compare){
       signal.throwIfAborted()
-      const winner=rankPassed(results)[0]
+      const ranked=rankPassed(results),winner=ranked[0]
       announce(null)
       if(!winner)throw new LayoutConflict(attempts.at(-1)?.error||'没有通过完整校验的布局')
       const selected=passed.get(winner.id)
@@ -633,8 +692,9 @@ export async function designBoardOnJlc(options){
       board=selected.board
       report=selected.report
       artifact=selected.artifact
-      const comparison={inputHash,remaining:queue.remaining,results,selected:winner.id,
-        reason:'只比较通过校验的方案，按布局估分 + 线长毫米数 + 过孔数 × 3 从低到高排列'}
+      const learning=plan?.useExperience===false?'本轮未使用经验':experience.record(results)
+      const comparison={inputHash,remaining:queue.remaining,results,selected:winner.id,learning,
+        reason:explainChoice(winner,ranked)+(learning?'。'+learning:'')}
       report.comparison=comparison
       save(output,'comparison.json',comparison)
       save(output,'layout-candidates.json',report.geometry.placement)
@@ -645,6 +705,7 @@ export async function designBoardOnJlc(options){
     }
   }
   Object.assign(report,{repairHistory,diffPairs:report.geometry?.diffPairs||[],layers:design?.layers||Math.max(2,board.layers?.length||0)})
+  if(report.preflight)save(output,'pcb-preflight.json',report.preflight)
   save(output,'schematic-preview.svg',svg)
   save(output,'drc-report.json',{backend,...report})
   const summary=backend+' · '+board.components.length+' 个器件 · '+(report.available===false?'仅通过结构检查，未运行原生 DRC':

@@ -321,7 +321,7 @@ export async function designBoardOnJlc(options){
       {node:'sheet',label:'绘制原理图与网络',status:'done',summary:'已生成 Schematic1.SchDoc'},
       {node:'transfer',label:'原理图转 PCB',status:'done',summary:'已生成 Circuit.PrjPcb 与 PCB1.PcbDoc'},
       {node:'route',label:'自动布局与布线',status:'done',summary:board.tracks.length+' 段走线 · '+board.vias.length+' 过孔'},
-      {node:'drc',label:'几何预检与原生 DRC 验收',status:'done',summary:'几何检查 0 项；原生 Altium DRC 需在 Altium Designer 中复核'}
+      {node:'drc',label:'Altium 原生 DRC',status:'skipped',summary:'几何预检已完成，需在 Altium Designer 中复核 DRC'}
     ],progress:95})
     report={
       passed:true,
@@ -508,8 +508,14 @@ export async function designBoardOnJlc(options){
         atomicWrite(path.join(trial,member),encodeBoard(original,layout))
         const proof=await withEdaLock(()=>signoff({...ctx,dir:trial},layout,design,original,schHash),signal)
         if(layout.branches.length)geometry.guides=proof.guides
+        emit('step',{steps:[{node:'drc',label:'嘉立创后台 DRC',status:'active'}]})
         const drc=await cli.runNativeJlcDrc(trial,{withEdaLock,signal,dataDir:path.dirname(trial)})
-        if(!drc.passed)throw new LayoutConflict('原生 DRC 复核失败',drc)
+        if(!drc.passed){
+          emit('step',{steps:[{node:'drc',label:'嘉立创后台 DRC',status:'failed',summary:'DRC '+drc.drcCount+' 项，飞线 '+drc.ratlineCount+' 条'}]})
+          throw new LayoutConflict('原生 DRC 复核失败',drc)
+        }
+        emit('step',{steps:[{node:'drc',label:'嘉立创后台 DRC',status:'done',summary:'DRC '+drc.drcCount+' 项，飞线 '+drc.ratlineCount+' 条'},
+          {node:'readback',label:'核对工程回读',status:'active'}]})
         board=parseBoardText(proof.text,member)
         const physicalFit=design.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
         if(layout.layers===4&&!['TOP','BOTTOM','INNER_1','INNER_2'].every(layer=>board.layers.includes(layer)))
@@ -517,7 +523,7 @@ export async function designBoardOnJlc(options){
         if(board.components.length!==design.parts.length||board.tracks.length!==layout.paths.length||board.vias.length!==layout.vias.length)
           throw Error('PCB 图元读回不符')
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
-        emit('step',{steps:[{node:'drc',label:'嘉立创 DRC 与工程回读',status:'done',summary:'DRC '+drc.drcCount+' 项，飞线 '+drc.ratlineCount+' 条，图元数量和哈希一致'}]})
+        emit('step',{steps:[{node:'readback',label:'核对工程回读',status:'done',summary:board.components.length+' 个器件，'+board.tracks.length+' 段线，'+board.vias.length+' 个过孔，图元数量和哈希一致'}]})
         await pauseWithRouting('检查通过，等待保存',{final:true})
         fs.cpSync(trial,dir,{recursive:true})
         artifact={file:pcb,sha256:proof.sha,project:path.join(dir,'Circuit.eprj3')}

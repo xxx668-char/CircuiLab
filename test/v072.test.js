@@ -54,5 +54,6 @@ test('multi-terminal routing keeps net names and reconnects every branch before 
  await routeBoard(m,{onPreview:f=>progress.push(f.net),onNet:f=>finished.push(f.net)})
  assert.ok(progress.length>=3&&progress.every(n=>typeof n==='string'))
  assert.deepEqual(finished.sort(),['A','B'])
+ assert.deepEqual([...new Set(progress)].sort(),finished)
  assert.deepEqual(checkLayout(m).errors,[])
 })

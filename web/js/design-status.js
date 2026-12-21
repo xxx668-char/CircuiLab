@@ -1,13 +1,13 @@
 const stages = [
   ['selection', '需求选型'], ['library', '器件核验'], ['wiring', '引脚与 ERC'], ['research','公开检索'], ['pins','逐脚核对'],
-  ['sheet', '原理图'], ['transfer', '转 PCB'], ['route', '布局布线'], ['drc', '检查验收']
+  ['sheet', '原理图'], ['transfer', '转 PCB'], ['route', '布局布线'], ['drc', '原生 DRC'], ['readback', '工程回读']
 ]
 const alias = {erc:'wiring', knowledge:'pins', board_2:'sheet', board_3:'sheet', board_4:'transfer',
   board_5:'route', board_7:'route', board_9:'drc', board_10:'drc'}
 const indexOf = step => stages.findIndex(([node]) => node === (alias[step.node] || step.node))
 
 // Read scheduler evidence rather than inferring a native check from task failure.
-export function designStatus(task) {
+export function designStatus(task, preview) {
   if (task.mode !== 'design') return null
   const steps = (task.steps || []).filter(s => indexOf(s) >= 0 && s.status !== 'pending')
   const failed = task.status === 'failed'
@@ -23,6 +23,22 @@ export function designStatus(task) {
     label:node==='research'&&task.plan?.researchMode==='skipped'?label+' · 跳过':label, state: i === current ? 'is-current' :
       steps.some(s => s.node === node && s.status === 'done') ? 'is-done' : ''
   }))
+  const report=task.result?.report
+  for(const [node,label] of stages.slice(-2)){
+    const row=timeline.find(s=>s.label===label)
+    const last=steps.findLast(s=>s.node===node)
+    const skipped=(node==='drc'&&report?.available===false)||last?.status==='skipped'
+    const passed=node==='drc'?(report?.available!==false&&report?.passed===true&&Number.isFinite(report.drcCount)):report?.readback===true
+    const done=passed||(!skipped&&last?.status==='done'&&
+      (node==='readback'||last.label==='嘉立创后台 DRC'||last.label==='KiCad 原生 DRC'))
+    const interrupted=last&&['failed','stopped','cancelled'].includes(last.status)
+    const running=row.state==='is-current'&&!stopped
+    row.label=label+' · '+(skipped?'未执行':done?'通过':last?.status==='failed'?'未通过':interrupted?'未完成':running?'进行中':
+      stopped||task.status==='completed'?'无执行记录':'待检查')
+    row.state=skipped?'':done?'is-done':row.state==='is-done'?'':row.state
+  }
+  timeline.push({label:'3D 预览 · '+({loading:'加载中',shown:'已显示',failed:'加载失败'}[preview]||'未打开'),
+    state:preview==='shown'?'is-done':preview==='loading'?'is-current':''})
   const stage = stages[index]?.[1]
   let message = ''
   if (task.status === 'awaiting_approval') message = '等待确认设计方案'

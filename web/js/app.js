@@ -301,7 +301,14 @@ $('#enclosureImport').onchange=safe(async e=>{
 })
 $('#recheckShell').onclick=safe(()=>checkShell())
 
+const previewStates=new Map()
 async function load3D(request){
+  const key=revisionKey(board.projectId,board.revision)
+  const updatePreview=status=>{
+    previewStates.set(key,{request,status})
+    renderTasks()
+  }
+  updatePreview('loading')
   sceneStatus.textContent='正在加载三维板图…'
   host3d.style.visibility='hidden'
   shellBusy(true)
@@ -317,13 +324,23 @@ async function load3D(request){
     cameraPreset('iso')
     viewer3d.resize()
     host3d.style.visibility=''
+    updatePreview('shown')
     stackup=scene.layerCount>=4?'4 层内电栈':''
     sceneStatus.textContent=stackup
     cloudHeights=scene.components.filter(c=>c.heightSource==='cloud').length
     shellBusy(false)
     if(savedShell)await checkShell()
   }catch(error){
-    if(request===sceneRequest)sceneStatus.textContent=error.message
+    if(request===sceneRequest){
+      if(host3d.style.visibility==='hidden')updatePreview('failed')
+      sceneStatus.textContent=error.message
+    }
+  }finally{
+    const current=previewStates.get(key)
+    if(request!==sceneRequest&&current?.request===request&&current.status==='loading'){
+      previewStates.delete(key)
+      renderTasks()
+    }
   }
 }
 function switchView(mode){
@@ -1087,7 +1104,7 @@ function taskCard(t,kind){
   const acc=acceptanceState(t)
   const failText=t.failureCode?failureLabels[t.failureCode]||t.failureCode:''
   const obstacles=t.nearbyObstacles?.length?'<details class="obs-note"><summary>附近障碍观测（非已证实根因 · '+t.nearbyObstacles.length+' 项）</summary><pre>'+esc(JSON.stringify(t.nearbyObstacles,null,2))+'</pre></details>':''
-  const design=designStatus(t)
+  const design=designStatus(t,previewStates.get(revisionKey(t.projectId,t.revision))?.status)
   const stages=['读原修订','差异预览','确认','写入副本','原生检查','交付']
   const activeStage=t.status==='completed'?6:t.status==='awaiting_approval'?2:t.status==='failed'?4:running?3:1
   const timeline=design?.timeline??stages.map((label,idx)=>({label,state:idx<activeStage?'is-done':idx===activeStage?'is-current':''}))

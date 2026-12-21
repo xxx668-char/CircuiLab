@@ -1020,6 +1020,9 @@ export async function routeBoard(model, { attempt = 0, signal, onPreview, onNet 
         paths.push(...route.paths);
         vias.push(...route.vias);
       }
+      // A negotiated branch joins the retained plan here and skips the normal
+      // successful-search callback. Show the rebuilt copper after rip-up.
+      if (dense) await externalWait(onPreview, {net, paths, vias, pass:pass+1, index:plan.length, total:order.length});
     }
   }
   captureCheckpoint();

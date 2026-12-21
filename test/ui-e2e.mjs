@@ -727,7 +727,11 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#stream .cancelled').waitFor()
   await t.test('failed task retains the last frame and supports zoom and follow',async()=>{
     const task={id:'hold-frame',title:'器件校验',mode:'design',status:'failed',progress:28,steps:[],created:1,ended:2,error:'失败',
-      layoutSeal:'a'.repeat(64),retryPrompt:'继续当前设计'}
+      layoutSeal:'a'.repeat(64),retryPrompt:'继续当前设计',revision:1,
+      activity:{seq:2,retry:{remaining:0,summary:'PA8 搜索上限'}}}
+    const rows=[1,2].map(seq=>({task:task.id,rev:1,seq,time:seq,label:'PA8',status:seq===1?'retry':'failed',
+      summary:'PA8 搜索上限',remaining:2-seq}))
+    await page.route('**/api/tasks/hold-frame/activity?after=0',route=>route.fulfill({json:rows}))
     await page.route('**/api/tasks',route=>route.fulfill({json:[task]}),{times:1})
     await page.route('**/api/tasks/hold-frame/frame',route=>route.fulfill({json:{type:'frame',caption:'U1 · 1/3',
       svg:'/api/drawing/hold-frame',focus:{width:1600,height:1900,x:900,y:450,w:280,h:220}}}),{times:1})
@@ -744,6 +748,16 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     assert.equal(await follow.getAttribute('aria-pressed'),'false')
     await click('#liveDesign [data-fit]')
     await page.waitForFunction(()=>document.querySelector('#liveDesign [data-fit]').textContent==='100%')
+    const history=$('#stream [data-history=hold-frame]')
+    assert.match(await history.innerText(),/还可重试 0 次/)
+    await history.locator('[data-log-mode="1"]').click()
+    await history.locator('[data-log-seq="2"]').waitFor()
+    assert.match(await history.locator('[data-log-seq="2"]').innerText(),/PA8 搜索上限.*还可重试 0 次/)
+    await history.locator('[data-log-mode="0"]').click()
+    assert.equal(await $('#liveDesign [data-fit]').textContent(),'100%')
+    assert.equal(await follow.getAttribute('aria-pressed'),'false')
+    assert.match(await $('#stream .stage-timeline').innerText(),/原生 DRC · 无执行记录/)
+    assert.match(await $('#stream .stage-timeline').innerText(),/3D 预览 · 未打开/)
     await follow.click()
     assert.equal(await follow.getAttribute('aria-pressed'),'true')
     await page.route('**/api/tasks/hold-frame/resume-layout',route=>{

@@ -19,8 +19,18 @@ test('live lookup counts and current routing details are visible without opening
   assert.match(lookup.message,/云端查询 3\/15/)
   const route=view('running',step('transfer','done'),{...step('route','active'),summary:'布线 PA8 · 6 段'},{node:'erc',status:'retry'})
   assert.match(route.message,/布线 PA8/)
-  assert.equal(route.timeline.at(-2).state,'is-current')
-  assert.equal(route.timeline.at(-3).state,'is-done')
+  assert.equal(route.timeline.find(s=>s.label==='布局布线').state,'is-current')
+  assert.equal(route.timeline.find(s=>s.label==='转 PCB').state,'is-done')
+})
+
+test('native checks, revision readback and displayed 3D require separate evidence',()=>{
+  const task={mode:'design',status:'failed',steps:[step('drc','done','嘉立创后台 DRC'),step('readback','stopped')]}
+  const labels=(t,p)=>designStatus(t,p).timeline.slice(-3).map(s=>s.label)
+  assert.deepEqual(labels(task),['原生 DRC · 通过','工程回读 · 未完成','3D 预览 · 未打开'])
+  const legacy={mode:'design',status:'completed',result:{report:{passed:true,drcCount:0,readback:true}}}
+  assert.deepEqual(labels(legacy,'shown'),['原生 DRC · 通过','工程回读 · 通过','3D 预览 · 已显示'])
+  assert.deepEqual(labels({...legacy,result:{report:{passed:true,available:false}}},'failed'),
+    ['原生 DRC · 未执行','工程回读 · 无执行记录','3D 预览 · 加载失败'])
 })
 
 test('routing stops, incomplete histories and other modes do not invent a native DRC stage',()=>{

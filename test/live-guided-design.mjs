@@ -39,7 +39,7 @@ try{
     assert.equal(response.status(),202)
     job=await response.json()
   }else{
-    job=await api('tasks',{mode:'design',provider,model,prompt,target:'jlc',layers:4,requireApproval:false})
+    job=await api('tasks',{mode:'design',provider,model,reasoningEffort:'medium',prompt,target:'jlc',layers:4,requireApproval:false})
     await page.goto(url)
     await page.locator('#dock [data-id="'+job.id+'"] [data-jump]').click()
   }
@@ -84,6 +84,24 @@ try{
       const area=page.locator('#stage3d')
       await area.waitFor({timeout:20000})
       await area.locator('canvas:visible').first().waitFor({timeout:20000})
+      for(const evidence of ['原生 DRC · 通过','工程回读 · 通过','3D 预览 · 已显示']){
+        await page.locator('#stream .stage-timeline li.is-done').filter({hasText:evidence}).waitFor({timeout:20000})
+      }
+      const history=page.locator('#stream [data-history="'+job.id+'"]')
+      const mutations=[]
+      const onRequest=req=>{if(req.method()!=='GET'&&req.url().includes('/api/'))mutations.push(req.method())}
+      page.on('request',onRequest)
+      await history.locator('[data-log-mode="1"]').click()
+      const seq=task.activity.seq
+      await history.locator('[data-log-seq="'+seq+'"]').waitFor({state:'attached'})
+      const ids=await history.locator('[data-log-seq]').evaluateAll(rows=>rows.map(r=>Number(r.dataset.logSeq)))
+      assert.deepEqual(ids,Array.from({length:seq},(_,i)=>i+1))
+      await history.locator('[data-log-mode="0"]').click()
+      assert.ok(await area.isVisible())
+      page.off('request',onRequest)
+      assert.deepEqual(mutations,[])
+      record.historyRows=seq
+      record.statusBadges=true
       await wait(800)
       await area.screenshot({path:path.join(dataDir,'3d.png')})
       await page.locator('#pcbTab').click()

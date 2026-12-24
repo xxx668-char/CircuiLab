@@ -1,15 +1,16 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CircuiLab</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/routing-editor.css"><script type="module" src="/js/app.js"></script></head>
+<title>CircuiLab</title><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/routing-editor.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/conversations.css"><link rel="stylesheet" href="/prelayout.css"><script type="module" src="/js/app.js"></script></head>
 <body>
 <header id="titlebar" hidden><img src="/icon.svg" alt="" width="16" height="16"><span>CircuiLab</span></header>
 <nav id="rail"></nav>
 <main>
+<section data-view="robot" hidden><iframe id="robotFrame" title="循光工坊 · 智能车整机工程" style="display:block;width:100%;height:100%;border:0"></iframe></section>
 <section data-view="launchpad" class="page">
 <div class="wrap home-shell">
-<div id="dropzone"><b>首页</b><button class="subtle" id="themeName" data-theme-button></button><button data-open><i data-icon="folder"></i>打开工程</button><button id="openDir">打开目录</button></div>
+<div id="dropzone"><b>首页</b><button class="subtle" id="themeName" data-theme-button></button><button id="carStart"><i data-icon="robot"></i>整车设计</button><button data-open><i data-icon="folder"></i>打开工程</button><button id="openDir">打开目录</button></div>
 <div class="home-center">
-<header class="brand"><img src="/icon.svg" width="44" height="44" alt=""><h1>CircuiLab <small>v0.9.2</small></h1></header>
+<header class="brand"><img src="/icon.svg" width="44" height="44" alt=""><h1>CircuiLab <small>v1.0.0-rc.2</small></h1></header>
 <div class="home-dialog">
 <div id="assistantThread" hidden></div>
 <div id="launchComposer"></div>
@@ -24,7 +25,7 @@
 <div class="hud">
 <div class="boardName"><strong id="boardTitle">工作台</strong><span id="metrics"></span></div>
 <nav id="pipelineStepper" aria-label="设计流程阶段"></nav>
-<label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" placeholder="搜索网络或位号" autocomplete="off"><datalist id="targets"></datalist></label>
+<label class="search"><i data-icon="search"></i><input id="spotlightInput" type="search" list="targets" aria-label="搜索网络或位号" title="搜索网络或位号" placeholder="搜索" autocomplete="off"><datalist id="targets"></datalist></label>
 <button id="focusCanvasBtn" type="button" title="专注画布 (\)" aria-pressed="false"><i data-icon="focus"></i><span>专注画布</span></button>
 <button id="reviewRailBtn" title="决策与核验栏" aria-pressed="false"><i data-icon="tasks"></i><span>审阅</span></button>
 <button id="aiBtn"><i data-icon="ai"></i>AI 副驾</button>
@@ -58,22 +59,12 @@
 <div id="reviewResizer" class="v1-resizer" data-resize="left" role="separator" aria-orientation="vertical" aria-label="调整左侧审阅栏宽度" hidden></div>
 <div class="viewport">
 <div id="canvasTopBar" role="group" aria-label="画布视图与图层">
-  <button type="button" id="expandReviewBtn" hidden title="展开左侧审阅栏"><i data-icon="panelLeft"></i><span>审阅</span></button>
   <div id="viewTabs" hidden><button class="active" id="pcbTab">PCB 2D</button><button id="view3dTab"><i data-icon="cube"></i>3D 视图</button><button id="schTab" hidden>原理图</button></div>
   <button id="layerBtn" title="图层与属性"><i data-icon="layers"></i><span>图层</span></button>
 </div>
-<div id="canvasTopRight">
-  <div id="overlayBar" hidden role="group" aria-label="工程叠加层">
-    <button type="button" id="overlaySingleBtn" title="单层聚焦 (Shift+S)">单层聚焦</button>
-    <button type="button" disabled title="规划中">拥塞热图 · 待 V1.5</button>
-    <button type="button" disabled title="规划中">电流密度 · 待 V1.5</button>
-    <button type="button" disabled title="规划中">A/B 对比 · 待 V1.5</button>
-  </div>
-  <button type="button" id="expandCopilotBtn" hidden title="展开右侧 AI 副驾"><span>AI 副驾</span><i data-icon="panelRight"></i></button>
-</div>
 <div id="canvasDock" role="group" aria-label="画布快捷工具">
   <div id="tools"></div>
-  <button id="rotateBtn" title="旋转 90° (R)" disabled><i data-icon="rotate"></i><span>旋转 90°</span></button>
+  <button id="rotateBtn" aria-label="旋转 90°" title="旋转 90° (R)" disabled><i data-icon="rotate"></i><span>旋转 90°</span></button>
 </div>
 <canvas id="pcbCanvas"></canvas><figure id="liveDesign" hidden>
   <div class="paper"><img alt="原理图进度" draggable="false" hidden></div>
@@ -115,7 +106,7 @@
 <div id="planPreview" hidden></div><div id="schematic" hidden><div id="sheetPage"></div><div id="sheetTools" role="group" aria-label="原理图视野"><button data-sheet="less" title="缩小">−</button><button data-sheet="reset" title="实际大小">100%</button><button data-sheet="more" title="放大">＋</button><button data-sheet="read" title="放大阅读当前器件">阅读</button><button data-sheet="width" title="适应宽度">适宽</button><button data-sheet="fit" title="查看整张图纸 (Ctrl+0)">全图</button></div><button id="sheetMap" hidden title="点击或拖动定位图纸" aria-label="缩略图定位"><img alt="" draggable="false"><span></span></button><aside id="pinInfo" hidden></aside></div>
 <div class="minimap" hidden><canvas id="minimapCanvas" width="168" height="116"></canvas></div>
 <div id="telemetry" hidden></div>
-<aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><button data-tool="W">布线 W</button> <button data-tool="G">移线 G</button><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
+<aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
 <div id="copilotResizer" class="v1-resizer" data-resize="right" role="separator" aria-orientation="vertical" aria-label="调整右侧 AI 副驾宽度" hidden></div>
 <aside id="copilotDrawer" hidden>
@@ -171,7 +162,7 @@
 <section id="v1StageMonitor" class="v1-stage-overlay" hidden aria-label="自动布局布线监控"></section>
 <section id="v1StageSignoff" class="v1-stage-overlay" hidden aria-label="核验与交付"></section>
 </div>
-<footer><span id="position"></span><span id="selectionSummary" hidden></span><span id="activeLayer"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span></footer>
+<footer><span id="position"></span><span id="selectionSummary" hidden></span><span id="activeLayer"></span><span id="gridStep"></span><span id="scale"></span><span id="lod"></span><span id="viewHint" hidden></span><div class="checks" id="boardChecks" aria-label="当前修订检查"></div></footer>
 </section>
 <section data-view="catalog" class="page" hidden><div class="wrap">
 <header><div><h1>器件库</h1><p>嘉立创专业版 · LCSC 云端选型</p></div><button id="catalogBack">返回指令</button></header>
@@ -228,6 +219,7 @@
     <div class="delivery-panel">
       <h3><i data-icon="folder"></i>本地打样交付包</h3>
       <p>仅保存至当前工程 exports/ 目录，绝不自动上传或下单</p>
+      <div id="deliveryReview" role="status"></div>
       <label class="write-option"><input type="checkbox" id="includeNativeGerber" checked>包含嘉立创原生 Gerber / 钻孔压缩包</label>
       <label class="write-option"><input type="checkbox" id="includeStep3D">包含嘉立创原生 3D STEP 模型 (Board_3D.step)</label>
       <button id="exportPack" class="primary"><i data-icon="delivery"></i>生成本地交付包</button>

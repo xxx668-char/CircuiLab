@@ -55,7 +55,20 @@ export function explainChoice(winner,rows){
       const prev=r.engineering.rails.find(q=>q.net===p.net)?.minMm
       return prev===p.minMm?[]:[p.net+' '+(prev??'未知')+'→'+(p.minMm??'未知')+' mm']
     })
+    const area=winner.width*winner.height-r.width*r.height
+    if(Number.isFinite(area)&&area)changes.push('板面积 '+diff(area,0)+' mm²')
     return '对比 '+r.id+' · '+[...changes,'线长 '+diff(winner.lengthMm,r.lengthMm)+' mm','过孔 '+diff(winner.viaCount,r.viaCount),'器件下穿线 '+diff(winner.engineering.crossings,r.engineering.crossings)].join('，')
   })
   return ['优先减少物料缺项、关键网络相对缩窄和器件下穿线，再比较布局、线长和过孔。载流与采购成本待核',...compared].join('。')
+}
+
+
+// A resumed candidate may finish the current pass. It cannot acquire a new
+// layout queue or use the retries already committed by other candidates.
+export function routingAttemptLimit(checkpoint,maximum){
+  const state=checkpoint?.retryParams
+  if(!state?.compareSeed)return maximum
+  const remaining=state.sharedRetries??0
+  if(!Number.isInteger(remaining)||remaining<0||remaining>3)throw Error('候选重试预算无效')
+  return Math.min(maximum,state.attempt+1+remaining)
 }

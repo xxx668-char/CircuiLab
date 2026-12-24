@@ -114,3 +114,58 @@ test('missing evidence pauses automatic work and a bare approval cannot skip the
   assert.equal((await task.done).status,'completed')
   assert.equal(called,1)
 })
+
+test('中途增加蓝牙只在确认后换版，拒绝与提案失败都保留旧工作进度',async t=>{
+  for(const action of ['decline','accept','fail']){
+    const dataDir=fs.mkdtempSync(path.resolve('tmp/amend-'))
+    t.after(()=>safeCleanup(dataDir))
+    const scheduler=createTaskScheduler({dataDir})
+    let entered=0,prepared=0
+    const task=scheduler.start({mode:'design',request:'小车板',canSteer:true,
+      prepare:()=>({design:structuredClone(design),plan:{}}),
+      amend:async(ctx,note)=>{
+        assert.equal(note,'加蓝牙')
+        prepared++
+        if(action==='fail')throw Error('找不到蓝牙模块')
+        const updated=structuredClone(ctx.prepared)
+        updated.design.parts.push({ref:'U2',part:'BLE',pins:{1:'TX'}})
+        return updated
+      }
+    },async ctx=>{
+      const mark=path.join(ctx.revisionDir,'board','checkpoint')
+      if(!entered++){
+        fs.mkdirSync(path.dirname(mark),{recursive:true})
+        fs.writeFileSync(mark,'intact')
+        ctx.requestLayoutPause()
+        await ctx.checkpoint('已布一条网')
+        assert.equal(fs.readFileSync(mark,'utf8'),'intact')
+        assert.equal(ctx.prepared.design.parts.length,1)
+      }else{
+        assert.ok(!fs.existsSync(mark))
+        assert.equal(ctx.prepared.design.parts.length,2)
+      }
+      return {summary:'ok'}
+    })
+    const wait=async predicate=>{
+      for(let i=0;i<100;i++){
+        const r=scheduler.get(task.id)
+        if(predicate(r))return r
+        await new Promise(res=>setTimeout(res,10))
+      }
+      assert.fail('未进入预期阶段 '+scheduler.get(task.id).status)
+    }
+    await wait(r=>r.status==='paused')
+    assert.equal(scheduler.approve(task.id,{note:'加蓝牙'}),true)
+    if(action!=='fail'){
+      const {changeReview:r}=await wait(r=>r.changeReview)
+      assert.ok(r.reversible&&r.diff.some(x=>x.target==='U2.1'))
+      assert.throws(()=>scheduler.approve(task.id,{decline:true,changeHash:'stale'}),/过期/)
+      assert.ok(scheduler.approve(task.id,{decline:action==='decline',changeHash:r.hash}))
+    }
+    const done=await task.done
+    assert.equal(done.status,'completed',done.error)
+    assert.equal(prepared,1)
+    assert.equal(entered,action==='accept'?2:1)
+    assert.match(done.amendment,action==='accept'?/已接受/:/继续原方案/)
+  }
+})

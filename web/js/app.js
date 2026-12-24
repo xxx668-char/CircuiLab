@@ -1,4 +1,5 @@
-import {intent,isBoardFile} from './assistant-intent.js'
+import {rememberPreview, updateRecent, checkCounts, splitRouting} from './studio.js'
+import {intent,isBoardFile,layerRequest} from './assistant-intent.js'
 import {chatView} from './assistant-chat.js'
 import {openBudget,preflightCard} from './hand-cost.js'
 import {createDrawing} from './drawing.js'
@@ -41,8 +42,8 @@ function toast(message){
   $('#toast').textContent=message;$('#toast').hidden=false
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').hidden=true,4200)
 }
-async function api(url,body,method='POST'){
-  const r=await fetch('/api/'+url,body?{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+async function api(url,body,method='POST',signal){
+  const r=await fetch('/api/'+url,body?{signal,method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{signal})
   const data=await r.json()
   if(!r.ok)throw Object.assign(Error(data.error||data.reason||'请求失败'),{status:r.status,data})
   return data
@@ -71,20 +72,45 @@ async function showLessons(){
   }
 }
 $('#lessons').ontoggle=safe(async()=>{if($('#lessons').open)await showLessons()})
-const tabs={launchpad:'启动台',workbench:'工作台',catalog:'器件库',tasks:'任务舱',settings:'设置'}
+const tabs={launchpad:'启动台',workbench:'工作台',robot:'光电智能车',catalog:'器件库',tasks:'任务舱',settings:'设置'}
 $('#rail').innerHTML=logo+Object.entries(tabs).map(([k,v])=>'<button data-nav="'+k+'" title="'+v+'" aria-label="'+v+'">'+icon(k)+(k==='tasks'?'<span id="badge" hidden></span>':'')+'</button>').join('')+'<button id="themeToggle" data-theme-button></button><span id="edaStatusDot"></span>'
 all('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon))
 if(window.circuilab){document.documentElement.dataset.desktop='true';$('#titlebar').hidden=false}
 
 let returnView='launchpad'
+const robotFrame=$('#robotFrame')
+let robotReady=false, robotInput
+function sendVehicle(){
+  if(!robotReady)return
+  robotFrame.contentWindow.postMessage({type:'circuilab:context',light:document.documentElement.dataset.theme==='light',
+    pcb:board?.projectId&&board.id!=='large-150'?{id:board.projectId,width:board.width,height:board.height}:null,...robotInput},location.origin)
+  robotInput=null
+}
+function openVehicle(input){
+  robotInput=input
+  navigate('robot')
+}
+$('#carStart').onclick=()=>openVehicle({draft:$('#launchInput')?.value?.trim()})
+window.addEventListener('message',e=>{
+  if(e.origin!==location.origin||e.source!==robotFrame.contentWindow)return
+  if(e.data?.type==='xg:ready'){robotReady=true;sendVehicle()}
+  if(e.data?.type==='xg:board'){
+    if(!e.data.id)navigate('workbench')
+    else if(typeof e.data.id==='string')safe(async()=>{await openBoard({id:e.data.id});navigate('workbench')})()
+  }
+})
 function navigate(view){
   if(view==='catalog')returnView=$('[data-view=workbench]').hidden?'launchpad':'workbench'
   all('section[data-view]').forEach(el=>el.hidden=el.dataset.view!==view)
   all('#rail [data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===view))
-  if(view==='launchpad')safe(recent)()
+  if(view==='launchpad'){safe(recent)();assistant.refresh()}
   if(view==='workbench'){
     renderer.invalidate();viewer3d?.resize()
     if(!board&&!active){drawer('aiBtn',true);designMode()}
+  }
+  if(view==='robot'){
+    if(!robotFrame.getAttribute('src'))robotFrame.src='/robot/'
+    else sendVehicle()
   }
   if(view==='settings')manager?.showProviders()
 }
@@ -103,7 +129,7 @@ function syncResizers(){
   if(cr)cr.hidden=!board||$('#copilotDrawer').hidden||wbV1?.getStage()!=='review'
 }
 function syncFocusState(){
-  const btn=$('#focusCanvasBtn'),expandCopilot=$('#expandCopilotBtn')
+  const btn=$('#focusCanvasBtn')
   const reviewShown=!$('#reviewRail').hidden
   const copilotShown=!$('#copilotDrawer').hidden
   const inReview=(wbV1?.getStage()||'review')==='review'&&Boolean(board)
@@ -113,9 +139,6 @@ function syncFocusState(){
     btn.setAttribute('aria-pressed',String(focused))
     const label=btn.querySelector('span')
     if(label)label.textContent=focused?'退出专注':'专注画布'
-  }
-  if(expandCopilot){
-    expandCopilot.hidden=!(inReview&&!copilotShown&&$('#liveDesign').hidden&&$('#planPreview').hidden)
   }
 }
 function toggleFocusMode(){
@@ -331,11 +354,10 @@ initCopilotVerticalLayout()
 $('#aiBtn').onclick=()=>drawer('aiBtn')
 $('#layerBtn').onclick=()=>drawer('layerBtn')
 $('#focusCanvasBtn').onclick=toggleFocusMode
-$('#expandCopilotBtn').onclick=()=>drawer('aiBtn',true)
-$('#tools').innerHTML=Object.entries({V:'选择',D:'拖拽',B:'框选区域',M:'测距',S:'单层聚焦',K:'适应画幅'}).map(([key,label])=>{
+$('#tools').innerHTML=Object.entries({V:'选择',D:'拖拽',B:'框选区域',W:'布线',G:'移线',M:'测距',S:'单层聚焦',K:'适应画幅'}).map(([key,label])=>{
   const shortcut=key==='S'?'⇧S':key==='K'?'K/F':key
   const title=key==='D'?'拖拽器件 (D) · 按住 Alt 精调至 0.05 mm':label+' ('+shortcut+')'
-  return '<button data-tool="'+key+'" title="'+title+'">'+icon(key==='S'?'layers':key)+'<span>'+label+'</span><kbd>'+shortcut+'</kbd></button>'
+  return '<button data-tool="'+key+'" aria-label="'+label+'" title="'+title+'">'+icon(key==='S'?'layers':key)+'<span>'+label+'</span><kbd>'+shortcut+'</kbd></button>'
 }).join('')
 const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
   toast,onMoveComponent:safe(moveComponent),
@@ -352,16 +374,17 @@ const renderer=createCanvas($('#pcbCanvas'),$('#minimapCanvas'),{
     wbV1?.refresh()
   },
   onMode(k){all('[data-tool]:not([data-tool="S"])').forEach(el=>el.classList.toggle('active',el.dataset.tool===k))},
-  onHud({level,s,cursor,telemetry,active,single}){
+  onHud({level,s,gridMm,cursor,telemetry,active,single}){
     $('#position').textContent='X '+cursor[0].toFixed(3)+'   Y '+cursor[1].toFixed(3)+' mm'
     if(!level)return
     singleLayer=Boolean(single)
+    $('#gridStep').textContent='网格 '+Number(gridMm.toPrecision(4))+' mm'
     $('#scale').textContent=s.toFixed(2)+' px/mm'
     $('#activeLayer').textContent=active
     $('#activeLayer').style.setProperty('--layer-swatch',colors[active]||colors.INNER_1)
     $('#lod').textContent='LOD: '+({overview:'概览',mid:'常规',detail:'精细'})[level]
     $('#telemetry').hidden=!telemetry;$('#telemetry').textContent=telemetry
-    all('#single,[data-tool="S"],#overlaySingleBtn').forEach(el=>el.classList.toggle('active',single))
+    all('#single,[data-tool="S"]').forEach(el=>el.classList.toggle('active',single))
     all('[data-layer]').forEach(el=>el.classList.toggle('active',el.dataset.layer===active))
   },
   onInspect(o,component){
@@ -546,7 +569,14 @@ $('#spotlightInput').oninput=e=>board&&(view==='sch'?loadSheet.select(e.target.v
 const metrics=b=>Number(Number(b.width).toFixed(3))+' × '+Number(Number(b.height).toFixed(3))+' mm · '+(b.layers.length??b.layers)+'L · '+(b.components.length??b.components)+' 器件 · '+(b.nets.length??b.nets)+' 网络'
 async function recent(){
   const list=await api('boards/recent')
-  $('#recent').innerHTML=list.length?list.map(b=>'<div class="board-project"><button class="recent" data-recent="'+b.id+'"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></button>'+folderRow(b.workspaceDir)+'</div>').join(''):'<div class="empty recent-empty"><div><strong>暂无本地工程记录</strong><small>打开或新建的 PCB 工程会自动保存在这里</small></div><button type="button" class="subtle" data-open>选择工程</button></div>'
+  $('#recent').innerHTML=list.length?list.map(b=>
+    '<div class="board-project"><button class="recent" data-recent="'+esc(b.id)+'">'+
+    '<canvas class="board-thumb" aria-hidden="true" width="144" height="88" hidden></canvas><span class="thumb-missing">'+icon('chip')+'</span>'+
+    '<span class="project-copy"><b>'+esc(b.name)+'</b><small>'+metrics(b)+'</small></span>'+
+    '<time title="最后修改"></time><span class="project-state"></span></button>'+
+    (b.workspaceDir?'<button class="project-folder" data-folder="'+esc(b.workspaceDir)+'" aria-label="打开工程目录" title="打开工程目录">'+icon('folder')+'</button>':'')+
+    '</div>').join(''):'<div class="empty recent-empty"><div><strong>暂无本地工程记录</strong><small>打开或新建的 PCB 工程会自动保存在这里</small></div><button type="button" class="subtle" data-open>选择工程</button></div>'
+  updateRecent($('.home-center'),recentTasks(),status)
 }
 const revSelect=$('#revSelect'),diffBadge=$('#diffBadge')
 const localEditCard=$('#localEditCard'),localEditForm=$('#localEditForm'),localEditStatus=$('#localEditStatus')
@@ -666,7 +696,7 @@ async function requestLocalPreview(){
   clearPreviewResult()
   const fields=localEditForm.elements
   const plan=[{op:'move_component',ref:fields.ref.value.trim(),dxMm:fields.dxMm.valueAsNumber,
-    dyMm:fields.dyMm.valueAsNumber,rotateDeg:fields.rotateDeg.valueAsNumber}]
+    dyMm:fields.dyMm.valueAsNumber,rotateDeg:fields.rotateDeg.valueAsNumber,follow:true}]
   localEditBusy(true)
   localEditStatus.textContent='正在计算差异…'
   try{
@@ -801,10 +831,12 @@ async function openBoard(args,{loaded,ref,title}={}){
   else cache.set(b.id,b)
   if(b.proof?.verification)revisionVerification.set(revisionKey(b.projectId,b.revision),b.proof.verification)
   board=b
+  rememberPreview(b,list.at(-1))
   if(!sameProject)savedShell=null
   const nextView=view==='view3d'?'view3d':'pcb'
   showRevisions(list)
   if(ref&&loaded===b&&sameProject){
+    renderChecks(recentTasks())
     if(active&&jobs.get(active)?.projectId!==b.projectId){setActive(null);renderTasks()}
     renderer.load(b,{preserve:true,ref})
     switchView(nextView)
@@ -863,13 +895,63 @@ async function updateRuntime(){
     row('terminal','MCP 工具扩展','已连接或配置 '+enabledMcp+' 项',enabledMcp||connectedMcp)
   wbV1?.refresh()
 }
-const assistant=chatView($('#assistantThread'))
+const assistant=chatView($('#assistantThread'),{
+  api,safe,toast,jobs,status:key=>status[key],
+  loadOptions(plan){
+    const get=s=>$('#launchComposer '+s)
+    const values={'.target':plan.target,'.board-layers':plan.layers,'.board-profile':plan.boardProfile,
+      '.layout-policy':plan.useExperience===false&&plan.layoutPolicy==='compare'?'compare-fresh':plan.layoutPolicy,
+      '.policy':plan.requireApproval?'approve':'auto'}
+    for(const [sel,value] of Object.entries(values)){
+      const input=get(sel)
+      if([...input.options].some(o=>o.value===String(value)))input.value=value
+    }
+    delete get('.board-layers').dataset.explicit
+    if(plan.webResearch!=null)get('.research-toggle input').checked=plan.webResearch
+    get('.peer-review:not(.research-toggle) input').checked=!!plan.peerReview
+    get('.mode').onchange()
+  },
+  started(job){
+    setActive(job.id);watch(job.id);navigate('workbench')
+    wbV1?.setStage('review');drawer('aiBtn',true);renderTasks()
+  },
+  projects(){
+    const tasks=recentTasks().filter(t=>t.projectId&&!t.checkpointConsumedBy)
+    const rows=tasks.map(t=>({taskId:t.id,title:t.title,projectId:t.projectId,
+      label:(status[t.status]||t.status)+' · 修订 '+t.revision}))
+    const seen=new Set(rows.map(r=>r.projectId))
+    for(const b of all('#recent [data-recent]')){
+      const projectId=b.dataset.recent
+      if(!seen.has(projectId))rows.push({projectId,title:b.querySelector('b').textContent,label:'本地工程'})
+    }
+    return rows
+  },
+  async go({projectId,task,memory,target}){
+    if(saving)throw Error('请等待当前修订保存')
+    const title=all('#recent [data-recent]').find(b=>b.dataset.recent===projectId)?.querySelector('b')?.textContent
+    if(memory.hash||!task)await openBoard({projectId},{title})
+    else if(board&&getProjectId()!==projectId){
+      setActive(task.id);navigate('workbench');drawer('aiBtn',true);renderTasks()
+      return toast('此任务尚无已核验的板图，请查看任务进度')
+    }
+    const id=memory.mismatch?null:task?.id
+    setActive(id);navigate('workbench');wbV1?.setStage('review')
+    drawer('aiBtn',true);renderTasks()
+    if(memory.mismatch)return toast('已打开较新的板图，请核对修订差异')
+    if(task&&['running','queued'].includes(task.status))watch(id)
+    if(target&&getProjectId()===projectId){
+      switchView('pcb');renderer.spotlight(target);$('#spotlightInput').value=target
+    }
+  }
+})
+import {liveConsult} from './live-consult.js'
+let consult
 function composer(launch){
   const host=$(launch?'#launchComposer':'#copilotComposer')
   host.innerHTML='<div class="composer"><input class="attachment-input" type="file" multiple hidden><div class="attachments"></div><button class="scope" hidden></button><textarea id="'+(launch?'launchInput':'copilotInput')+'" placeholder="'+(launch?'':'输入工程任务，可限定网络、位号或框选区域…')+'"></textarea><div class="actions">'+
     '<button class="upload" title="拖入附件或选择文件，每次最多 8 个，单个不超过 20 MiB">'+icon('clip')+'上传文件</button>'+
     '<select aria-label="执行策略" class="policy"><option value="auto">智能自动</option><option value="approve">先规划后确认</option></select>'+
-    '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">管理模型…</button>'+
+    '<select aria-label="模型" class="service"></select><button class="manage-providers" data-nav="settings">模型设置</button>'+
     '<select aria-label="思考强度" class="effort" title="自动按阶段选择，后台 CLI 保持轻量。实际支持取决于模型"><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>'+
     '<select aria-label="模式" class="mode"><option value="read">只读诊断</option><option value="edit">局部改板</option><option value="design">模块设计</option></select>'+
     '<select class="target" aria-label="设计后端" hidden><option value="auto">自动选用 EDA</option><option value="jlc">嘉立创专业版 (.eprj3)</option><option value="altium">Altium Designer (.PrjPcb/.PcbDoc)</option><option value="kicad">KiCad (.kicad_pcb)</option></select>'+
@@ -879,6 +961,7 @@ function composer(launch){
     '<button class="primary run">'+icon('run')+'运行</button>'+(launch?'':'<button class="stop" hidden>停止当前任务</button>')+'</div></div>'
   const get=s=>host.querySelector(s)
   const attachments=attachFiles(host,async args=>{await openBoard(args);drawer('aiBtn',true)},toast)
+  if(launch)assistant.bindAttachments(attachments)
   const review=document.createElement('label')
   review.className='peer-review'
   review.innerHTML='<input type="checkbox"> 另请审图模型复核'
@@ -936,17 +1019,18 @@ function composer(launch){
     toggle.className='advanced-toggle'
     toggle.setAttribute('aria-expanded','false')
     toggle.onclick=()=>{advanced.hidden=!advanced.hidden;toggle.setAttribute('aria-expanded',String(!advanced.hidden))}
-    get('.mode').prepend(new Option('自动识别','auto',true,true))
+    get('.mode').prepend(new Option('智能模式','auto',true,true))
+    get('.mode').querySelector('[value=design]').textContent='计划模式'
+    get('.effort').before(get('.mode'))
     get('.mode').value='auto'
-    for(const key of ['policy','mode','target','board-layers','board-profile','layout-policy'])advanced.append(get('.'+key))
+    for(const key of ['policy','target','board-layers','board-profile','layout-policy'])advanced.append(get('.'+key))
     advanced.append(research,review)
     research.hidden=false
     get('.run').before(toggle)
     get('.composer').append(advanced)
     get('textarea').setAttribute('aria-label','输入消息或工程需求')
-    get('.manage-providers').textContent='模型设置'
     get('.run').textContent='发送'
-    get('.run').title='Ctrl + Enter'
+    get('.run').title='Enter 发送，Shift + Enter 换行'
   }
   const savedTarget=localStorage.edaTarget
   if(savedTarget&&[...get('.target').options].some(o=>o.value===savedTarget))get('.target').value=savedTarget
@@ -959,6 +1043,7 @@ function composer(launch){
   }
   get('.effort').value='auto'
   const input=get('textarea')
+  if(!launch)consult=liveConsult(input)
   input.setAttribute('aria-label',launch?'输入消息':'输入工程任务')
   input.title='Enter 发送，Shift + Enter 换行'
   input.onkeydown=e=>{
@@ -972,27 +1057,63 @@ function composer(launch){
     let mode=get('.mode').value
     const auto=mode==='auto'
     if(host.inert||get('.run').hidden||launch&&assistant.busy)return
+    if(launch&&auto&&!attachments.files.length&&/(循迹|寻迹|光电智能车|巡线|循线)/.test(prompt)&&/(设计|做|开发|制作|生成|规划|新建|搭建|造)/.test(prompt)&&!/(PCB|画板|控制板|电路|可以吗|如何|怎么|[?？])/i.test(prompt)){
+      openVehicle({text:prompt});get('textarea').value='';return
+    }
     if(auto)mode=intent(prompt,{hasBoard:!!board,files:attachments.files,followup:assistant.active})
     if(!prompt)throw Error('请输入工程任务')
+    const inProgress=!launch&&jobs.get(active)
+    if(busy(inProgress)&&inProgress.mode==='design'){
+      if(attachments.files.length)throw Error('进行中仅支持文字咨询与补充要求，请另开任务处理文件')
+      const revise=!/[?？]|如何|怎么|能否|是否|为什么|先别|不要|不改|只问/.test(prompt)&&
+        /^(?:请|帮我|再|麻烦|直接|先|给我|\s)*(?:把|将|改成|换成|增加|新增|加上|加一个|加蓝牙|去掉|移除|删除|调整|移动|重布|[JPURC]\d+\s*(?:移|挪|放))/i.test(prompt)
+      if(revise){
+        if(!inProgress.canSteer||inProgress.guided||inProgress.status!=='paused'&&!inProgress.canPause)
+          throw Error('当前步骤不能修改，请保留草稿并在安全断点接手')
+        if(notes.get(inProgress.id))throw Error('请先处理暂停卡片中已有的要求')
+        notes.set(inProgress.id,prompt)
+        try{
+          if(inProgress.status!=='paused'&&!inProgress.pauseRequested)await api('tasks/'+inProgress.id+'/pause',{})
+        }catch(e){notes.delete(inProgress.id);throw e}
+        if(active===inProgress.id&&input.value.trim()===prompt)input.value=''
+        renderTasks();toast('补充要求已放入暂停卡片，请核对后继续')
+        return
+      }
+      if(profileId&&!await manager.flush())throw Error('模型未保存，请检查设置')
+      if(active!==inProgress.id||prompt!==input.value.trim())return
+      input.value=''
+      return consult.ask(inProgress,prompt,{profileId,reasoningEffort:get('.effort').value,...assistant.consultSession(inProgress)})
+    }
+    if(launch&&assistant.pending&&(auto||mode==='design')){
+      if(/^(?:先别|不要|禁止|别改|不改|不是|只问|暂不|无需|不想|不用|先不)|^(?:继续|执行|开始画板|同意|确认|开始执行|继续执行)[。！! ]*$/.test(prompt)||/[?？]|如何|怎么|是否|为什么|能不能|请问/.test(prompt))mode='ask'
+      else if(/^(?:请|帮我|再|还|想|能|麻烦|给我|一下|\s)*(?:解释|查一下|看看|看下|分析|介绍|说明|讲|说|讨论|评估|检查|核对|总结|对比|确认一下|展示|查看|复述|有什么)/.test(prompt))mode='ask'
+      else if(mode==='edit'||/^(?:请|帮我|麻烦|再|还|\s)*(?:把|将|改|换|增加|加|减少|去掉|保留|调整|取消|删除|补充|先用|移|重新核对|重试)/.test(prompt))mode='design'
+      else if(auto&&mode==='read'&&!attachments.files.length)mode='ask'
+    }
+    if(launch&&assistant.pending?.state==='clarify'&&mode==='ask'&&!/[?？]|怎么|如何|是否|为什么|^(?:继续|执行|确认|你好)$/.test(prompt))mode='design'
     if(mode==='resume'){
-      const rows=[...jobs.values()].filter(t=>busy(t)||t.status==='failed'&&(t.planningSeal||t.routingSeal||t.layoutSeal)).filter(t=>!t.checkpointConsumedBy)
-      if(rows.length!==1){navigate('tasks');return toast(rows.length?'请选择要继续的任务':'未找到可继续的任务')}
-      return all('#strip [data-jump]').find(b=>b.dataset.jump===rows[0].id)?.click()
+      if(assistant.onContinue(prompt,()=>{input.value='接着刚才的讨论讲下去';get('.run').click()}))return
+      mode='ask'
+    }
+    if(launch&&auto&&assistant.projectId&&mode==='read'&&!attachments.files.length&&/如何|是否|看看|怎么|这个板|这块板|当前|为什么|[?？]/.test(prompt))mode='ask'
+    if(launch&&assistant.temporary&&mode!=='ask')return assistant.transfer(()=>{input.value=prompt;get('.run').click()})
+    if(launch&&assistant.projectId&&['read','edit'].includes(mode)&&!attachments.files.length){
+      if($('#copilotInput').value.trim())throw Error('请先处理画布里的草稿')
+      await assistant.jump()
+      if(getProjectId()!==assistant.projectId||$('[data-view=workbench]').hidden)return
+      const wbMode=$('#copilotComposer .mode')
+      wbMode.value=mode;wbMode.onchange()
+      $('#copilotInput').value=prompt
+      if(mode==='edit')$('#copilotComposer .policy').value='approve'
+      toast('请在画布核对对象和范围后运行')
+      return
     }
     if(mode==='ask'){
-      const draft=input.value
-      host.inert=true
-      try{
+      const settings={profileId,reasoningEffort:get('.effort').value,research:research.firstChild.checked}
+      get('.effort').value='auto'
+      return assistant.send(prompt,settings,false,async()=>{
         if(profileId&&!await manager.flush())throw Error('模型未保存，请检查设置')
-        input.value=''
-        if(await assistant.send(prompt,{profileId,reasoningEffort:get('.effort').value,research:research.firstChild.checked}))get('.effort').value='auto'
-        else input.value=draft
-      }catch(e){input.value=draft;throw e}
-      finally{
-        host.inert=false
-        if(document.activeElement===document.body||host.contains(document.activeElement))input.focus({preventScroll:true})
-      }
-      return
+      })
     }
     const boards=attachments.files.filter(isBoardFile)
     if(boards.length>1||boards.length&&mode!=='read')throw Error('请先单独载入要处理的工程，再指定操作')
@@ -1002,9 +1123,25 @@ function composer(launch){
     const peerReview=mode==='design'&&review.firstElementChild.checked
     const requireApproval=peerReview||get('.policy').value==='approve'
     const layerPick=get('.board-layers')
-    const asked=prompt.match(/(?:^|[^0-9])([24二两四])\s*层(?:板|电路|PCB)?/i)?.[1]
-    const inferred=asked?('4四'.includes(asked)?4:2):undefined
+    const {layers:inferred,error:layerError}=layerRequest(prompt)
+    if(mode==='design'&&layerError)throw Error(layerError)
     if(mode==='design'&&inferred&&layerPick.dataset.explicit&&Number(layerPick.value)!==inferred)throw Error('需求与所选板层数不一致，请确认')
+    const freshDesign=launch&&mode==='design'
+    if(freshDesign){
+      const layer=inferred||(layerPick.dataset.explicit?Number(layerPick.value):assistant.pending?.layers||Number(layerPick.value))
+      const options={mode:'design',continueInWorkspace:false,profileId,reasoningEffort:get('.effort').value,
+        target:get('.target').value,layers:layer,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,
+        layoutPolicy:get('.layout-policy').hidden&&!assistant.pending?'balanced':get('.layout-policy').value==='compare-fresh'?'compare':get('.layout-policy').value,
+        useExperience:get('.layout-policy').value!=='compare-fresh',webResearch:research.firstChild.checked,
+        peerReview,requireApproval}
+      get('.effort').value='auto'
+      get('.mode').value='auto';get('.mode').onchange()
+      delete layerPick.dataset.explicit
+      return assistant.send(prompt,options,true,async uploads=>{
+        if(profileId&&!await manager.flush())throw Error('模型未保存，请检查设置')
+        options.attachments=await Promise.all(uploads.map(encodeFile))
+      })
+    }
     let job
     host.inert=true
     try{
@@ -1014,7 +1151,6 @@ function composer(launch){
       const model=profileId?{...manager.settings(profileId),roleRouting:manager.roleRouting()}:{}
       if(profileId&&!await manager.flush()&&Object.values(model.roleRouting).some(Boolean))
         throw Error('模型分工未同步，请重新保存后再运行')
-      const freshDesign=launch&&mode==='design'
       let inspected
       if(boards.length){
         if(/\.eprj3$/i.test(boards[0].name))throw Error('请用打开目录选择完整 .eprj3 工程')
@@ -1022,8 +1158,8 @@ function composer(launch){
         if(!inspected.id)throw Error('未能载入附件中的板')
         toast('检查 '+inspected.name+' · 修订 '+(inspected.revision??'源文件'))
       }
-      job=await api('tasks',{boardId:freshDesign?undefined:inspected?.id??board?.id,continueInWorkspace:!inspected&&!!projectId,projectId:inspected?undefined:projectId,target:get('.target').value,
-        layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:freshDesign||inspected?undefined:scope,mode,autoIntent:auto,...model,reasoningEffort:get('.effort').value,
+      job=await api('tasks',{boardId:inspected?.id??board?.id,continueInWorkspace:!inspected&&!!projectId,projectId:inspected?undefined:projectId,target:get('.target').value,
+        layers:mode==='design'?(inferred||Number(layerPick.value)):undefined,boardProfile:get('.board-profile').hidden?undefined:get('.board-profile').value,prompt,scope:inspected?undefined:scope,mode,autoIntent:auto,...model,reasoningEffort:get('.effort').value,
         layoutPolicy:get('.layout-policy').hidden?'balanced':get('.layout-policy').value==='compare-fresh'?'compare':get('.layout-policy').value,
         useExperience:get('.layout-policy').value!=='compare-fresh',
         webResearch:mode==='design'&&research.firstChild.checked,peerReview,requireApproval:requireApproval||auto&&mode==='edit',attachments:await Promise.all(attachments.files.map(encodeFile))})
@@ -1033,8 +1169,7 @@ function composer(launch){
     }finally{host.inert=false}
     if(launch&&mode!=='design')$('#homeQueue').open=true
     jobs.set(job.id,job);setActive(job.id);watch(active);renderTasks()
-    if(launch&&mode==='design'){navigate('workbench');wbV1?.setStage('review')}
-    if(!launch||mode==='design')drawer('aiBtn',true)
+    if(!launch)drawer('aiBtn',true)
     wbV1?.refresh()
   })
 }
@@ -1179,6 +1314,25 @@ async function previewCandidate(task,id){
   dialog.className='candidate-dialog'
   dialog.innerHTML='<form method="dialog"><b>'+esc(id+' · 只读预览 · '+row.sha.slice(0,12))+'</b><button>关闭</button></form><div></div>'
   document.body.append(dialog)
+  if(task.result.report.comparison.selected!==id&&!task.guided){
+    const adopt=document.createElement('button')
+    adopt.type='button';adopt.className='primary';adopt.textContent='重新检查并采用为新修订'
+    adopt.onclick=async()=>{
+      if(adopt.disabled)return
+      adopt.disabled=true
+      adopt.textContent='正在后台核验…'
+      try{
+        const result=await api('tasks/'+task.id+'/candidate/'+id,{revision:task.revision,sha:row.sha,before:task.result.report.pcbHash})
+        if(dialog.open){
+          dialog.close()
+          await openBoard({projectId:task.projectId},{title:task.title})
+        }
+        toast('已保存 '+result.revisionId+'，原修订仍可回看')
+      }catch(error){toast(error.message)}
+      finally{adopt.disabled=false;adopt.textContent='重新检查并采用为新修订'}
+    }
+    dialog.querySelector('form button').before(adopt)
+  }
   dialog.showModal()
   let viewer
   dialog.onclose=()=>{viewer?.dispose();dialog.remove()}
@@ -1216,7 +1370,7 @@ function recovery(t){
     [/401|403|鉴权|登录|权限/,'请在模型设置里核对账号及权限。']
   ].find(([pattern])=>pattern.test(t.error))
   return '<p>'+esc(hint?.[1]||'请检查最后一个步骤的输出。')+'</p>'+
-    (t.planningSeal&&!t.checkpointConsumedBy&&!t.layoutSeal&&!t.routingSeal&&!t.note?'<button data-plan-retry="'+t.id+'">从选料与接线断点续画</button>':'')+
+    (t.planningSeal&&!t.checkpointConsumedBy&&!t.layoutSeal&&!t.routingSeal&&!t.note?'<button data-plan-retry="'+t.id+'">从选料与接线续画（可能调用模型）</button>':'')+
     (t.retryPrompt?'<button data-retry="'+t.id+'">取回需求并修改</button>':'')
 }
 function sendStats(t){
@@ -1275,7 +1429,7 @@ function approvalCard(t){
     planFiles(t,true)+
     '<p>'+esc(p.risks.join(' · '))+'</p>'+folderRow(t.workspaceDir)+
     (t.changeReview?'':'<input data-note="'+t.id+'" maxlength="4000" placeholder="补充说明（可选）" value="'+esc(notes.get(t.id))+'">')+
-    '<div class="actions"><button class="primary" data-change="'+esc(t.changeReview?.hash||'')+'" data-approve="'+t.id+'">确认并开始执行</button><button data-cancel="'+t.id+'">取消</button></div></div>'
+    '<div class="actions"><button class="primary" data-change="'+esc(t.changeReview?.hash||'')+'" data-approve="'+t.id+'">确认并开始执行</button>'+(t.changeReview?.reversible?'<button data-decline="1" data-change="'+esc(t.changeReview.hash)+'" data-approve="'+t.id+'">放弃变更，继续原方案</button>':'')+'<button data-cancel="'+t.id+'">取消</button></div></div>'
 }
 document.addEventListener('input',e=>{
   const id=e.target.dataset.note
@@ -1364,6 +1518,30 @@ function acceptanceState(t){
   return {native:'not_run',manufacturing:'not_run',hardware:'not_run',nativeMeta:{}}
 }
 const designHistory=createDesignHistory(api,esc)
+const liveNets=new Map()
+function renderTimeline(t,rows){
+  return (t.mode==='design'?splitRouting(rows,t,liveNets.get(t.id)):rows).map(({label,state})=>
+    '<li class="'+state+'"'+(state==='is-current'?' aria-current="step"':'')+'>'+esc(label)+'</li>').join('')
+}
+function recordLiveNet(id,frame){
+  const net=frame.geometry?.activeNet
+  if(!net){
+    if(liveNets.delete(id)&&id===active&&jobs.get(id)?.mode==='design'){
+      const row=$('#stream .stage-timeline')
+      if(row)row.innerHTML=renderTimeline(jobs.get(id),designStatus(jobs.get(id)).timeline)
+    }
+    if(id===active&&$('#stream .live-net'))$('#stream .live-net').hidden=true
+    return
+  }
+  const changed=!liveNets.has(id)
+  liveNets.set(id,net)
+  if(id!==active)return
+  const job=jobs.get(id)
+  const timeline=$('#stream .stage-timeline')
+  if(timeline&&job?.mode==='design'&&changed)timeline.innerHTML=renderTimeline(job,designStatus(job).timeline)
+  const label=$('#stream .live-net')
+  if(label){label.hidden=false;label.textContent=frame.caption||'正在布线 '+net}
+}
 function taskCard(t,kind){
   const paused=t.status==='paused',waiting=t.status==='awaiting_approval',running=busy(t)&&!waiting,current=t.steps.find(s=>['active','retry'].includes(s.status))
   const n=t.steps.filter(s=>s.status==='done').length
@@ -1394,18 +1572,22 @@ function taskCard(t,kind){
   const stages=['读原修订','差异预览','确认','写入副本','原生检查','交付']
   const activeStage=t.status==='completed'?6:t.status==='awaiting_approval'?2:t.status==='failed'?4:running?3:1
   const timeline=design?.timeline??stages.map((label,idx)=>({label,state:idx<activeStage?'is-done':idx===activeStage?'is-current':''}))
-  const stageBar=kind==='dock'?'':'<ol class="stage-timeline" aria-label="阶段时间线">'+timeline.map(({label,state})=>'<li class="'+state+'">'+label+'</li>').join('')+'</ol>'
+  const stageBar=kind==='dock'?'':'<ol class="stage-timeline" aria-label="阶段时间线">'+renderTimeline(t,timeline)+'</ol>'
   const acceptancePanel=kind==='dock'?'':'<div class="task-col task-section-acceptance"><h4>工程验收</h4>'+
     verificationPills(acc)+'</div>'
   const statusCol='<div class="task-col task-section-status">'+
     (kind==='dock'?'':'<h4>任务状态</h4>')+
-    '<h3><b class="dot"></b><span>'+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
+    '<h3><b class="dot"></b><span>'+(t.planVersion?'V'+esc(t.planVersion)+' · ':'')+esc(t.title)+'</span><small>'+status[t.status]+'</small></h3>'+
     (failText?'<div class="failure-badge">'+esc(failText)+'</div>':'')+
-    obstacles+
-    engineeringBadges(t)+sendStats(t)+
     (design?.message?'<div class="task-routing">'+esc(design.message)+'</div>':'')+
-    (design&&kind==='dock'&&t.status==='failed'&&t.error?'<div class="answer">'+esc(t.error)+'</div>':'')+
-    (kind!=='dock'?designEvidence(t)+pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t)+recovery(t):'')+'</div>'
+    (design&&kind==='stream'&&running?'<div class="live-net"'+(liveNets.has(t.id)?'>正在布线 '+esc(liveNets.get(t.id)):' hidden>')+'</div>':'')+
+    (t.status==='failed'?'<div class="error-summary"><strong>'+esc(result||'任务未完成')+'</strong>'+
+      '<small>'+(design?'当前草稿未通过全部核验':'请核对本次操作结果')+'</small>'+
+      (kind==='dock'?'':recovery(t)+(hasResume?'<button class="primary" '+resumeAttr+'>'+(t.routingSeal?'恢复布线':'恢复')+'</button>':'')+
+        (hasResume&&t.layoutSeal&&t.routingSeal&&!t.guided?'<button data-resume-layout="'+esc(t.id)+'" title="从已校验的转板断点开始，保留原修订">从转板处重新布局</button>':''))+'</div>':'')+
+    (t.amendment?'<p class="task-routing">'+esc(t.amendment)+'</p>':'')+
+    obstacles+engineeringBadges(t)+sendStats(t)+
+    (kind!=='dock'?designEvidence(t)+pinDetails(t)+knowledgeDetails(t)+partDetails(t)+layoutDetails(t):'')+'</div>'
   const stagesCol='<div class="task-col task-section-stages">'+
     (kind==='dock'?'':'<h4>阶段进度</h4>')+stageBar+
     (kind==='stream'?designHistory.card(t):'')+
@@ -1416,13 +1598,13 @@ function taskCard(t,kind){
     (waiting?approvalCard(t):folderRow(t.workspaceDir))+
     (!waiting&&t.plan&&kind!=='dock'?'<details class="plan-history" data-step="plan-'+t.id+'"><summary>执行规划</summary><p>'+esc(t.plan.summary)+'</p><ol>'+t.plan.steps.map(s=>'<li>'+esc(s.title)+'</li>').join('')+'</ol>'+planFiles(t)+'</details>':'')+
     (waiting?'':'<div class="agent-work-card">'+work+(kind==='dock'?'':running&&!(kind==='stream'&&t.activity)?'<div class="step-checklist">'+steps+'</div>':'<details class="step-checklist-wrap" data-step="'+t.id+'"><summary>'+doneSteps+' / '+totalSteps+' 步骤详情</summary><div class="step-checklist">'+steps+'</div></details>')+'</div>')+
-    (kind!=='dock'&&result?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
+    (kind!=='dock'&&result&&t.status!=='failed'?'<div class="answer">'+esc(result)+(t.result?.artifact?'<pre>'+esc(JSON.stringify(t.result.artifact,null,2))+'</pre>':'')+'</div>':'')+
     '</div>'
   const coreActions=kind==='dock'?'<div class="actions"><button data-jump="'+t.id+'">查看工作台</button>'+(running?'<button data-cancel="'+t.id+'">取消</button>':'')+'</div>':
     '<div class="actions task-core-actions">'+
       '<button data-preview-diff="'+t.id+'">预览差异</button>'+
       '<button data-confirm-edit="'+t.id+'"'+(waiting?' title="请在上方规划卡点击确认"':'')+' disabled>确认</button>'+
-      (t.canPause&&t.status==='running'?(t.pauseRequested?'<small>本步骤结束后暂停</small>':'<button data-pause="'+t.id+'">暂停</button>'):(hasResume?'<button class="primary" '+resumeAttr+'>恢复</button>':''))+
+      (t.canPause&&t.status==='running'?(t.pauseRequested?'<small>本步骤结束后暂停</small>':'<button data-pause="'+t.id+'">暂停</button>'):(hasResume&&t.status!=='failed'?'<button class="primary" '+resumeAttr+'>恢复</button>':''))+
       '<button data-jump="'+t.id+'">打开候选</button>'+
       '<button data-view-report="'+t.id+'">查看报告</button>'+
       (running?'<button data-cancel="'+t.id+'">取消</button>':'')+
@@ -1430,16 +1612,34 @@ function taskCard(t,kind){
   return '<article class="task '+t.status+(kind!=='dock'?' task-card-3col':'')+'" data-id="'+t.id+'">'+
     statusCol+stagesCol+acceptancePanel+coreActions+'</article>'
 }
+function recentTasks(){return [...jobs.values()].sort((a,b)=>b.created-a.created)}
+function renderChecks(newest){
+  const el=$('#boardChecks')
+  const v=revisionVerification.get(revisionKey(board?.projectId,board?.revision??0))??board?.proof?.verification
+  el.innerHTML=checkCounts(board,v,newest).map(([name,n])=>
+    '<b class="'+(n==null?'':n===0?'is-pass':'is-bad')+'">'+name+' '+(n??'—')+'</b>').join('')
+  el.title='当前修订 · ERC 错误 / DRC 问题 / 未连接飞线 · — 表示无可用记录'
+}
 function renderTasks(){
+  assistant.sync()
   const focused=document.activeElement
   const note=focused.dataset.note
   const region=note&&focused.closest('#stream,#dock,#taskList').id
-  const list=[...jobs.values()].sort((a,b)=>Number(busy(b))-Number(busy(a))||b.created-a.created)
+  const newest=recentTasks()
+  const list=[...newest].sort((a,b)=>Number(busy(b))-Number(busy(a)))
   const count=list.filter(busy).length
+  renderChecks(newest)
   $('#badge').hidden=!count;$('#badge').textContent=count
   const empty='<div class="empty"><svg class="wave" viewBox="0 0 190 46" fill="none" stroke="currentColor"><path d="M0 23h55l6-5 8 10 9-18 10 31 11-37 10 25 8-11 6 5h67" stroke-width="1.6"/><circle cx="132" cy="23" r="3" fill="var(--copper)" stroke="none"/></svg><strong>暂无运行中的任务</strong>提交工程任务后，可在这里查看进度</div>'
   const open=all('details[open][data-step]').map(d=>d.dataset.step)
-  $('#homeJobs').innerHTML=list.slice(0,4).map(t=>'<button class="home-job" data-jump="'+esc(t.id)+'">'+icon('chip')+'<span>'+esc(t.title)+'</span><small>'+esc(status[t.status]||t.status)+'</small></button>').join('')
+  $('#homeJobs').innerHTML=list.slice(0,4).map(t=>{
+    const ready=t.mode==='design'&&t.status==='completed'&&t.result?.projectId
+    const thumb=ready?'<canvas class="board-thumb" aria-hidden="true" width="144" height="88" hidden></canvas><span class="thumb-missing">'+icon('chip')+'</span>':icon('chip')
+    return '<button class="home-job" data-jump="'+esc(t.id)+'"'+(ready?' data-board="'+esc(t.projectId)+'"':'')+'>'+
+      thumb+'<span>'+esc(t.title)+'</span>'+(ready?'<time title="最后修改"></time>':'')+
+      '<small class="project-state">'+esc(status[t.status]||t.status)+'</small></button>'
+  }).join('')
+  if(!$('#recent').closest('section').hidden)updateRecent($('.home-center'),newest,status)
   $('#workspaces').innerHTML=list.filter(t=>t.workspaceDir).map(t=>'<div class="saved-task"><button class="subtle" data-jump="'+t.id+'">'+icon('tasks')+esc(t.title)+'</button>'+folderRow(t.workspaceDir)+'</div>').join('')
   $('#dock').innerHTML=list.slice(0,Math.max(count,4)).map(t=>taskCard(t,'dock')).join('')||empty
   $('#taskList').innerHTML=list.map(t=>taskCard(t,'list')).join('')||empty
@@ -1477,7 +1677,12 @@ function renderTasks(){
   $('#continuity').textContent=current?'继续当前工程 · rev-'+String(current.revision||1).padStart(3,'0'):''
   $('.stop').hidden=!busy(current)||current.status==='awaiting_approval'
   $('#copilotComposer').hidden=current?.status==='awaiting_approval'
-  $('#copilotComposer .run').hidden=busy(current)
+  const live=busy(current)&&current.mode==='design'
+  consult?.select(current?.id)
+  const send=$('#copilotComposer .run')
+  send.hidden=busy(current)&&!live
+  if(live&&!send.dataset.oldLabel){send.dataset.oldLabel=send.innerHTML;send.textContent='发送'}
+  if(!live&&send.dataset.oldLabel){send.innerHTML=send.dataset.oldLabel;delete send.dataset.oldLabel}
   if(note){
     const input=$('#'+region+' [data-note="'+note+'"]')
     input?.focus({preventScroll:true})
@@ -1506,6 +1711,7 @@ function watch(id){
     const msg=JSON.parse(e.data)
     if(msg.type==='frame'){
       drawing.receive(id,msg)
+      recordLiveNet(id,msg)
       const t=jobs.get(id)
       if(t?.activity&&msg.activitySeq&&id===active){
         t.activity.seq=msg.activitySeq
@@ -1513,7 +1719,8 @@ function watch(id){
       }
       return
     }
-    if(msg.frame)drawing.receive(id,msg.frame)
+    if(msg.frame){drawing.receive(id,msg.frame);recordLiveNet(id,msg.frame)}
+    if(['replan','end','layout'].includes(msg.type)||msg.task?.steps?.some(s=>['drc','readback'].includes(s.node)&&s.status==='active'))liveNets.delete(id)
     if(msg.type==='replan')drawing.clear(id)
     if(msg.task)jobs.set(id,msg.task)
     else if(msg.type==='delta')jobs.get(id).output+=msg.text
@@ -1625,8 +1832,7 @@ document.addEventListener('click',safe(async e=>{
       renderTasks()
       throw error
     }finally{el.disabled=false}
-    setActive(job.id);jobs.set(active,job);watch(active)
-    navigate('workbench');drawer('aiBtn',true);renderTasks()
+    followRouting({...job,resumedFrom:d.resumeLayout})
   }
   if(d.planRetry){
     el.disabled=true
@@ -1667,7 +1873,8 @@ document.addEventListener('click',safe(async e=>{
     try{
       const approval=d.change?{changeHash:d.change}:{note:notes.get(d.approve)}
       const checks=jobs.get(d.approve).plan?.pinReview?.needsReview||[]
-      if(checks.length){
+      if(d.decline)approval.decline=true
+      if(checks.length&&!d.decline&&jobs.get(d.approve).status==='awaiting_approval'){
         approval.pinEvidence=Object.fromEntries(checks.map(({ref,model})=>{
           const row=el.closest('.plan-approval-card').querySelector('[data-pin-ref="'+CSS.escape(ref)+'"]')
           return [ref,{model,source:row.querySelector('[type=text]').value,checked:row.querySelector('[type=checkbox]').checked}]
@@ -1707,6 +1914,7 @@ document.addEventListener('click',safe(async e=>{
   }
   if(d.jump){
     const t=jobs.get(d.jump)
+    assistant.viewed(d.jump)
     if(t.result?.projectId)await openBoard({projectId:t.projectId})
     else if(t.boardId&&board?.id!==t.boardId){
       if(t.boardId.includes('-rev-'))await openBoard({projectId:t.projectId})
@@ -1763,7 +1971,6 @@ wbV1=setupWorkbenchV1({
       const net=scope?.nets?.[0]||(selectedRef&&board?.pads?.find(p=>p.ref===selectedRef&&p.net)?.net)
       if(net){wbV1.setStage('review');switchView('pcb');renderer.spotlight(net)}
     },
-    toggleSingleLayer:()=>renderer.toggle(),
     onEnterReview:()=>{renderer.invalidate();viewer3d?.resize()},
     cancelTask:async id=>{await api('tasks/'+id+'/cancel',{});watch(id)},
     runDfm:async()=>{

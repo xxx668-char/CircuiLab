@@ -335,3 +335,18 @@ test('multiple ports on an oversized suggestion cannot hide a large contiguous v
   const g=checkLayout(board)
   assert.deepEqual([g.errors,g.opens],[[],0])
 })
+
+test('收紧一半的方案可重复恢复，保留端口与焊盘尺寸，不改变锁定板框',()=>{
+  const {original,design}=sparseBoard(2)
+  Object.assign(design,{width:34,height:26})
+  const trial=strategy=>chooseLayout(original,design,0,{},{strategy})
+  const a=trial('balanced'),b=trial('half-balanced'),c=trial('fit-balanced')
+  assert.ok(a.width*a.height>b.width*b.height&&b.width*b.height>c.width*c.height)
+  assert.deepEqual(b.pos,trial('half-balanced').pos)
+  for(const [id,p] of Object.entries(b.pads)){
+    const orig=a.pads[id]
+    assert.deepEqual([p.w,p.h,p.net,p.num],[orig.w,orig.h,orig.net,orig.num])
+  }
+  design.fixedSize=true
+  assert.throws(()=>trial('half-balanced'),/无法恢复/)
+})

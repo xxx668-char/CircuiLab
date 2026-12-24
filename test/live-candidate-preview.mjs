@@ -5,6 +5,7 @@ import path from 'node:path'
 import {chromium} from 'playwright-core'
 import {startServer} from '../server/index.js'
 import {digest,member} from '../core/eda/auto-board/native.js'
+import {verifyPhysicalPorts} from '../core/eda/auto-board/circuit-ir.js'
 import {parseBoardText} from '../core/eda/board-loader.js'
 
 const run=process.argv[2]
@@ -42,6 +43,10 @@ try{
     const routed=report.geometry.review.nets.filter(n=>n.segments>0).map(n=>n.net)
     assert.deepEqual(routed.filter(n=>!proof.byCandidate[row.id]?.includes(n)),[])
     const board=parseBoardText(text,member)
+    if(process.argv.includes('--car')){
+      const {catalog}=JSON.parse(fs.readFileSync(path.join(revision,'agent','layout-checkpoint','prepared.json')))
+      verifyPhysicalPorts(design,catalog,'左右电机用两针端子，独立 SWD 和三针传感器接口',board)
+    }
     for(const c of design.parts.filter(p=>p.part==='C165948'&&p.edge&&p.autoCoord&&p.autoRotation&&!p.keepRotation)){
       const pads=board.pads.filter(p=>p.ref===c.ref)
       const axis=['left','right'].includes(c.edge)?'x':'y'
@@ -57,7 +62,7 @@ try{
     assert.ok((await dialog.innerText()).includes(row.sha.slice(0,12)))
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
     await dialog.screenshot({path:path.join(dataDir,row.id+'-3d.png')})
-    await dialog.locator('button').click()
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click()
     verified.push(row.id)
   }
   assert.ok(verified.includes(selected))

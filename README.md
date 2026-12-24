@@ -1,5 +1,7 @@
 # CircuiLab
 
+> **整车集成开发版** · 在首页进入循光工坊，或从已有 PCB 核对光电接口。首次启动前依次运行 `npm ci`、`npm ci --prefix engines/xunguang --ignore-scripts`、`npm start`。机械建模和固件仿真另有[本地工具要求](engines/xunguang/README.md)。板级检查、仿真与实车测试分别记录。整车联调尚未完成，未验证实车。
+
 [![Windows CI](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml/badge.svg)](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml)
 
 CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.

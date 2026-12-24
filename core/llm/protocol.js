@@ -31,10 +31,12 @@ export async function readCompletion(response,onDelta,{chat=false,onUsage}={}){
   function consume(line){
     if(!line.startsWith('data:'))return
     const data=line.slice(5).trim()
-    if(!data||data==='[DONE]')return
+    if(!data)return
+    if(data==='[DONE]')return true
     const event=JSON.parse(data)
     onUsage?.(event)
     if(event.choices?.[0]?.finish_reason==='length'||event.delta?.stop_reason==='max_tokens')throw Error('模型输出被截断')
+    if(event.type==='message_stop')return true
     if(event.type==='error')throw Error('模型流式请求失败')
     if(event.content_block?.type==='tool_use'&&toolIndex===undefined){
       toolIndex=event.index
@@ -54,7 +56,7 @@ export async function readCompletion(response,onDelta,{chat=false,onUsage}={}){
     buffer+=part
     const lines=buffer.split(/\r?\n/)
     buffer=lines.pop()
-    for(const line of lines)consume(line)
+    for(const line of lines)if(consume(line)&&chat)return content
   }
   consume(buffer)
   return args||initialInput||content

@@ -25,7 +25,7 @@ function seal(data,cache){
 }
 function unseal(row,cache){
   if(row?.format!=='dpapi-v1')return row
-  const key=wrapped.get(row.id)||Buffer.from(dpapi(Buffer.from(row.id,'base64'),false),'base64')
+  const key=(cache.id===row.id&&cache.key)||wrapped.get(row.id)||Buffer.from(dpapi(Buffer.from(row.id,'base64'),false),'base64')
   const data=Buffer.from(row.body,'base64'),d=createDecipheriv('aes-256-gcm',key,Buffer.from(row.iv,'base64'))
   d.setAuthTag(data.subarray(-16))
   const value=JSON.parse(Buffer.concat([d.update(data.subarray(0,-16)),d.final()]).toString())

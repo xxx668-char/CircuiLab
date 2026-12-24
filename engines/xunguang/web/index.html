@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>循光工坊</title><link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="vehicle.css"><link rel="stylesheet" href="telemetry.css"></head>
+<body data-theme="light"><header><button id="home" title="首页"><img src="mark.svg" width="34" height="34" alt="">循光工坊</button><span id="crumb"></span><div class="fill"></div><button id="recent">最近项目</button><button id="new">新建项目</button><button id="theme" aria-label="切换主题">◐</button><button id="download" class="accent" hidden>导出工程</button></header>
+<main id="landing"><div class="welcome">
+<div class="illustration"><div id="hero"></div><span>双轮差速 · 设计预览</span></div>
+<section><h1>今天想做什么机器人？</h1><p>从光电循迹小车开始，设计结构、编写固件，在虚拟赛道上验证。</p><div id="linkStart" hidden></div><div id="composerSlot"></div><div id="answer" role="status"></div><div id="last"></div></section></div></main>
+<main id="desk" hidden>
+<section id="work">
+<nav><button data-tab="vehicle" id="vehicleTab" hidden>整机</button><button data-tab="model" class="on">机械装配</button><button data-tab="sim">仿真验证</button><button data-tab="telemetry" id="telemetryTab" hidden>日志与规则</button><button data-tab="guide">指导书</button><span class="fill"></span><button id="focus" title="显示或收起工程助手">◧</button></nav>
+<div id="vehicle" class="pane" hidden></div><div id="telemetry" class="pane" hidden></div>
+<div id="board" class="pane">
+<div id="viewer"></div>
+<div class="toolbar"><button id="fit">轴测</button><button id="top">俯视</button><button id="explode">拆解</button><button id="params">编辑尺寸</button></div>
+<div id="object"></div><div class="hint">拖动旋转 · 滚轮缩放 · 点击检查零件</div></div>
+<div id="sim" class="pane" hidden>
+<div class="toolbar"><select aria-label="控制器" id="engine"><option value="native">桌面算法</option><option value="mcu">目标固件</option></select><select aria-label="赛道" id="track"><option value="s">S 弯</option><option value="straight">直线</option><option value="circle">圆环</option></select><button class="accent" id="race">试跑</button><button id="suite">验收 54 次</button><button id="faults">故障注入</button><button id="tune">自动调参</button></div>
+<div class="plot"><canvas id="graph"></canvas><span id="empty">还没有试跑数据</span></div><div class="readings" id="readings"></div>
+<div class="scrub"><button id="play">回放</button><input aria-label="仿真进度" id="scrub" type="range" min="0" value="0" max="0"><button id="peak">最大偏差</button></div></div>
+<div id="guide" class="pane" hidden></div>
+<footer><span id="summary"></span><span class="fill"></span><span>实车未验证</span></footer>
+</section>
+<aside><div class="asidehead"><b>工程助手</b><select id="versions" aria-label="工程版本"></select></div><div id="messages"></div><div id="pending" hidden></div>
+<details id="review"><summary>验证记录</summary><div id="checks"></div></details><div class="actions"><button id="run" class="accent">运行检查</button><button id="rebuild" hidden>重新验证</button></div>
+<div id="chatSlot"></div></aside>
+</main>
+<form id="composer">
+<textarea id="prompt" maxlength="2600" rows="3" placeholder="描述你的目标、预算和制作条件…" aria-label="输入需求"></textarea>
+<div class="tools"><label class="file" title="添加文字需求（txt、md）">＋<input id="file" hidden type="file" accept=".txt,.md"></label><select id="provider" aria-label="规划方式"><option value="local">本地规则</option><option value="codex">Codex CLI</option><option value="agy">Gemini Neon</option><option value="api">兼容 API</option></select><select id="auto" aria-label="执行模式"><option value="yes">自动验证</option><option value="no">仅规划</option></select><span class="fill"></span><button type="submit" id="send" class="accent" aria-label="发送">↑</button></div></form>
+<dialog id="modal"><form method="dialog"><h2 id="dialogTitle"></h2><span class="fill"></span><button id="close" aria-label="关闭">×</button></form><div id="body"></div></dialog>
+<div id="busy" hidden><span id="progress"></span><button id="stop">停止</button></div><output id="toast" hidden></output>
+<script type="module" src="app.js"></script></body></html>

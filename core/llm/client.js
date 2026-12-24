@@ -146,10 +146,14 @@ async function complete(c,ctx,tier){
     return result
   }catch(e){done?.(false,usage);throw e}
 }
-async function send(c,{onUsage,prompt,promptPrefix='',signal,workspace,onDelta,chat=false,images=[],fetchImpl=globalThis.fetch,responseSchema=schema,probe=false},tier){
+async function send(c,{desktopStream,onTransport,onUsage,prompt,promptPrefix='',signal,workspace,onDelta,chat=false,images=[],fetchImpl=globalThis.fetch,responseSchema=schema,probe=false},tier){
   if(!c.model)throw Error('请先设置模型名称')
   const instruction=system+(tier?'根据以下 JSON Schema 输出一个 JSON 对象。'+JSON.stringify(responseSchema):'')
   const text=promptPrefix+instruction+'\n'+prompt
+  if(chat&&c.id==='codex-cli'&&desktopStream){
+    const result=await desktopStream.run({...c,signal,onDelta,onTransport,prompt:text})
+    if(result!==null)return result
+  }
   if(c.id)return cliInvoke({...c,probe,chat,responseSchema:tier?responseSchema:undefined,prompt:text+(tier&&tier!=='tools'?'\n上次响应无效。仅输出单个完整 JSON 对象，必须提供字符串 summary，不使用 Markdown。':''),signal,workspace,onDelta})
   const body={model:c.model,stream:true,messages:[{role:'user',content:c.native?promptPrefix+prompt:text}]}
   if(images.length){
@@ -254,8 +258,10 @@ function safeDeltas(emit,keys){
 
 export async function askText(opts,context){
   const c=config(effortFor(opts,"chat")),keys=collectSensitiveKeys(opts,context.providerStore)
-  const explicitlySent=!c.native&&c.id!=='gemini-cli'&&c.reasoningEffort
-  context.onRoute?.({model:redact(c.model,keys),effortLabel:explicitlySent?'请求'+({low:'低',medium:'中',high:'高'})[explicitlySent]+'档':'实际档位未确认'})
+  const variant=c.id==='agy-cli'&&c.model.match(/-(none|low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase()
+  const explicitlySent=variant||(!c.native&&c.id!=='gemini-cli'&&c.reasoningEffort)
+  const effort={none:'关闭思考',low:'低档',medium:'中档',high:'高档',xhigh:'超高档',max:'最高档'}[explicitlySent]
+  context.onRoute?.({model:redact(c.model,keys),effortLabel:effort?'请求'+effort:'实际档位未确认'})
   const stream=safeDeltas(context.onDelta,keys)
   let sent=false
   const emit=chunk=>{if(chunk){sent=true;(stream??context.onDelta)?.(chunk)}}

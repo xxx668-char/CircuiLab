@@ -95,3 +95,99 @@ export function searchTerms(queries){
   }
   return [...new Set([...keys,...queries])].slice(0,48)
 }
+
+
+// Query hints are not authoritative. Only a resolved library item with pins can satisfy a port.
+export function portSearch(prompt){
+  const text=String(prompt)
+  const terms=[]
+  if(/(?:双路|左右|两个|两路).{0,12}电机|TB6612/i.test(text)&&/(?:两|二|2)\s*(?:针|位|P)\s*(?:接线)?端子/i.test(text))terms.push('C9900198012')
+  if(/SWD/i.test(text))terms.push('C50951')
+  if(/(?:三|3)\s*(?:针|位|P)\s*(?:传感器|接口)/i.test(text))terms.push('C9900010942')
+  return terms
+}
+export function portRequirements(prompt){
+  const request=String(prompt||'').replace(/(?:无需|不要|取消|去掉|不需要|不保留|不加|不装)\s*(?:独立)?(?:SWD(?:接口)?|(?:三|3)针传感器(?:接口)?)/gi,'')
+  return {
+    debug:/\bSWD\b|SWD接口/i.test(request),
+    separate:/独立.{0,6}SWD|SWD.{0,6}独立/i.test(request),
+    points:/测试点|测试焊盘|test\s*points?/i.test(request),
+    sensor:/(?:三|3)\s*(?:针|位|P)\s*(?:的)?传感器|传感器.{0,6}(?:三|3)\s*(?:针|位|P)/i.test(request),
+    motors:portSearch(request).includes('C9900198012')
+  }
+}
+export function verifyPhysicalPorts(design,catalog,prompt,board){
+
+  if(!design?.parts)return
+  const req=typeof prompt==='object'&&typeof prompt?.debug==='boolean'?prompt:portRequirements(prompt)
+  const physical=[]
+  const ports=[]
+  for(const p of design.parts){
+    const item=catalog?.find(x=>x.part===p.part)
+    const footprint=item?.footprint||p.footprint||''
+    const pins=Object.values(p.pins||{})
+    const unpopulated=/不贴装|不装配|占位|待替换|DNP|placeholder/i.test(p.role)
+    const isPort=/(?:^|[-_])(?:CONN?|HDR|HEADER|TERMINAL|JST|SOCKET|USB)(?:[-_ \d]|$)|端子|排针|插座|连接器/i.test(footprint+' '+(item?.name||''))||
+      (item?.part==='C9900198012'&&item.name==='5.08*2'&&item.previewPads?.length===2&&item.footprintUuid)
+    if(!isPort&&unpopulated&&/(?:端子|接口|连接器|第\s*\d+\s*位|connector|header)/i.test(p.role)&&pins.filter(Boolean).length<=1)
+      throw Error(p.ref+' 使用未装配器件代替外部接口，请选择带匹配针数和真实封装的连接器')
+    const point=req.points&&/^TP\d+$/i.test(p.ref)&&/TEST|焊盘|测试点|PAD/i.test(footprint)
+    if((isPort||point)&&!unpopulated){
+      physical.push(p)
+      ports.push(pins)
+    }
+  }
+  const driver=design.parts.find(p=>/TB6612/i.test(p.device||catalog?.find(x=>x.part===p.part)?.name))
+  if(driver&&req.motors){
+    const used=new Set()
+    for(const bridge of ['A','B']){
+      const pair=['1','2'].map(n=>{
+        const pins=Object.entries(driver.pinNames||{}).filter(([,name])=>name===bridge+'O'+n).map(([k])=>driver.pins[k])
+        if(!pins.length||!pins[0]||new Set(pins).size!==1)throw Error(driver.ref+' 的 '+bridge+'O'+n+' 输出脚需核对')
+        return pins[0]
+      })
+      const port=ports.find(ps=>ps.length===2&&pair.every(net=>ps.includes(net))&&!used.has(ps))
+      if(!port||pair[0]===pair[1])throw Error(bridge+' 桥输出未接到独立两针端子，请核对 '+pair.join('、'))
+      used.add(port)
+    }
+  }
+  const ground=n=>/^(?:GND|VSS|DGND|AGND|0V)$/i.test(n)
+  const power=n=>/^(?:VDD|VCC|VIN|VBUS|[+]?\d+(?:\.\d+)?V\d*)(?:_\w+)?$/i.test(n)
+  const mcus=design.parts.filter(p=>/STM32F103/i.test(p.device||catalog?.find(x=>x.part===p.part)?.name))
+  function debugPair(m){
+    // The F103C LQFP48 pin numbers are not valid on other packages.
+    const item=catalog?.find(x=>x.part===m.part)
+    const io=['PA13','PA14'].map(pin=>{
+      const entry=Object.entries(m.pinNames||{}).find(([,name])=>new RegExp('^'+pin+'(?!\\d)','i').test(name))
+      return entry&&m.pins[entry[0]]
+    })
+    if(io.some(Boolean))return io
+    return /STM32F103C/i.test(m.device||item?.manufacturerPart||item?.name)&&(!item?.pins?.length||item.pins.length===48)
+      ?[m.pins[34],m.pins[37]]:[]
+  }
+  if(req.debug){
+    const names=[/^SWD[_-]?(?:IO|DATA)$/i,/^SW(?:D)?[_-]?(?:CLK|CK)$/i]
+    const connected=mcus.length?mcus.map(debugPair):[
+      names.map(re=>ports.flat().find(n=>re.test(n)))]
+    if(!connected.some(([io,clk])=>io&&clk&&io!==clk&&![io,clk].some(n=>ground(n)||power(n))&&
+      (ports.some(ps=>ps.includes(io)&&ps.includes(clk)&&(!req.separate||ps.length<=6))||
+        req.points&&!req.separate&&[io,clk].every(net=>physical.some(p=>/^TP\d+$/i.test(p.ref)&&Object.values(p.pins).includes(net))))))
+      throw Error('SWD 接口缺少匹配主控的 SWDIO 或 SWCLK，请核对调试引脚与网络')
+  }
+  if(req.sensor){
+    const targets=design.parts.filter(p=>!physical.includes(p)&&/^U\d+/i.test(p.ref))
+    const signalNets=targets.flatMap(p=>Object.values(p.pins)).filter(n=>/^(?:SENSOR|SENS|ADC)(?:_|\d|$)/i.test(n))
+    const pins=ports.find(ps=>ps.length===3&&ps.every(Boolean)&&ps.some(ground)&&ps.some(power)&&
+      ps.some(n=>!power(n)&&!ground(n)&&!/^SW(D|CLK)/i.test(n)&&
+        (signalNets.length?signalNets.includes(n):targets.some(m=>Object.values(m.pins).includes(n)))))
+    if(!pins)throw Error('三针传感器接口需要电源、地和匹配的信号网络，请逐脚核对')
+  }
+  if(board&&(req.debug||req.sensor||req.motors)){
+    for(const p of physical)for(const [num,net] of Object.entries(p.pins)){
+      if(!net)continue
+      const pads=board.pads.filter(q=>q.ref===p.ref&&String(q.num)===num)
+      if(!pads.length||pads.some(q=>q.net!==net))
+        throw Error(p.ref+'.'+num+' 接口焊盘回读与原理图不一致，预期网络 '+net)
+    }
+  }
+}

@@ -61,5 +61,5 @@ export function attachFiles(host,openBoard,toast){
     document.querySelector('#dropzone').classList.remove('drag')
     add([...e.dataTransfer.files])
   }
-  return {files,clear(){files.length=0;draw()}}
+  return {files,replace(batch){files.splice(0,files.length,...batch);draw()},clear(){files.length=0;draw()}}
 }

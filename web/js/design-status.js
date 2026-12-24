@@ -23,6 +23,14 @@ export function designStatus(task, preview) {
     label:node==='research'&&task.plan?.researchMode==='skipped'?label+' · 跳过':label, state: i === current ? 'is-current' :
       steps.some(s => s.node === node && s.status === 'done') ? 'is-done' : ''
   }))
+  // Historical tasks have a single milestone. Split it only with placement evidence.
+  if(task.placement||task.routeStarted){
+    const i=stages.findIndex(([node])=>node==='route')
+    const route=timeline[i]
+    const routed=!!task.routeStarted||route.state==='is-done'
+    timeline.splice(i,1,{label:'器件布局',state:task.placement?'is-done':route.state},
+      {label:'逐网布线',state:routed?route.state:''})
+  }
   const report=task.result?.report
   for(const [node,label] of stages.slice(-2)){
     const row=timeline.find(s=>s.label===label)

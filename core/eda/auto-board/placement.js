@@ -656,7 +656,7 @@ function sparseSpan(items, width, height) {
 // Reduce each edge by whole millimetres while retaining its mating offset.
 // Move the connector and its immediate passives together. Board coordinates
 // remain centred. No footprint, drill, pad or pitch is ever scaled.
-function trimEdges(parts,boxes,pads,slots,shift,size,signal){
+function trimEdges(parts,boxes,pads,slots,shift,size,signal,fraction){
   const changes=[]
   for(const [side,axis,dim,key,minSize,sign] of [
     ['top','y','h','height',16,1],['bottom','y','h','height',16,-1],
@@ -684,7 +684,7 @@ function trimEdges(parts,boxes,pads,slots,shift,size,signal){
         if(delta>=0)room=Math.min(room,delta-(a[dim]+b[dim])/2-1.65)
       }
     }
-    const cut=Math.floor(room+1e-6)
+    const cut=Math.floor(room*fraction+1e-6)
     if(!(cut>0))continue
     for(const b of boxes){
       const d=sign*cut*(group.has(b.ref)?-0.5:0.5)
@@ -698,8 +698,9 @@ function trimEdges(parts,boxes,pads,slots,shift,size,signal){
 
 export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'balanced', signal} = {}) {
   signal?.throwIfAborted();
-  const trim=strategy.startsWith('fit-')&&canAutoSize(design,attempt,repair)
-  if(trim)strategy=strategy.slice(4)
+  const partial=strategy.startsWith('half-')
+  const trim=(partial||strategy.startsWith('fit-'))&&canAutoSize(design,attempt,repair)
+  if(trim)strategy=strategy.slice(partial?5:4)
   let cuts
   const dual=dualRowPlan(design)
   if (design.autoFitBoard && !canAutoSize(design,attempt,repair)) design={...design,autoFitBoard:false};
@@ -914,7 +915,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'b
         if (host.length === 1 && signals.length === 1 && !ccPad)
           flowTarget = outwardFromHost(host[0].x, host[0].y, footprints[primaryIc].box, w, h, 1.5);
       }
-      const target = pinned ? [c.x, c.y] : flowTarget ?? (
+      const target = pinned ? [c.x, c.y] : c.userPlacement?.mode==='prefer' ? [baseSx,baseSy] : flowTarget ?? (
         dual && c.bulk
           ? null
           : ccPad
@@ -1271,7 +1272,7 @@ export function placeBoard(raw, design, attempt = 0, repair = {}, {strategy = 'b
       }
       if(trim){
         const size={width,height}
-        cuts=trimEdges(design.parts,partBoxes,pads,footprintHoles,shiftRef,size,signal)
+        cuts=trimEdges(design.parts,partBoxes,pads,footprintHoles,shiftRef,size,signal,partial?0.5:1)
         width=size.width
         height=size.height
       }

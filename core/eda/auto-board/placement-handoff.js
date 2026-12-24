@@ -30,8 +30,8 @@ export function lockPlacement(design,editor,moves){
 }
 
 export function checkLocks(design,positions){
-  if(!design.reviewedPlacement)return
   for(const c of design.parts){
+    if(!design.reviewedPlacement&&c.userPlacement?.mode!=='lock')continue
     const [x,y,a]=positions[c.ref]??[]
     if(!Number.isFinite(x+y+a)||Math.hypot(x-c.x,y-c.y)>.0001||(a-c.rotation)%360!==0)
       throw new GuideError(c.ref+' 的位置或角度与确认的布局不符')

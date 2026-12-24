@@ -40,3 +40,14 @@ test('routing stops, incomplete histories and other modes do not invent a native
   assert.equal(view('failed').timeline.some(s=>s.state),false)
   assert.equal(designStatus({mode:'edit',status:'failed'}),null)
 })
+
+test('布局完成不意味着已经开始逐网布线或三维预览',()=>{
+  const task={mode:'design',status:'running',steps:[step('route','active')],placement:{width:42}}
+  const state=label=>designStatus(task).timeline.find(s=>s.label===label)?.state
+  assert.equal(state('器件布局'),'is-done')
+  assert.equal(state('逐网布线'),'')
+  task.routeStarted=true
+  assert.equal(state('逐网布线'),'is-current')
+  assert.equal(state('原生 DRC · 待检查'),'')
+  assert.equal(state('3D 预览 · 未打开'),'')
+})

@@ -142,7 +142,7 @@ export async function readCloudDevices(eda,queries){
   const positive=n=>Number.isFinite(n)&&n>0
   function envelope(box,pads){
     const w=box?.width??(box?.maxX-box?.minX),h=box?.height??(box?.maxY-box?.minY)
-    if(positive(w)&&positive(h))return [w*.0254,h*.0254]
+    if(positive(w)&&positive(h))return [w*.0254,h*.0254,'library']
     let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity
     for(const {x,y,w,h,angle} of pads||[]){
       if(!Number.isFinite(x+y)||!positive(w)||!positive(h))continue
@@ -182,12 +182,12 @@ export async function readCloudDevices(eda,queries){
         .map(k=>typeof p[k]==='string'?Number(p[k].trim().replace(/\s*(mm|毫米)$/i,'')):p[k])
         .find(n=>positive(n)&&n<=100)
       const has3DModel=Boolean(d.model3dUuid||d.footprint?.model3dUuid||p['3D Model'])
-      const [bodyWidthMm,bodyHeightMm]=envelope(fp?.bbox,previewPads)
+      const [bodyWidthMm,bodyHeightMm,sizeSource='pads']=envelope(fp?.bbox,previewPads)
       const manufacturer=[p.Manufacturer,p['Manufacturer Name'],p['制造商'],d.manufacturer]
         .find(v=>typeof v==='string'&&v.trim()&&v.length<=100)?.trim()
       found.push({part,deviceUuid:d.uuid,name:d.name,libraryUuid:d.libraryUuid,footprint:d.footprintName||d.footprint?.name||p['Supplier Footprint']||fp?.name||'',
         ...(manufacturer?{manufacturer}:{}),
-        ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm}:{}),
+        ...(heightMm?{heightMm}:{}),...(has3DModel?{has3DModel}:{}),...(bodyWidthMm&&bodyHeightMm?{bodyWidthMm,bodyHeightMm,sizeSource}:{}),
         model3dUuid:d.model3dUuid||d.footprint?.model3dUuid||null,
         photoUrl:p.Image||p.Thumbnail||d.thumb||null,source:'LCSC / JLCEDA Cloud',
         footprintUuid:d.footprintUuid,symbolUuid:d.symbolUuid,value:p['LCSC Part Name']||p.Value||'',manufacturerPart,

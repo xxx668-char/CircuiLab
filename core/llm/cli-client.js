@@ -113,7 +113,7 @@ export function buildCliArgs({ id, model, chat=false, reasoningEffort = 'medium'
     return [
       '--model=' + effectiveModel,
       '--disable-slash-commands',
-      '--output-format=text',
+      ...(chat?['--mode=plan','--output-format=stream-json']:['--output-format=text']),
       ...(hasEffort ? [] : ['--effort=' + effectiveEffort]),
       ...(schemaFile ? ['--json-schema=' + schemaFile] : []),
       '--print=' + (probe ? 'OK' : printPrompt),
@@ -122,6 +122,7 @@ export function buildCliArgs({ id, model, chat=false, reasoningEffort = 'medium'
   if (id === 'codex-cli') {
     return [
       'exec',
+      ...(chat?['--json']:[]),
       '--ignore-user-config',
       '--ignore-rules',
       '--skip-git-repo-check',
@@ -139,6 +140,7 @@ export function buildCliArgs({ id, model, chat=false, reasoningEffort = 'medium'
   return [
     '-m',
     effectiveModel,
+    ...(chat?['--output-format','stream-json']:[]),
     '--approval-mode',
     'plan',
     '-p',
@@ -159,10 +161,73 @@ export function acceptsStrictOutput(schema){
   if(schema.anyOf&&!schema.anyOf.every(acceptsStrictOutput))return false
   return true
 }
+// Print-mode events include prompts and internal steps. Only render public answer deltas.
+export function cliChatStream(id,onDelta,onComplete){
+  let buffer='',body='',result,invalid=false
+  function terminal(value){
+    result=value
+    // A successful protocol result may arrive seconds before the CLI exits.
+    if(!invalid&&result?.status==='SUCCESS'&&typeof result.response==='string'&&
+      result.response.trim()&&(!body||result.response.trim()===body.trim()))onComplete?.(result.response)
+  }
+  function line(raw){
+    if(!raw.trim())return
+    let item
+    try{item=JSON.parse(raw)}catch{invalid=true;return}
+    if(!item||result)return
+    if(id==='codex-cli'){
+      // exec publishes completed public messages, not token fragments.
+      if(item.type==='item.completed'&&item.item?.type==='agent_message'&&
+         item.item.phase!=='commentary'&&typeof item.item.text==='string'){
+        const part=(body?'\n':'')+item.item.text
+        body+=part
+        onDelta?.(part)
+      }
+      if(item.type==='turn.failed')invalid=true
+      if(item.type==='turn.completed'){
+        terminal({status:'SUCCESS',response:body})
+      }
+      return
+    }
+    if(id==='gemini-cli'){
+      if(item.type==='message'&&item.role==='assistant'&&typeof item.content==='string'){
+        const part=!item.delta&&body&&item.content.startsWith(body)?item.content.slice(body.length):item.content
+        body+=part
+        if(part)onDelta?.(part)
+      }
+      if(item.type==='result')terminal({status:item.status==='success'?'SUCCESS':'ERROR',response:body})
+      return
+    }
+    const step=item?.step_update
+    if(item?.event==='step_update'&&step?.step_type==='agent_response'&&typeof step.text_delta==='string'){
+      body+=step.text_delta
+      onDelta?.(step.text_delta)
+    }
+    if(item?.event==='result')terminal(item.result)
+  }
+  return {
+    push(chunk){
+      buffer+=chunk
+      const parts=buffer.split('\n')
+      buffer=parts.pop()
+      for(const part of parts)line(part)
+    },
+    finish(){
+      line(buffer)
+      if(invalid||result?.status!=='SUCCESS'||typeof result.response!=='string'||!result.response.trim())
+        throw Error('命令行回复中断，请检查账号或连接')
+      if(!body)return result.response
+      if(result.response.startsWith(body)&&result.response.length>body.length)onDelta?.(result.response.slice(body.length))
+      else if(body.trim()!==result.response.trim())throw Error('命令行流式回复不完整')
+      return result.response
+    }
+  }
+}
+
 export async function cliInvoke({ id, model, chat=false, reasoningEffort = 'medium', probe = false, responseSchema, signal, workspace, prompt, onDelta }) {
   const cli = detectCli(id)
   if (!cli) throw Error('未检测到所选命令行工具')
-  if (id === 'agy-cli') {
+  if (id === 'agy-cli' && !chat) {
     await ensureAgyServer(cli, { signal })
   }
   return new Promise((resolve, reject) => {
@@ -171,7 +236,7 @@ export async function cliInvoke({ id, model, chat=false, reasoningEffort = 'medi
     for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'CIRCUILAB_HARNESS_TOKEN']) delete env[key]
     if (cli.exe === process.execPath) env.ELECTRON_RUN_AS_NODE = '1'
     else delete env.ELECTRON_RUN_AS_NODE
-    let tmpFile, schemaFile, cwd = emptyCliCwd()
+    let tmpFile, schemaFile, cwd = chat&&workspace ? workspace : emptyCliCwd()
     if (!probe && responseSchema && typeof responseSchema === 'object' && (id === 'agy-cli' || id === 'codex-cli'&&acceptsStrictOutput(responseSchema))) {
       schemaFile = path.join(baseDir, '.circuilab-schema-' + randomUUID() + '.json')
       fs.writeFileSync(schemaFile, JSON.stringify(responseSchema), 'utf8')
@@ -191,10 +256,17 @@ export async function cliInvoke({ id, model, chat=false, reasoningEffort = 'medi
     }
     const proc = spawn(cli.exe, [...cli.args, ...args], { cwd, windowsHide: true, shell: false, signal, env })
     let out = '', diagnostic = ''
-    proc.stdout.setEncoding('utf8').on('data', (s) => { out += s; onDelta?.(s) })
+    const stream=chat?cliChatStream(id,onDelta,resolve):null
+    proc.stdout.setEncoding('utf8').on('data', (s) => {
+      if(stream)stream.push(s)
+      else {out+=s;onDelta?.(s)}
+    })
     proc.stderr.setEncoding('utf8').on('data', (s) => { diagnostic = (diagnostic + s).slice(-2000) })
     proc.on('error', (e) => { cleanup(); reject(e) }).on('close', (code) => {
       cleanup()
+      if(stream&&!code){
+        try{out=stream.finish()}catch(e){return reject(e)}
+      }
       const hint = /quota|rate.limit|429|usage.limit/i.test(diagnostic) ? '额度或频率受限' : /unauthorized|login|401|403/i.test(diagnostic) ? '账号登录或权限异常' : /timeout|timed.out/i.test(diagnostic) ? '请求超时' : /stream disconnected|connection reset|network|connect error/i.test(diagnostic)?'网络连接中断':/context length|too large|exceeds.*limit/i.test(diagnostic)?'输入过长': '请检查登录状态与模型权限'
       code ? reject(Object.assign(Error('命令行调用失败，' + hint), { code: 'CLI_EXIT', exitCode: code, status:hint.includes('额度')?429:hint.startsWith('账号')?401:undefined })) : resolve(out)
     })

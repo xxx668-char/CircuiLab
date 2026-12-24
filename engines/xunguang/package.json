@@ -1,0 +1,26 @@
+{
+  "name": "xunguang-workshop",
+  "version": "1.5.0-rc.1",
+  "private": true,
+  "type": "module",
+  "main": "desktop.cjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "test:ui": "node scripts/ui.mjs",
+    "test:live": "node scripts/models.mjs",
+    "test:accept": "node scripts/accept.mjs",
+    "desktop:pack": "node scripts/pack.mjs",
+    "desktop:smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "three": "0.180.0",
+    "fflate": "0.8.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.56.1"
+  }
+}

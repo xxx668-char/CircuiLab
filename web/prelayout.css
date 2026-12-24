@@ -1,0 +1,26 @@
+.home-shell .plan-side[hidden]{display:none}
+@media(min-width:1260px){
+  .home-shell .home-center:has(.plan-side:not([hidden])){max-width:1300px}
+  .home-shell .home-dialog:has(.plan-side:not([hidden])){display:grid;grid-template-columns:minmax(0,1.8fr) minmax(350px,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .home-shell .home-dialog>.plan-side{grid-area:1/2/3/3;border-left:1px solid var(--border);overflow:auto;background:var(--surface);padding:24px 20px;min-width:0}
+  .home-shell .home-dialog>#assistantThread,.home-shell .home-dialog>#launchComposer{min-width:0}
+  .home-shell .home-dialog:has(.plan-side:not([hidden])) #assistantThread [role=log]{padding:12px 18px}
+}
+.home-shell .prelayout{font-size:13px;overflow-wrap:anywhere;min-width:0}
+.home-shell .prelayout summary{cursor:pointer;color:var(--text);font-size:15px;font-weight:600}
+.home-shell .prelayout select{width:100%;min-width:0}
+.home-shell .prelayout>div{margin:12px 0}
+.pre-caption{color:var(--muted);font-size:12px;line-height:1.7}
+.pre-stage{padding:32px 23px;border-radius:12px;background:radial-gradient(#2b4057 .8px,transparent 1px) 0 0/14px 14px,#101f30;overflow:hidden}
+.pre-board{position:relative;margin:auto;background:#153b41;border:1px solid #7adbb6;max-height:360px;max-width:100%}
+.home-shell .pre-board .pre-item{display:grid;place-content:center;position:absolute;transform:translate(-50%,-50%);font:11px/1.2 Consolas,monospace;color:white;border:1px solid hsl(var(--h) 55% 70%);background:hsl(var(--h) 42% 30%);padding:0 3px;border-radius:3px;min-height:12px;min-width:8px;touch-action:none;cursor:grab;height:18px;white-space:nowrap}
+.home-shell .pre-board .pre-item.small-part:not(:hover):not([aria-pressed=true]){font-size:0;padding:0;min-width:2px;min-height:2px}
+.home-shell .pre-board .pre-item:hover,.home-shell .pre-board .pre-item[aria-pressed=true]{outline:2px solid #ffba62;outline-offset:2px;background:#873800;z-index:2;min-width:24px;min-height:18px}
+.pre-actions,.plan-history-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.plan-history-row span{flex:1;min-width:90px}
+.pre-info{color:var(--text);line-height:1.7}
+.home-shell .pre-actions button,.home-shell .plan-history-row button{font-size:12px;padding:6px 10px}
+
+.live-consult{max-height:160px;overflow:auto;overflow-wrap:anywhere;color:var(--text);padding:8px 10px;border-left:2px solid #cd6114;background:var(--surface);font-size:13px}
+.live-consult button{float:right;font-size:12px;padding:2px 8px}
+.live-consult p{white-space:pre-wrap;margin:6px 0 0}

@@ -53,12 +53,17 @@ try{
     await page.goto(url)
     await page.locator('#launchComposer .service').selectOption('host-test')
     await page.locator('#launchInput').fill(prompt)
-    const response=page.waitForResponse(r=>r.url().endsWith('/api/tasks')&&r.request().method()==='POST',{timeout:15000})
+    const plan=page.waitForRequest(r=>r.url().endsWith('/api/assistant/plans')&&r.method()==='POST')
     await page.locator('#launchComposer .run').click()
+    assert.equal((await plan).postDataJSON().reasoningEffort,'auto')
+    await page.locator('.board-plan').waitFor({timeout:610000})
+    assert.equal(await page.locator('.execute-plan').count(),1,await page.locator('.board-plan').innerText())
+    const response=page.waitForResponse(r=>r.url().endsWith('/api/assistant/execute')&&r.request().method()==='POST')
+    await page.locator('.execute-plan').click()
     const submitted=await response
     job=await submitted.json()
     assert.equal(submitted.status(),202,job.error)
-    assert.equal(submitted.request().postDataJSON().reasoningEffort,'auto')
+    assert.ok(submitted.request().postDataJSON().digest)
   }else{
     const input=manual?{prompt:spec.prompt,componentPlan:spec.design}:{provider,model,reasoningEffort:'auto',prompt}
     job=await api('tasks',{mode:'design',...input,target:'jlc',layers:4,requireApproval:false,
@@ -108,7 +113,7 @@ try{
         placement:g?.geometry?.placement,warnings:g?.geometry?.review?.warnings,
         signal:g?.geometry?.signal, rails:g?.geometry?.review?.nets?.filter(n=>/^(GND|VBUS|3V3|3V3_A)$/.test(n.net))})
       if(task.status!=='completed')throw Error(task.error||task.status)
-      assert.ok(task.result?.verified&&record.readback&&record.layers===4&&(repeat?g.resumedFromRevision===1:
+      assert.ok(task.result?.verified&&record.readback&&record.layers===Number(process.env.CIRCUILAB_EXPECT_LAYERS||4)&&(repeat?g.resumedFromRevision===1:
         manual?record.routes?.length===0&&record.guidance?.deliveries.length===0:record.routes?.some(r=>r.provider===provider)))
       if(process.env.CIRCUILAB_LAYOUT_POLICY==='compare'){
         assert.ok(record.comparison?.selected)
@@ -152,6 +157,34 @@ try{
       assert.ok(record.frames.some(x=>x.paths>0)&&record.frames.some(x=>x.paths===0))
       assert.ok(repeat||record.frames.some(x=>x.paths==null))
       assert.ok(new Set(record.frames.filter(x=>x.net).map(x=>x.net)).size>=2)
+      if(repeat&&process.env.CIRCUILAB_TEST_ADOPT==='1'){
+        const alt=record.comparison.results.find(r=>r.id!==record.comparison.selected&&r.passed&&r.sha!==g.pcbHash)
+        assert.ok(alt,'需要至少两个通过的候选')
+        const endpoint='tasks/'+job.id+'/candidate/'+alt.id
+        const input={revision:task.revision,sha:alt.sha,before:g.pcbHash}
+        await assert.rejects(api(endpoint,{...input,sha:'stale'}))
+        const adopted=await api(endpoint,input)
+        assert.equal(adopted.artifact.sha256,alt.sha)
+        assert.equal(adopted.revision,task.revision+1)
+        assert.ok(adopted.board.proof.verified)
+        const review=adopted.board.deliveryReview
+        assert.equal(review.pcbHash,alt.sha)
+        assert.deepEqual(review.size,[alt.width,alt.height])
+        assert.ok(!review.recovered&&review.status!=='stale')
+        const projectRoute='projects/'+adopted.board.projectId+'/'
+        const dfm=await api(projectRoute+'dfm',{})
+        assert.deepEqual(dfm.review,review)
+        const opts={revision:adopted.revision,pcbHash:alt.sha,includeNativeGerber:false,includeStep3D:false}
+        await assert.rejects(api(projectRoute+'export',{...opts,pcbHash:g.pcbHash}),/已更新/)
+        if(review.motor)await assert.rejects(api(projectRoute+'export',{...opts,includeNativeGerber:true}),/电机/)
+        const pack=await api(projectRoute+'export',opts)
+        const manifest=JSON.parse(fs.readFileSync(path.join(pack.exportDir,'manifest.json')))
+        assert.deepEqual(manifest.review,review)
+        record.adoptionReview=review
+        await assert.rejects(api(endpoint,input))
+        checkSource()
+        record.adopted={id:alt.id,revision:adopted.revision,sha:alt.sha}
+      }
       break
     }
     await wait(200)

@@ -9,7 +9,10 @@ const key=x=>digest(JSON.stringify(x))
 // The planner reads the verified netlist, never model-supplied approval flags.
 export function planPcb(design,inputHash){
   const parts=design.parts
-  const drivers=parts.filter(p=>/^TB6612FNG/i.test(p.device)||Object.values(p.pinNames||{}).some(n=>/^(?:AO|BO|OUT)[12]$/i.test(n)))
+  const drivers=parts.filter(p=>/^TB6612FNG/i.test(p.device)||
+    /电机|马达|motor|H[- ]?bridge/i.test(p.role||'')||
+    (Object.values(p.pinNames||{}).some(n=>/^(?:AO|BO|OUT)[12]$/i.test(n))&&
+     Object.values(p.pinNames||{}).some(n=>/^VM\d*$/i.test(n))))
   const outputs=new Set(),supply=new Set(),returns=new Set()
   for(const d of drivers)for(const [i,name] of Object.entries(d.pinNames||{})){
     const net=d.pins[i]

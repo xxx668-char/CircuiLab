@@ -209,7 +209,7 @@ async function nativeFiles({workspace,projectDir,name,text,includeNativeGerber,i
 }
 
 export async function exportManufacturingPack({workspace,board,text,name=board.name,projectDir,bom=[],
-  includeNativeGerber=true,includeStep3D=false,withEdaLock=fn=>fn(),signal,dataDir}){
+  includeNativeGerber=true,includeStep3D=false,withEdaLock=fn=>fn(),signal,dataDir,assertCurrent}){
   signal?.throwIfAborted()
   const createdAt=new Date().toISOString(),packId='pack-'+Date.now()+'-'+randomUUID().slice(0,8)
   const root=workspaceFile(workspace,'exports')
@@ -237,11 +237,12 @@ export async function exportManufacturingPack({workspace,board,text,name=board.n
       const bytes=fs.readFileSync(file(name))
       return {name,size:bytes.length,sha256:sha256(bytes)}
     })
-    const manifest={packId,createdAt,revision:board.revision,pcbHash:text?sha256(text):null,verified:!!text&&board.proof?.verified===true&&board.proof.hash===sha256(text),boardName:path.basename(name),...native,dfmSummary:dfm.summary,files}
+    assertCurrent?.()
+    const manifest={packId,createdAt,review:board.deliveryReview,revision:board.revision,pcbHash:text?sha256(text):null,verified:!!text&&board.proof?.verified===true&&board.proof.hash===sha256(text),boardName:path.basename(name),...native,dfmSummary:dfm.summary,files}
     const serialized=JSON.stringify(manifest,null,2),manifestSha256=sha256(serialized)
     atomicWrite(file('manifest.json'),serialized)
     if(sha256(fs.readFileSync(file('manifest.json')))!==manifestSha256)throw Error('制造包清单校验失败')
-    return {exportDir,packId,files,manifestSha256,dfm,...native}
+    return {exportDir,packId,files,manifestSha256,dfm,review:board.deliveryReview,...native}
   }catch(e){safeCleanup(exportDir);throw e}
 }
 export function listExportPacks(workspace){

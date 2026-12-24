@@ -14,9 +14,11 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
   function invalidate(){
     if(!dirty){dirty=true;requestAnimationFrame(()=>{dirty=false;if(board&&W&&H)draw()})}
   }
+  let autoFit=false
   function fit(){
     if(!board||!W||!H)return
-    s=Math.min((W-96)/board.width,(H-84)/board.height)
+    autoFit=true
+    s=Math.max(.01,Math.min((W-120)/board.width,(H-104)/board.height))
     ox=(W-board.width*s)/2;oy=(H-board.height*s)/2
     invalidate()
   }
@@ -30,6 +32,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     }
     if(W){ox+=(w-W)/2;oy+=(h-H)/2}
     W=w;H=h
+    if(autoFit)fit()
     invalidate()
   }
   new ResizeObserver(resize).observe(canvas)
@@ -113,6 +116,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     const grid=10**Math.ceil(Math.log10(13/s))*s
     for(let x=ox%grid;x<W;x+=grid)for(let y=oy%grid;y<H;y+=grid)ctx.fillRect(x,y,1.3,1.3)
     ctx.save();ctx.translate(ox,oy);ctx.scale(s,s)
+    canvas.toggleAttribute('data-fitted',autoFit)
     const level=lod(),detail=level==='detail',overview=level==='overview'
     const view={x1:-ox/s,y1:-oy/s,x2:(W-ox)/s,y2:(H-oy)/s}
     ctx.strokeStyle=colors.outline;ctx.lineWidth=1.45/s;ctx.fillStyle=mask
@@ -230,7 +234,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     mc.strokeStyle='#3B82F6';mc.fillStyle='#3B82F62A'
     const r=[view.x1,view.y1,W/s,H/s]
     mc.fillRect(...r);mc.strokeRect(...r);mc.restore()
-    onHud({level,s,cursor,telemetry,active,single})
+    onHud({level,s,gridMm:grid/s,cursor,telemetry,active,single})
     rendered++
   }
   function spotlight(query,item){
@@ -270,6 +274,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     e.preventDefault()
     if(!board||drag)return
     const [x,y]=world(e.offsetX,e.offsetY)
+    autoFit=false
     s=clamp(s*Math.exp(-e.deltaY*.0017),.05,220)
     ox=e.offsetX-x*s;oy=e.offsetY-y*s;invalidate()
   }
@@ -322,6 +327,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     if(drag?.pan){
       const x=e.offsetX-drag.x,y=e.offsetY-drag.y
       if(space&&(x!==ox||y!==oy))space.moved=true
+      autoFit=false
       ox=x;oy=y
     }
     if(drag?.comp){
@@ -356,6 +362,7 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
   function jump(e){
     if(!miniMap)return
     const {x,y,z}=miniMap
+    autoFit=false
     ox=W/2-(e.offsetX-x)*s/z;oy=H/2-(e.offsetY-y)*s/z;invalidate()
   }
   mini.onpointerdown=e=>{mini.setPointerCapture(e.pointerId);jump(e)}

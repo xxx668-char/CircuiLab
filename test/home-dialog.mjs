@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import fs from 'node:fs'
 import {chromium} from 'playwright-core'
-import {startServer} from '../server/index.js'
+const {startServer}=await import(process.env.CIRCUILAB_PACKED_WEB==='1'?
+  '../dist/'+fs.readFileSync('dist/active.txt','utf8').trim()+'/resources/app/server/index.js':'../server/index.js')
 import {safeCleanup} from '../core/runtime/project-store.js'
 
 test('无工程首页，输入法、连续对话、清空与等待中停止',async t=>{
@@ -80,6 +81,8 @@ test('无工程首页，输入法、连续对话、清空与等待中停止',asy
   await page.waitForFunction(()=>document.querySelector('#launchInput')===document.activeElement)
   const bounds=await feed.boundingBox()
   assert.ok(bounds.y+bounds.height<=(await input.boundingBox()).y)
+  // The final stream update scrolls on the next animation frame.
+  await page.waitForFunction(e=>e.scrollHeight-e.scrollTop-e.clientHeight<32,await feed.elementHandle(),{timeout:2500})
   assert.ok(await feed.evaluate(e=>e.scrollHeight-e.scrollTop-e.clientHeight<32))
   if(process.env.HOME_SHOTS==='1'){
     await $('#themeToggle').click()

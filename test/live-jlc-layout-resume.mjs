@@ -94,7 +94,12 @@ if(mode==='--worker'){
       const rows=await read(data).catch(error=>{if(error.code==='ENOENT')return [];throw error})
       const found=rows.find(task=>task.id===job.id)
       if(found?.layoutSeal)return found
-      if(found?.steps?.length)throw Error(found.error)
+      // tasks.json stores crash recovery records even while the live task is healthy.
+      if(found?.steps?.length){
+        const active=await api(first.url,'tasks/'+job.id)
+        if(active.status==='awaiting_approval')throw Error('先核对目录中的封装与厂商来源 '+JSON.stringify(active.plan?.pinReview?.needsReview))
+        if(['failed','cancelled'].includes(active.status))throw Error(active.error||active.status)
+      }
     })
     await stop(first.worker,true)
     const countBeforeRestart=calls

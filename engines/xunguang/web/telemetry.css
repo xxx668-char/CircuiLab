@@ -1,0 +1,10 @@
+#telemetry{overflow:auto;padding:clamp(12px,2vw,26px);line-height:1.65;overflow-wrap:anywhere}
+#telemetry :is(input,select,button){max-width:100%;min-width:0}
+.tm-bar,.tm-tools,#tm-legend{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0}
+.tm-bar{border-bottom:1px solid #8884;padding-bottom:12px}
+.tm-file{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%}
+#tm-plot{width:100%;height:clamp(160px,35vh,380px);display:block;border:1px solid #8885;border-radius:8px}
+#tm-status,#tm-meta,#tm-legend{font-size:13px}
+.tm-warning{border-left:3px solid #d68c36;padding:8px 12px;background:#d68c3614}
+.tm-clauses details{padding:10px 0;border-bottom:1px solid #8884}
+.tm-clauses summary{cursor:pointer}

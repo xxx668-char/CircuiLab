@@ -19,6 +19,7 @@ function escapeAttr(esc,value){
   return esc(String(value??''))
 }
 
+import {deliverySummary,reviewOptions} from './review-status.js'
 function classifyCircuits(board,task){
   const groups=[]
   if(board){
@@ -115,7 +116,6 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
   }
   const reviewRail=$('#reviewRail')
   const reviewRailBtn=$('#reviewRailBtn')
-  const overlayBar=$('#overlayBar')
   const contextBar=$('#contextChipBar')
 
   function currentKey(state){
@@ -148,19 +148,9 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     }
     const showRail=stage==='review'&&reviewRailOpen&&Boolean(state.board)&&state.view!=='sch'
     if(reviewRail)reviewRail.hidden=!showRail
-    const expandBtn=$('#expandReviewBtn')
-    if(expandBtn){
-      expandBtn.hidden=!(stage==='review'&&!showRail&&Boolean(state.board)&&state.view!=='sch'&&$('#liveDesign').hidden&&$('#planPreview').hidden)
-    }
     if(reviewRailBtn){
       reviewRailBtn.classList.toggle('active',showRail)
       reviewRailBtn.setAttribute('aria-pressed',String(showRail))
-    }
-    const showOverlay=stage==='review'&&Boolean(state.board)&&state.view==='pcb'&&$('#liveDesign').hidden&&$('#planPreview').hidden
-    if(overlayBar)overlayBar.hidden=!showOverlay
-    if(overlayBar){
-      const singleBtn=$('#overlaySingleBtn')
-      if(singleBtn)singleBtn.classList.toggle('active',Boolean(state.singleLayer))
     }
     actions.onRailToggle?.()
   }
@@ -626,8 +616,11 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     const hw=v.hardware?.status||'not_run'
     const key=currentKey(state)
     const dfm=lastDfmKey===key?lastDfm:null
-    const nativeGerber=$('#includeNativeGerber')?.checked??true
-    const includeStep=$('#includeStep3D')?.checked??false
+    const review=dfm?.review??board?.deliveryReview
+    const gerberAllowed=real&&(!review?.managed||review.status==='matched')
+    const stepAllowed=real&&(!review?.managed||review.canStep)
+    const nativeGerber=gerberAllowed&&($('#includeNativeGerber')?.checked??true)
+    const includeStep=stepAllowed&&($('#includeStep3D')?.checked??false)
 
     const checks=[]
     checks.push({level:native==='passed'?'pass':native==='failed'||native==='invalidated'?'fail':'unrun',title:'原生 ERC / DRC / 飞线',detail:v.native?.drcCount!=null?'DRC '+v.native.drcCount+' · 飞线 '+v.native.ratlineCount+(v.native.edaVersion?' · EDA '+v.native.edaVersion:''):'尚未运行原生验收'})
@@ -664,11 +657,11 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       (!real?'<p class="v1-muted">请先打开真实本地工程，测试板不支持 DFM 体检与交付打包。</p>':'')+
       '</article>'+
       '<article class="v1-card"><h3>本地交付与导出格式</h3>'+
-      '<div class="v1-export-opts">'+
-      '<label><input type="checkbox" id="v1OptGerber"'+(nativeGerber?' checked':'')+(real?'':' disabled')+'>包含嘉立创原生 Gerber / 钻孔压缩包</label>'+
-      '<label><input type="checkbox" id="v1OptStep"'+(includeStep?' checked':'')+(real?'':' disabled')+'>包含嘉立创原生 3D STEP 模型</label>'+
+      deliverySummary(review,esc)+'<div class="v1-export-opts">'+
+      '<label><input type="checkbox" id="v1OptGerber"'+(nativeGerber?' checked':'')+(gerberAllowed?'':' disabled')+'>包含嘉立创原生 Gerber / 钻孔压缩包</label>'+
+      '<label><input type="checkbox" id="v1OptStep"'+(includeStep?' checked':'')+(stepAllowed?'':' disabled')+'>包含嘉立创原生 3D STEP 模型</label>'+
       '</div>'+
-      '<button type="button" class="primary" id="v1ExportPack"'+(real?'':' disabled')+'>生成本地交付包</button>'+
+      '<button type="button" class="primary" id="v1ExportPack"'+(real?'':' disabled')+'>'+(gerberAllowed?'生成本地交付包':'导出预审资料')+'</button>'+
       '<div class="v1-format-table">'+fmtRows.map(([name,cls,label])=>'<div><span>'+esc(name)+'</span><span class="v1-chip '+cls+'">'+esc(label)+'</span></div>').join('')+'</div>'+
       '</article></div></div>'
 
@@ -681,15 +674,15 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
       btn.disabled=true
       try{
         const data=await actions.runDfm()
-        if(data){lastDfm=data;lastDfmKey=currentKey(getState());render()}
+        if(data&&key===currentKey(getState())){lastDfm=data;lastDfmKey=key;render()}
       }finally{btn.disabled=false}
     }))
     $('#v1ExportPack')?.addEventListener('click',safe(async()=>{
       const btn=$('#v1ExportPack')
       btn.disabled=true
       try{
-        const pack=await actions.exportPack({includeNativeGerber:g?.checked??true,includeStep3D:st?.checked??false})
-        if(pack?.dfm){lastDfm=pack.dfm;lastDfmKey=currentKey(getState());render()}
+        const pack=await actions.exportPack({includeNativeGerber:!!g?.checked,includeStep3D:!!st?.checked,...reviewOptions(review)})
+        if(pack?.dfm&&key===currentKey(getState())){lastDfm={...pack.dfm,review:pack.review};lastDfmKey=key;render()}
       }finally{btn.disabled=false}
     }))
   }
@@ -730,7 +723,6 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
   })
   reviewRailBtn?.addEventListener('click',()=>toggleReviewRail())
   $('#closeReviewRail')?.addEventListener('click',()=>toggleReviewRail(false))
-  $('#expandReviewBtn')?.addEventListener('click',()=>toggleReviewRail(true))
   document.addEventListener('click',e=>{
     const btn=e.target.closest('button')
     if(!btn)return
@@ -756,7 +748,6 @@ export function setupWorkbenchV1({esc,safe,toast,getState,actions}){
     if(d.v1CtxAct==='local')actions.openLocalEdit()
     if(d.v1CtxAct==='rotate')actions.rotateSelected()
     if(d.v1CtxAct==='net')actions.highlightSelectedNet()
-    if(btn.id==='overlaySingleBtn')actions.toggleSingleLayer()
     if(btn.id==='v1RefreshChecks')render()
   })
 

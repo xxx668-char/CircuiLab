@@ -1,7 +1,9 @@
 import {randomUUID,createHash} from 'node:crypto'
 import fs from 'node:fs'
+import {archiveDraft} from './draft-archive.js'
 import {createStateGraph} from './state-graph.js'
 import {designJournal,restoreJournal,readJournal,journalFrame} from './design-journal.js'
+import {reviewChanges} from '../eda/auto-board/change-review.js'
 import {requireEvidence} from '../eda/auto-board/pin-review.js'
 import {buildPlan,planMarkdown} from './task-plan.js'
 import path from 'node:path'
@@ -160,6 +162,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     const controller = new AbortController(), signal = controller.signal
     const {attachments:files=[],metrics,request}=meta
     const state = clean({id,reasoningEffort:meta.reasoningEffort,title:meta.title||'工程任务',boardId:meta.boardId,mode:meta.mode,scope:meta.scope,
+      ...(meta.planVersion?{planVersion:meta.planVersion,planDigest:meta.planDigest}:{}),
       canPause:meta.mode==='design',canSteer:meta.canSteer===true,requireApproval:meta.requireApproval===true,attachments:files.map(a=>a.info),
       created:Date.now(),status:'queued',progress:0,steps:[],output:''})
     const root=typeof projectsRoot==='function'?projectsRoot():projectsRoot
@@ -299,7 +302,7 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
     context.requestLayoutPause=job.pause
     context.isRoutingPauseRequested=()=>state.pauseRequested
     context.isViewingRoutes=()=>job.listeners.size>0
-    context.confirmChanges=async(review,evaluate)=>{
+    context.confirmChanges=async(review,evaluate,reversible=false)=>{
       signal.throwIfAborted()
       const gate=Promise.withResolvers()
       job.resume=gate.resolve
@@ -307,19 +310,23 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         if(hash!==review.hash||evaluate()?.hash!==hash)throw Error('修订或电气变更已过期，请重新审阅')
       }
       job.checkChanges=check
+      job.reversible=reversible
       signal.addEventListener('abort',gate.resolve,{once:true})
       try{
         await context.yieldSlot(async()=>{
-          emit('plan',{status:'awaiting_approval',canPause:false,changeReview:review})
-          await gate.promise
+          emit('plan',{status:'awaiting_approval',canPause:false,changeReview:{...review,reversible}})
+          const decision=await gate.promise
+          job.declined=decision===false
           signal.throwIfAborted()
           emit('queued',{status:'queued',changeReview:null})
         })
         check(review.hash)
         emit('resume',{status:'running',canPause:true})
+        return !job.declined
       }finally{
         signal.removeEventListener('abort',gate.resolve)
         job.checkChanges=null
+        job.reversible=false
       }
     }
     context.checkpoint=async (stage,{final=false,onPause}={})=>{
@@ -342,6 +349,44 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
         return answer
       })
       emit('resume',{status:'running'})
+      if(note&&meta.amend){
+        // Retain the running worker, files and checkpoints until the proposal is accepted.
+        const original=context.prepared
+        const priorPlan=state.plan
+        const priorSteps=structuredClone(state.steps)
+        emit('amending',{canPause:false,amendment:'正在核对新要求，原进度已保留'})
+        const keep=message=>{
+          context.prepared=original
+          context.plan=priorPlan
+          emit('resume',{status:'running',canPause:true,plan:priorPlan,steps:priorSteps,amendment:message})
+          recoverable()
+        }
+        try{
+          let transfer
+          const proposed=await meta.amend({...context,plan:structuredClone(priorPlan),layoutSeal:state.layoutSeal,
+            keepTransfer:value=>{transfer=value}},clean(note))
+          signal.throwIfAborted()
+          const evaluate=()=>reviewChanges([id,revision,state.replans||0,clean(note)],original,proposed)
+          const review=evaluate()
+          const nextPlan={...priorPlan,...clean(proposed.plan)}
+          delete nextPlan.pinEvidence
+          if(review){
+            context.prepared=proposed
+            emit('revised',{plan:nextPlan,amendment:'新要求涉及电气变更，请核对差异'})
+            if(!await context.confirmChanges(review,evaluate,true))
+              return keep('已放弃这次变更，继续原方案')
+          }
+          context.prepared=proposed
+          context.plan=nextPlan
+          context.amended=true
+          context.reusedTransfer=review?undefined:transfer
+          if(proposed.plan.layoutPolicy==='compare')emit('step',{steps:[{node:'recompare',label:'将串行核验最多三个新布局',status:'done'}]})
+          emit('revised',{plan:nextPlan,amendment:'已接受新要求，原草稿单独保留'})
+        }catch(error){
+          signal.throwIfAborted()
+          return keep('未采用变更，继续原方案。'+clean(error.message))
+        }
+      }
       if(note){addNote(note);throw replan}
     }
     const graph=createStateGraph({initialState:'plan',onTransition:event=>trace.push(event),nodes:{
@@ -366,13 +411,9 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
           }catch(e){
             if(e!==replan)throw e
             // Preserve the abandoned draft without publishing it or reusing its files.
-            const dir=path.join(revisionDir,'draft-'+randomUUID())
-            fs.mkdirSync(dir)
-            for(const name of ['board','agent']){
-              const src=path.join(revisionDir,name)
-              if(fs.existsSync(src))fs.renameSync(src,path.join(dir,name))
-            }
-            emit('replan',{canPause:true,progress:0,steps:[],layoutSeal:null,routingSeal:null,failureCode:null,replans:(state.replans||0)+1})
+            const previous={layoutSeal:state.layoutSeal,routingSeal:state.routingSeal,revision,taskId:id}
+            await archiveDraft(revisionDir,previous,{signal})
+            emit('replan',{canPause:true,placement:null,routeStarted:false,comparison:null,progress:0,steps:[],layoutSeal:null,routingSeal:null,failureCode:null,replans:(state.replans||0)+1})
             recoverable()
           }
         }
@@ -557,17 +598,18 @@ export function createTaskScheduler({dataDir,projectsRoot=path.resolve(dataDir,'
       if(!j?.choose||j.controller.signal.aborted||j.state.status!=='awaiting_approval')return false
       try{j.choose(body);return true}catch{return false}
     },
-    approve(id,{note='',pinEvidence,changeHash}={}){
+    approve(id,{note='',pinEvidence,changeHash,decline=false}={}){
       const j=jobs.get(id)
       if(!j?.resume||j.controller.signal.aborted||resuming.has(id))return false
       if(typeof note!=='string'||note.length>4000)throw Error('补充说明最多 4000 字')
+      if(decline===true&&(!j.checkChanges||!j.reversible||!changeHash))throw Error('没有可放弃的提案')
       if(j.checkChanges){
         if(note.trim())throw Error('确认电气变更时不能同时追加要求')
         j.checkChanges(changeHash)
       }else if(changeHash)throw Error('电气确认已失效')
-      if(j.state.status==='awaiting_approval')j.checkEvidence?.(pinEvidence)
+      if(j.state.status==='awaiting_approval'&&decline!==true)j.checkEvidence?.(pinEvidence)
       if(j.state.status==='paused'&&note.trim()&&(!j.state.canSteer|| (j.state.replans||0)>=3))throw Error('当前仅支持继续原方案')
-      j.resume(note.trim())
+      j.resume(decline===true?false:note.trim())
       j.resume=null
       return true
     },

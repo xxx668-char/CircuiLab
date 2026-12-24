@@ -23,7 +23,7 @@ export function workspaceConfig({dataDir,projectsRoot,store,taskRoots,smoke=proc
   const fallback=path.join(dataDir,'projects')
   const saved=!smoke&&fs.existsSync(file)&&JSON.parse(fs.readFileSync(file,'utf8')).projectsRoot
   const initial=smoke?fallback:(projectsRoot&&path.resolve(projectsRoot))||process.env.CIRCUILAB_PROJECTS_DIR||saved||
-    (process.platform==='win32'&&fs.existsSync('D:\\')?'D:\\Antigravity\\CircuiLab_Projects':fallback)
+    fallback
   let current=checkRoot(localPath(initial))
   function prepare(dir) {
     checkRoot(dir)

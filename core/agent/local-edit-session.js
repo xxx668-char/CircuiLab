@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {atomicWrite,redact,workspaceFile} from '../runtime/project-store.js'
+import {openHeadlessSession,invokeSession,closeSession,edaStatus} from '../eda/jlc-bridge.js'
+import {withFreshFills} from '../eda/modular-edit.js'
+import {safeCleanup,atomicWrite,redact,workspaceFile} from '../runtime/project-store.js'
 import {applyComponentMove,applyCopper,applyScopedPatch,applyScopedReroute,sha256} from '../eda/modular-edit.js'
 import {parseBoardText} from '../eda/board-loader.js'
 import {diffBoards} from '../eda/revision-diff.js'
@@ -101,6 +103,7 @@ export async function previewLocalEdit({
   externalRefs = null,
   rules = null,
   expectedImprovement = null,
+  withEdaLock=fn=>fn(),
   signal
 }) {
   pruneSessions()
@@ -112,6 +115,11 @@ export async function previewLocalEdit({
   }
 
   const applied = await applyPlanSteps({...source, text: liveText}, plan, scope, signal)
+  if(applied.board.pours?.length&&source.board.proof?.project&&/\.epcb2$/i.test(source.name)&&
+      plan.some(p=>p.follow===true&&p.op==='move_component')&&edaStatus().available){
+    applied.text=await withEdaLock(()=>refillPreview(workspace,source.board.proof.project,applied.text,signal),signal)
+    applied.board=parseBoardText(applied.text,source.name)
+  }
   const effectiveScope = scope?.refs?.length || scope?.nets?.length || scope?.bboxMm
     ? scope
     : {refs: applied.allowedMoveRefs}
@@ -366,4 +374,31 @@ export async function confirmLocalEdit({
 
 export function clearPreviewSessions() {
   sessions.clear()
+}
+
+
+// Refill an independent preview before sealing the approval token. The final
+// DRC still reopens a fresh copy and verifies these exact bytes.
+async function refillPreview(workspace,project,text,signal){
+  const parent=workspaceFile(workspace,project)
+  const dir=fs.mkdtempSync(path.join(workspace,'refill-'))
+  try{
+    const copy=path.join(dir,'board')
+    fs.cpSync(parent,copy,{recursive:true,filter:f=>!fs.lstatSync(f).isSymbolicLink()})
+    const file=path.join(copy,'pcb','PCB1.epcb2')
+    atomicWrite(file,text)
+    const session=await openHeadlessSession(path.join(copy,'Circuit.eprj3'),{dataDir:dir,signal})
+    try{
+      if(!session.headless||session.pcbs?.length!==1)throw Error('需要后台单板工程')
+      const ok=await invokeSession(session.sessionId,`
+        const id=__CLI__.args.id
+        const tab=await eda.dmt_EditorControl.openDocument(id)
+        if(!tab||!await eda.dmt_EditorControl.waitForDocumentReady(tab,25000)||(await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid!==id)throw Error('PCB 未就绪')
+        const fills=await eda.pcb_PrimitivePour.rebuildAllCopperRegions()
+        return Boolean(fills.length&&await eda.pcb_Document.save())
+      `,{id:session.pcbs[0].uuid},{signal})
+      if(!ok)throw Error('局部移动后重铺铜失败')
+    }finally{await closeSession(session.sessionId)}
+    return withFreshFills(text,fs.readFileSync(file,'utf8'))
+  }finally{safeCleanup(dir)}
 }

@@ -1,4 +1,6 @@
+import {routingAttemptLimit} from './comparison.js'
 import {reviewWiring} from './wiring-review.js'
+import {portSearch,verifyPhysicalPorts,portRequirements} from './circuit-ir.js'
 import {routingExperience,caseKey} from './experience.js'
 import {checkLocks} from './placement-handoff.js'
 import {planPcb,reviewPcb,candidateMetrics} from '../../agent/pcb-planner.js'
@@ -77,7 +79,7 @@ function normalize(input,catalog,layers,generated=false){
       (generated && !c.fixed && !c.locked && c.edge == null && !c.near))
     const x=c.x??(i%4-1.5)*6,y=c.y??(1-Math.floor(i/4))*5,rotation=c.rotation??0
     if(![x,y,rotation].every(Number.isFinite)||rotation%90)throw Error('布局参数无效')
-    return {...c,x,y,rotation,autoCoord,autoRotation,...(keepRotation ? {keepRotation:true} : {}),role:String(c.role||item.name),group:String(c.group||'电路'),device:item.name,
+    return {...c,...(generated?{userPlacement:undefined}:{}),x,y,rotation,autoCoord,autoRotation,...(keepRotation ? {keepRotation:true} : {}),role:String(c.role||item.name),group:String(c.group||'电路'),device:item.name,
       footprint:item.footprint,pins,pinNames:Object.fromEntries(item.pins.map(p=>[p.pinNumber,p.pinName]))}
   })
   const {width=40,height=30}=input
@@ -156,7 +158,8 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         terms.unshift('C50981','2.54-1*20P直针')
         terms.length=Math.min(48,terms.length)
       }
-      const fresh=[...new Set(terms)].filter(q=>!searched.has(q.trim().toLowerCase()))
+      if(!structured&&!catalog.length)terms.unshift(...portSearch(userRequest??prompt))
+      const fresh=[...new Set(terms)].slice(0,48).filter(q=>!searched.has(q.trim().toLowerCase()))
       if(!fresh.length)return false
       const items=await lookup(fresh,{withEdaLock,dataDir:path.join(workspace,'agent','catalog'),signal,
         onProgress:({completed,total,candidates})=>emit('step',{
@@ -185,7 +188,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
       if(!structured&&catalog.length)onPlanningDraft?.({input,catalog,reviewed})
     }
     checkpoint(initial)
-    const spec=()=>('每个 ref 用字母加数字且唯一，如 J1、U1。外部模块用有明确型号和引脚定义的排针接出。只使用目录中存在的器件编号，不得虚构。目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。仅在需求明确限定板框时给出 fixedSize:true，其他情况下按接口、器件和必要走线通道估算紧凑尺寸，避免预留大片空板。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。按实际连接用 group 标出供电入口、稳压、主控与时钟、模拟采集、通信等功能组，role 写具体功能。接插件朝板外，同组的滤波、终端电阻和保护器件用 near 靠近服务对象，USB-C 下拉电阻靠近对应接口。沿信号流安排输入、处理和输出，模拟输入远离开关与时钟。要求引出 GPIO 时按需求合并排针，避免碎排针。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。仅芯片供电去耦电容 C 可填 nearPin，near 为 U 位号，nearPin 为与该电容同网的实际供电脚编号。每个供电脚分别安排。晶振、磁珠、复位、负载电容等只用 near 表达靠近哪个器件，不填 nearPin。晶振负载电容 near 指向晶振。布局提示与接线分开，不改变 pins。按芯片同侧 GPIO 的顺序安排自由排针，保持用户给定的引脚顺序。x,y (mm，板中心为原点)、rotation (90 度倍数) 仅在有明确机械要求时填写。锁定器件时给出 fixed:true 和 x,y,rotation，固定接口方向用 autoRotation:false，固定板边用 edge (left/right/top/bottom)。其他位置与朝向交给布局器。每项 ref,part (仅选已核验 C 编号),role,group,pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
+    const spec=()=>('每个 ref 用字母加数字且唯一，如 J1、U1。外部模块用有明确型号和引脚定义的排针接出。禁止用不贴装电阻、单个焊盘冒充接口或端子。缺少对应封装请返回 queries。只使用目录中存在的器件编号，不得虚构。目标 '+(lockedLayers?layers+'层':'按需求决定层数')+'。必须覆盖需求。缺件时仅返回 summary 和 queries 追加检索。否则返回 summary 和 design。逐脚填写，未连接用空串。差分网络使用 diffPairs:[{pos,neg}]。仅在需求明确限定板框时给出 fixedSize:true，其他情况下按接口、器件和必要走线通道估算紧凑尺寸，避免预留大片空板。优先选目录最前的真实常用料号，阻容只用0603或0805贴片，LED选0603，避免插件和非标准大封装。使用C开头的电容位号和R开头的电阻位号。按引脚功能核对二极管方向。按实际连接用 group 标出供电入口、稳压、主控与时钟、模拟采集、通信等功能组，role 写具体功能。接插件朝板外，同组的滤波、终端电阻和保护器件用 near 靠近服务对象，USB-C 下拉电阻靠近对应接口。沿信号流安排输入、处理和输出，模拟输入远离开关与时钟。要求引出 GPIO 时按需求合并排针，避免碎排针。')+'返回 design 对象，含 name,width,height (mm),parts 数组，可选 layers (2 或 4，默认 2) 和 innerPowerNet (如 3V3、5V)。仅芯片供电去耦电容 C 可填 nearPin，near 为 U 位号，nearPin 为与该电容同网的实际供电脚编号。每个供电脚分别安排。晶振、磁珠、复位、负载电容等只用 near 表达靠近哪个器件，不填 nearPin。晶振负载电容 near 指向晶振。布局提示与接线分开，不改变 pins。按芯片同侧 GPIO 的顺序安排自由排针，保持用户给定的引脚顺序。x,y (mm，板中心为原点)、rotation (90 度倍数) 仅在有明确机械要求时填写。锁定器件时给出 fixed:true 和 x,y,rotation，固定接口方向用 autoRotation:false，固定板边用 edge (left/right/top/bottom)。其他位置与朝向交给布局器。每项 ref,part (仅选已核验 C 编号),role,group,pins (引脚号到网络名的映射，未接用空字符串，公共地 GND)。'+request+
       JSON.stringify(promptCatalog(catalog,request).map(({part,name,manufacturerPart,footprint,pins,value})=>({part,name,manufacturerPart,footprint,value:String(value||'').slice(0,60),pins:pins.map(p=>[p.pinNumber,p.pinName])})))+
       '\n已收录的原厂表索引（仅限匹配的订货号和封装），优先从以下已核实清单选芯片，不得用开发板替代裸芯片。'+JSON.stringify(wiringCatalog(catalog).map(referenceFor).filter(Boolean).slice(0,12))
     const planning=(label,progress)=>emit('step',{progress,steps:[{node:'wiring',label,status:'active'}]})
@@ -221,6 +224,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
         if(lockedLayers)design.layers=layers
         if(rule&&design.layers===4)design.profile=profile
         if(!structured||constraints.dip40)verifyRequest(design,catalog,constraints)
+        verifyPhysicalPorts(design,catalog,userRequest??prompt)
         const review=inspectPins(design,catalog,{generated:!structured})
         if(review.conflicts.length)throw Error(review.conflicts.slice(0,5).join('，'))
         const erc=runSchematicErc(design,catalog)
@@ -293,7 +297,7 @@ export async function prepareDesign({prompt,client,componentPlan,lookup=cli.look
   if(!local)emit('step',{steps:[{node:'knowledge',label:'已整理布局依据',status:'done',
     summary:'厂商产品页匹配 '+knowledge.chips.filter(c=>c.status==='product-page').length+' 项，系列页匹配 '+
       knowledge.chips.filter(c=>c.status==='family-page').length+' 项，仍需核对引脚和工作条件。'}]})
-  const plan={title:request.split('\n')[0].slice(0,100),summary:backend+' · '+catalogPreview.length+' 个器件',
+  const plan={ports:portRequirements(userRequest??(typeof prompt==='string'?prompt:'')),title:request.split('\n')[0].slice(0,100),summary:backend+' · '+catalogPreview.length+' 个器件',
     ...(knowledge?{knowledge,pinReview,researchMode:local?'skipped':'public'}:{}),
     catalogPreview,backend,layers:prepared.design?.layers??prepared.board?.layers.length,
     ...(prepared.placementNotes?.length?{placementNotes:prepared.placementNotes}:{}),
@@ -444,6 +448,8 @@ export async function designBoardOnJlc(options){
     const inputHash=digest(JSON.stringify(['layout-v1',schHash,digest(input),design]))
     const planner=planPcb(design,inputHash)
     const imported=parseBoardText(input,member)
+    const requiredPorts=plan?.ports??portRequirements(plan?.title)
+    verifyPhysicalPorts(design,catalog,requiredPorts,imported)
     save(output,'pcb-plan.json',planner)
     emit('step',{steps:[{node:'preflight',label:'规划分区、关键电源与手焊检查',status:'done',
       summary:planner.layers+' 层 · '+planner.fixed.length+' 个位置约束 · '+planner.nets.map(n=>n.net).join('、')}]})
@@ -464,7 +470,8 @@ export async function designBoardOnJlc(options){
     const resumeAttempt=routingCheckpoint?.retryParams?.attempt??0
     if(!Number.isInteger(resumeAttempt)||resumeAttempt<0||resumeAttempt>=DESIGN_ATTEMPTS)
       throw Error('布线断点的重试序号无效')
-    for(let serial=resumeAttempt;compare?!!job:serial<DESIGN_ATTEMPTS;serial++){
+    const limit=routingAttemptLimit(routingCheckpoint,DESIGN_ATTEMPTS)
+    for(let serial=resumeAttempt;compare?!!job:serial<limit;serial++){
       signal.throwIfAborted()
       const attempt=job?.attempt??serial
       if(compare){
@@ -486,7 +493,9 @@ export async function designBoardOnJlc(options){
         if(!saved||!options.onRoutingCheckpoint)return
         const identity={taskId:options.id,projectId:options.projectId,revision:options.revision}
         const {sealHash}=sealRoutingCheckpoint({workspace,revisionDir:output,identity,...saved.hashes,...saved.snapshot,
-          retryParams:{...saved.snapshot.retryParams,repair:saved.repair},failure})
+          retryParams:{...saved.snapshot.retryParams,repair:saved.repair,
+            ...(compare?{sharedRetries:queue.remaining}:routingCheckpoint?.retryParams?.compareSeed?
+              {compareSeed:true,sharedRetries:Math.max(0,limit-1-attempt)}:{})},failure})
         options.onRoutingCheckpoint(sealHash,failure)
       }
       const pauseWithRouting=async(stage,optionsAtStage={})=>{
@@ -518,8 +527,11 @@ export async function designBoardOnJlc(options){
         Object.assign(layout,{profile:design.profile,diffPairs:design.diffPairs,signalRules:design.signalRules,repairAvoid:repair.repairAvoid,
           priorityNets:repair.priorityNets,clearanceBoostMm:repair.clearanceBoostMm,stitchGnd:design.stitchGnd})
         if(design.reviewedPlacement)Object.assign(layout,{driveNets:design.reviewedDrive,driveFanout:design.reviewedFanout})
-        layout.lockedRefs=design.reviewedPlacement||[]
+        layout.lockedRefs=[...new Set([...(design.reviewedPlacement||[]),
+          ...design.parts.filter(p=>p.userPlacement?.mode==='lock').map(p=>p.ref)])]
         checkLocks(design,layout.pos)
+        for(const p of design.parts)if(p.userPlacement?.mode==='edge'&&layout.footprints[p.ref]?.edge!==p.userPlacement.edge)
+          throw Error(p.ref+' 未满足确认的板边约束')
         hashes=hashRoutingInputs({inputText:input,pads:layout.pads,rules:{design,repair,layers:layout.layers,
           width:layout.width,height:layout.height,holes:layout.holes,footprintHoles:layout.footprintHoles,policy:routePolicy(layout,attempt)}})
         if(checkpoint)assertRoutingHashes(checkpoint,hashes)
@@ -541,13 +553,14 @@ export async function designBoardOnJlc(options){
         const blank='最大连续空白约 '+Number((selected.metrics.largestEmptyRatio*100).toFixed(1))+'%'
         const cuts=selected.cuts?.map(c=>({top:'上',bottom:'下',left:'左',right:'右'})[c.side]+'边收紧 '+c.mm+' mm').join('，')
         progress(5,'选定布局 · '+selected.label+' · '+dimensions,[choice.basis,blank,cuts,choice.reason].filter(Boolean).join(' · '))
-        emit('layout',{placement:choice})
+        emit('layout',{placement:choice,routeStarted:false})
         paint((checkpoint?'已恢复布线断点':'布局完成 · '+design.parts.length+' 个器件')+' · '+dimensions+' · '+blank,
           checkpoint?{paths:checkpoint.routedPaths,vias:checkpoint.routedVias}:{})
         let lastFrame=-Infinity
         // Give an attached canvas a chance to request control before the first
         // net is committed. No delayed replay and no wait for unattended jobs.
         if(options.isViewingRoutes?.()&&!options.isRoutingPauseRequested?.())await delay(750,undefined,{signal})
+        let routeStarted=false
         if(options.pauseBeforeCopper||policy==='manual'&&!routingCheckpoint&&!attempt)options.requestLayoutPause?.()
         const seenNets=new Set()
         await routeBoard(layout,{attempt,signal,checkpoint,
@@ -566,6 +579,7 @@ export async function designBoardOnJlc(options){
               summary:'暂移 '+released.join('、')+' · 保留 '+retained+' 条自动支路和全部已确认线路'}]})
           },
           onPreview:stage=>{
+            if(!routeStarted){routeStarted=true;emit('progress',{routeStarted:true})}
             const now=performance.now()
             const next=passProgress(Math.floor(46+27*stage.index/stage.total))
             if(next>percent){percent=next;emit('progress',{progress:percent})}
@@ -611,11 +625,13 @@ export async function designBoardOnJlc(options){
         emit('step',{steps:[{node:'drc',label:'嘉立创后台 DRC',status:'done',summary:'DRC '+drc.drcCount+' 项，飞线 '+drc.ratlineCount+' 条'},
           {node:'readback',label:'核对工程回读',status:'active'}]})
         board=parseBoardText(proof.text,member)
+        verifyPhysicalPorts(design,catalog,requiredPorts,board)
         checkLocks(design,Object.fromEntries(board.components.map(c=>[c.ref,[c.x+board.origin.x,-c.y-board.origin.y,-c.angle]])))
         for(const ref of layout.lockedRefs)if(!board.components.some(c=>c.ref===ref&&c.locked))throw Error(ref+' 原生器件锁定未保留')
         const physicalFit=design.moduleFit&&checkDip40Pads(design.moduleFit,board.pads)
-        if(layout.layers===4&&!['TOP','BOTTOM','INNER_1','INNER_2'].every(layer=>board.layers.includes(layer)))
-          throw Error('四层铜箔读回不完整')
+        const copper=layout.layers===4?['TOP','BOTTOM','INNER_1','INNER_2']:['TOP','BOTTOM']
+        if(board.layers.length!==copper.length||!copper.every(layer=>board.layers.includes(layer)))
+          throw Error('铜层读回与计划不符')
         if(board.components.length!==design.parts.length||board.tracks.length!==layout.paths.length||board.vias.length!==layout.vias.length)
           throw Error('PCB 图元读回不符')
         if(digest(fs.readFileSync(pcb))!==digest(input)||digest(fs.readFileSync(path.join(trial,member)))!==proof.sha)throw Error('板图校验失败')
@@ -649,14 +665,14 @@ export async function designBoardOnJlc(options){
         }
         break
       }catch(e){
-        if(!pausedSeal&&(signal.aborted||checkpoint?.branches?.length||attempt===DESIGN_ATTEMPTS-1||!(e instanceof LayoutConflict)))
+        if(!pausedSeal&&(signal.aborted||checkpoint?.branches?.length||attempt===limit-1||!(e instanceof LayoutConflict)))
           sealRouting(signal.aborted?{code:'PAUSED_OR_ABORTED'}:latestRouting?.failure??
             {code:e.diagnostics?.failureCode||'ROUTING_FAILED',message:e.message})
         if(!(e instanceof LayoutConflict))throw e
         attempts.push({error:e.message,...e.diagnostics,...(job?{candidateId:job.id}:{})})
         prevFeedback=parseDrcFeedback(e,layout)
         fallbackSize=retryOutline(design,layout)??repair.fallbackSize
-        const remaining=compare?queue.remaining:checkpoint?.branches?.length?0:DESIGN_ATTEMPTS-1-attempt
+        const remaining=compare?queue.remaining:checkpoint?.branches?.length?0:limit-1-attempt
         emit('step',{steps:[{node:'board_5',label:'第 '+(attempt+1)+' 次尝试未通过',status:remaining?'retry':'failed',
           summary:e.message,code:e.diagnostics?.failureCode||'LAYOUT_CONFLICT',target:e.diagnostics?.net||prevFeedback.priorityNets?.[0],remaining}]})
         repairHistory.push({attempt,repair,passed:false,feedback:prevFeedback,...(job?{candidateId:job.id}:{})})
@@ -673,7 +689,7 @@ export async function designBoardOnJlc(options){
           job=queue.next()
           continue
         }
-        if(checkpoint?.branches?.length||attempt===DESIGN_ATTEMPTS-1)throw e
+        if(checkpoint?.branches?.length||attempt===limit-1)throw e
         const nextSize=fallbackSize?'恢复走线空间 '+fallbackSize.width+' × '+fallbackSize.height+' mm · ':''
         progress(5,'第 '+(attempt+1)+'/3 次重试 · '+nextSize+(prevFeedback.priorityNets?.slice(0,2).join('、')||'局部间距'),prevFeedback.summary)
       }finally{safeCleanup(path.dirname(trial))}

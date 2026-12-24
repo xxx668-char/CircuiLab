@@ -202,7 +202,7 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     // sparseSpan rejects an already dense design before trying a tighter fit.
     strategies.push('sparse')
   }
-  const fitBase=typeof restore==='string'&&restore.startsWith('fit-')?restore.slice(4):null
+  const fitBase=typeof restore==='string'&&/^(?:half|fit)-/.test(restore)?restore.replace(/^(?:half|fit)-/,''):null
   const motor=strategies.includes('drive')
   if(motor&&auto&&(policy==='compare'||policy==='compact'||restore==='drive-compact'))strategies.push(...(policy==='compare'?['drive-inline','drive-wide']:[]),'drive-compact')
   const extra=frozen?[]:[['inlet','aligned',...(motor?['drive-inline']:[])],['fanout',...(motor?['drive-wide']:[]),...(auto?strategies.filter(s=>!s.startsWith('drive')).map(s=>'fit-'+s):[])]]
@@ -214,7 +214,13 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
   function* trials(){
     if(restore){yield restore;return}
     yield* strategies
-    if(auto)yield null
+    if(auto&&best&&best.strategy!=='sparse'&&!best.strategy.startsWith('drive')){
+      const original=best.strategy
+      // Preserve routing space between the original outline and the tightest
+      // edge fit. Both trials still go through the same electrical checks.
+      if(policy==='compare')yield 'half-'+original
+      yield 'fit-'+original
+    }
     if(policy!=='compare')return
     for(const group of extra){
       if(eligible.length>=3)break
@@ -223,12 +229,8 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     }
   }
   for (let strategy of trials()) {
-    if(strategy===null){
-      if(!best||best.strategy==='sparse'||best.strategy.startsWith('drive'))continue
-      strategy='fit-'+best.strategy
-    }
     signal?.throwIfAborted()
-    const row = {strategy,round:rounds,label:({bypass:'去耦焊盘就近',inlet:'稳压输入就近',aligned:'阻容对齐',fanout:'保留扇出空间'})[strategy]||labels[strategy]||'按封装逐边收紧'}
+    const row = {strategy,round:rounds,label:strategy.startsWith('half-')?'收紧板边并保留布线余量':({bypass:'去耦焊盘就近',inlet:'稳压输入就近',aligned:'阻容对齐',fanout:'保留扇出空间'})[strategy]||labels[strategy]||'按封装逐边收紧'}
     candidates.push(row)
     let layout, evaluation
     try {
@@ -298,6 +300,15 @@ export function chooseLayout(original,design,attempt=0,repair={}, {onCandidate,s
     }
     const accessible=order.toSorted((a,b)=>gap(b)-gap(a))[0]
     pool.add(accessible)
+    // Try different envelope sizes before a second layout of the same size.
+    const intermediate=order.find(c=>c.strategy.startsWith('half-')&&c.layout.cuts?.length)
+    if(intermediate&&pool.size<3){
+      const base=order.find(c=>c.strategy===intermediate.strategy.slice(5))
+      if(base&&area(smallest)<area(intermediate)&&area(intermediate)<area(base)){
+        if(pool.size<3)pool.add(base)
+        if(pool.size<3)pool.add(intermediate)
+      }
+    }
     for(const row of order)if(pool.size<3)pool.add(row)
   }
   onRanked?.([...pool].map(c=>c.layout))

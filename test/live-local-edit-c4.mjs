@@ -31,17 +31,18 @@ try {
   const text = origBytes.toString('utf8')
   const board = parseBoardText(text, 'PCB1.epcb2')
   // Pick C4 if present, else pick the first SMD capacitor/resistor for a tiny non-colliding check.
-  const targetComp = board.components.find(c => c.ref === 'C4') || board.components.find(c => /^[CR]\d+$/i.test(c.ref))
+  const targetComp = board.components.find(c => c.ref === (process.argv[4]||'C4')) || !process.argv[4]&&board.components.find(c => /^[CR]\d+$/i.test(c.ref))
   assert.ok(targetComp, '未找到可用于局部改板的器件')
 
   const source = {file: pcbFile, name: 'PCB1.epcb2', text, board: {...board, revision: 0, proof: {project: 'board'}}, sha256: origSha}
-  // Preview a zero-regression move/no-op check? First test a real 0.25mm shift on an isolated copy (fallback safely reports DRC if colliding).
+  const dxMm=Number(process.argv[3]??0.1)
+  assert.ok(Number.isFinite(dxMm)&&dxMm!==0)
   const preview = await previewLocalEdit({
     projectId: 'live-p0',
     workspace: ws,
     revision: 0,
     source,
-    plan: [{op: 'move_component', ref: targetComp.ref, dxMm: 0, dyMm: 0}]
+    plan: [{op: 'move_component', ref: targetComp.ref, dxMm, dyMm: 0, follow:true}]
   })
   assert.equal(preview.invariants.ok, true)
 
@@ -53,7 +54,10 @@ try {
     approvalToken: preview.approvalToken,
     revision: 1,
     revisionDir: revDir,
-    verifyNative: args => checkEdit({...args, signal: AbortSignal.timeout(120000)})
+    verifyNative: async args => {
+      try{return await checkEdit({...args,signal:AbortSignal.timeout(120000)})}
+      catch(error){if(error.native)console.log(JSON.stringify(error.native.sampleViolations).slice(0,700));throw error}
+    }
   })
   assert.equal(sha256(fs.readFileSync(pcbFile)), origSha, '原修订文件必须零改动')
   assert.equal(result.accepted, true, `期望原生门禁通过，实际: ${JSON.stringify(result)}`)
@@ -64,13 +68,22 @@ try {
   assert.equal(result.verification.hardware.status, 'not_run')
   assert.ok(result.verification.native.edaVersion)
 
+  const candidate=parseBoardText(fs.readFileSync(path.join(revDir,'revision.epcb2'),'utf8'),'revision.epcb2')
+  const moved=candidate.components.find(c=>c.ref===targetComp.ref)
+  assert.ok(Math.abs(moved.x-targetComp.x-dxMm)<0.001)
+  assert.notEqual(result.candidateSha256,origSha)
+  const geometry=items=>items.map(({index,...geometry})=>geometry)
+  assert.deepEqual(geometry(candidate.vias),geometry(board.vias))
+  const nets=new Set(board.pads.filter(p=>p.ref===targetComp.ref).map(p=>p.net))
+  const outside=b=>geometry(b.tracks.filter(t=>!nets.has(t.net)))
+  assert.deepEqual(outside(candidate),outside(board))
   // Tamper candidate check -> proof invalidated
   assert.equal(verifyProofBinding(result.proof, result.candidateSha256).valid, true)
   assert.equal(verifyProofBinding(result.proof, 'f'.repeat(64)).status, 'invalidated')
   console.log(JSON.stringify({
     ok: true,
     sourceProjectDir,
-    targetRef: targetComp.ref,
+    targetRef: targetComp.ref,dxMm,unaffectedTracks:outside(board).length,
     edaVersion: result.verification.native.edaVersion,
     drcCount: result.verification.native.drcCount,
     ratlineCount: result.verification.native.ratlineCount,

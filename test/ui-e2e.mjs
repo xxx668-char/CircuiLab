@@ -45,7 +45,7 @@ test('P3 Chromium · 局部改板预览、验收报告和制造状态',{timeout:
   await $('#previewLocalEdit').click()
   const previewResponse=await previewing
   assert.ok(previewResponse.ok())
-  assert.deepEqual(previewResponse.request().postDataJSON(),{plan:[{op:'move_component',ref:'C4',dxMm:.75,dyMm:0,rotateDeg:0}]})
+  assert.deepEqual(previewResponse.request().postDataJSON(),{plan:[{op:'move_component',ref:'C4',dxMm:.75,dyMm:0,rotateDeg:0,follow:true}]})
   await card.locator('#localEditPreview').waitFor()
   assert.match(await card.innerText(),/C4 · ΔX 0\.75 mm/)
   assert.match(await card.innerText(),/3V3/)
@@ -167,9 +167,9 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
     await page.setViewportSize({width,height:900});await frame();await overflow()
     assert.doesNotMatch(await $('body').innerText(),/示例|演示|电赛|Mod[e]x|吉祥物|内缩/)
   }
-  assert.equal(await $('.brand small').innerText(),'v0.9.2')
-  assert.equal(await $('.brand h1').innerText(),'CircuiLab v0.9.2')
-  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'0.9.2'})
+  assert.equal(await $('.brand small').innerText(),'v1.0.0-rc.2')
+  assert.equal(await $('.brand h1').innerText(),'CircuiLab v1.0.0-rc.2')
+  assert.deepEqual(await (await fetch(url+'/api/health')).json(),{ok:true,version:'1.0.0-rc.2'})
   assert.equal(await $('#launchComposer .effort').inputValue(),'auto')
   await $('#launchInput').fill('怎么选择电机驱动芯片？')
   await $('#launchInput').dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true})
@@ -275,14 +275,15 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
       await fresh.locator('#launchBoardLayers').selectOption('4')
       await fresh.locator('#launchInput').fill('四层电源模块')
       // Inspect the design payload without starting a model or EDA worker.
-      await fresh.route('**/api/tasks',route=>route.fulfill({status:400,json:{error:'仅核对设计请求'}}))
-      const designRequest=fresh.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST')
+      await fresh.route('**/api/assistant/plans',route=>route.fulfill({status:400,json:{error:'仅核对设计请求'}}))
+      const designRequest=fresh.waitForRequest(r=>r.url().endsWith('/api/assistant/plans')&&r.method()==='POST')
       await fresh.locator('#launchComposer .run').click()
       const payload=(await designRequest).postDataJSON()
       assert.equal(payload.layers,4)
       assert.equal(payload.profileId,legacy.id)
-      assert.equal(payload.provider,'custom')
-      assert.deepEqual(payload.roleRouting,{plannerProfileId:'',fastProfileId:'',fallbackProfileId:''})
+      assert.equal(payload.apiKey,undefined)
+      assert.equal(payload.roleRouting,undefined)
+      assert.equal(payload.mode,'design')
       assert.equal(mem.roleRouting.fastProfileId,'')
     }
     await fresh.close()
@@ -739,12 +740,17 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   await $('#launchInput').fill('设计一块四层小车控制板，核对封装并暂停')
   // Supply only the plan offline. Keep the actual task route, SSE and pause UI.
   let launchPayload
-  await page.route('**/api/tasks',route=>{
+  await page.route('**/api/assistant/plans',route=>{
     launchPayload=route.request().postDataJSON()
-    return route.continue({postData:JSON.stringify({mode:'design',target:'jlc',prompt:launchPayload.prompt,requireApproval:false,
+    return route.fulfill({body:JSON.stringify({plan:{version:1,digest:'test',state:'ready',requests:[launchPayload.prompt]}})+'\n'})
+  },{times:1})
+  await page.route('**/api/assistant/execute',route=>{
+    assert.equal(route.request().postDataJSON().version,1)
+    return route.continue({url:url+'/api/tasks',postData:JSON.stringify({mode:'design',target:'jlc',prompt:launchPayload.prompt,requireApproval:false,
       componentPlan:{parts:[{ref:'D1',part:'C6186',nets:['LED','GND'],role:'状态指示灯'}]}})})
   },{times:1})
   await click('#launchComposer .run')
+  await click('.execute-plan')
   await $('#stream [data-pause]').waitFor()
   assert.equal(await $('#blank').count(),0)
   assert.ok(await $('#liveDesign .waiting').isVisible())
@@ -754,6 +760,11 @@ test('真实 Chromium · 启动台、画布、双任务与取消隔离',{timeout
   assert.equal(launchPayload.continueInWorkspace,false)
   assert.equal(launchPayload.mode,'design')
   assert.equal(launchPayload.layers,4)
+  await page.route('**/api/assistant/chat',route=>route.fulfill({body:'{"text":"当前还没有布局","done":true}\n'}),{times:1})
+  await $('#copilotInput').fill('为什么这样布线？')
+  await $('#copilotInput').press('Enter')
+  await $('.live-consult').filter({hasText:'仅咨询 · 未改板'}).waitFor({timeout:5000})
+  assert.ok(await $('#stream [data-pause]').isVisible())
   await click('#stream [data-pause]')
   await $('#stream small').filter({hasText:'本步骤结束后暂停'}).waitFor()
   catalogGate.resolve()

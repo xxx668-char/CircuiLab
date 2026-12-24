@@ -5,7 +5,8 @@ export function effortFor(opts,stage){
   if(!manual)return opts
   const cli=opts.provider?.endsWith('-cli')
   const reasoningEffort=!cli&&stage==='wiring'?'high':'low'
-  const model=opts.provider==='agy-cli'?opts.model?.replace(/-(?:medium|high|xhigh|max)$/i,'-low'):opts.model
+  // Named chat variants are user selections. Only background work is downshifted.
+  const model=stage!=='chat'&&opts.provider==='agy-cli'?opts.model?.replace(/-(?:medium|high|xhigh|max)$/i,'-low'):opts.model
   return {...opts,model,reasoningEffort}
 }
 

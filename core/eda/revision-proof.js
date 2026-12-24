@@ -23,13 +23,13 @@ export function evidence(root,n,hash){
   }
   return data
 }
-export function snapshot(root,dir,file,{parent,design=false,check={},project}={}){
+export function snapshot(root,dir,file,{parent,design=false,check={},project,preflight}={}){
   const hash=sha256(fs.readFileSync(file)),files={}
   const base=design?dir:Object.keys(parent?.proof?.files||{}).length?revisionPath(root,parent.revision):root
   const sub=workspaceFile(root,dir,'agent')
   fs.mkdirSync(sub,{recursive:true})
   for(const name of members){
-    if(!design&&name.startsWith('drc-'))continue
+    if(!design&&(name.startsWith('drc-')||name==='pcb-preflight.json'))continue
     const src=workspaceFile(root,base,'agent',name)
     if(!fs.existsSync(src))continue
     const content=fs.readFileSync(src)
@@ -50,6 +50,24 @@ export function snapshot(root,dir,file,{parent,design=false,check={},project}={}
       const entry=workspaceFile(root,dest,member)
       projectFiles[path.relative(dir,entry)]=sha256(fs.readFileSync(entry))
     }
+  }
+  // A parent review describes only its original copper. Never rebind it by copying.
+  const reviewName='pcb-preflight.json'
+  const parentReview=parent?.proof?.files?.[reviewName]
+  const reviewRequired=!!(preflight||files[reviewName]||parentReview||parent?.proof?.reviewRequired)
+  if(!design&&reviewRequired){
+    let current=preflight
+    if(!current&&parentReview&&parent.proof.hash===hash){
+      const bytes=fs.readFileSync(workspaceFile(root,base,'agent',reviewName))
+      if(sha256(bytes)!==parentReview)throw Error('原预审记录已变化')
+      current=JSON.parse(bytes)
+    }
+    const sheet=project&&workspaceFile(root,dir,'board','sch','Schematic1','P1.esch2')
+    if(current&&current.pcbHash===hash&&sheet&&current.schHash===sha256(fs.readFileSync(sheet))){
+      const bytes=JSON.stringify(current,null,2)
+      atomicWrite(path.join(sub,reviewName),bytes)
+      files[reviewName]=sha256(bytes)
+    }else if(preflight)throw Error('预审与本版工程不匹配')
   }
   const sch=workspaceFile(root,dir,'board','module.kicad_sch')
   if(!design&&parent?.proof&&file.endsWith('.kicad_pcb')){
@@ -80,7 +98,7 @@ export function snapshot(root,dir,file,{parent,design=false,check={},project}={}
       checkedAt:check.hardware?.checkedAt??null
     }
   }
-  const proof={schema:'circuilab.revision-proof.v2',hash,verified,files,project,projectFiles,from:parent?.revision,
+  const proof={schema:'circuilab.revision-proof.v2',hash,verified,files,project,projectFiles,reviewRequired,from:parent?.revision,
     drcCount:check.drcCount??null,ratlineCount:check.ratlineCount??null,edaVersion:verification.native.edaVersion,
     checkedAt:verification.native.checkedAt,verification}
   atomicWrite(path.join(dir,'proof.json'),JSON.stringify(proof,null,2))
@@ -137,7 +155,7 @@ export async function checkEdit({root,file,dir,project,withEdaLock,signal}){
       if(sha256(fs.readFileSync(pcb))!==hash)throw Error('验收期间板图变化')
     }finally{safeCleanup(copy)}
   }else return {passed:false,available:false}
-  if(r.available!==false&&!r.passed)throw Error('原生检查未通过，拒绝修改 DRC '+r.drcCount+' 飞线 '+r.ratlineCount)
+  if(r.available!==false&&!r.passed)throw Object.assign(Error('原生检查未通过，拒绝修改 DRC '+r.drcCount+' 飞线 '+r.ratlineCount),{native:r})
   if(hash!==sha256(fs.readFileSync(file)))throw Error('检查期间文件已改变')
   return {...r,pcbHash:hash}
 }

@@ -87,7 +87,7 @@ function transformEpcb(text,fn){
     const value=fn(rows.get(i/2))
     if(value===false)return ''
     return value?s.slice(0,s.indexOf('||')+2)+JSON.stringify(value)+(s.endsWith('|')?'|':''):s
-  }).join('').replace(/\|\s*\|(?=\s*\{"type")/g,'|')
+  }).join('') // An empty payload ends with || plus the record delimiter.
 }
 async function isolated(input,opts,modify){
   const from=!input.includes('\n')&&fs.existsSync(input)?input:null
@@ -208,7 +208,7 @@ function serializeRoute(text,kicad,b,ids,paths,vias,net){
   }
   for(const t of paths)add('LINE',{startX:m(x(t.x1)),startY:m(-y(t.y1)),endX:m(x(t.x2)),endY:m(-y(t.y2)),width:m(t.width),layerId:t.layer==='TOP'?1:2})
   for(const v of vias)add('VIA',{centerX:m(x(v.x)),centerY:m(-y(v.y)),holeDiameter:m(v.hole),viaDiameter:m(v.diam),viaType:'NORMAL',ruleName:'',unusedInnerLayers:[],topSolderExpansion:null,bottomSolderExpansion:null,propagationDelay:0})
-  return text.split(/(?:\|\s*(?=\{\s*"type"\s*:)|\r?\n)/).filter((s,i)=>s.trim()&&!ids.has(i)).map(s=>s.trim().replace(/\|$/,'')).concat(extra).join('|\n')
+  return text.split(/(?:\|\s*(?=\{\s*"type"\s*:)|\r?\n)/).filter((s,i)=>s.trim()&&!ids.has(i)).map(s=>s.trim().replace(/(?<!\|)\|$/,'')).concat(extra).join('|\n')
 }
 export function applyScopedReroute(input,{net,widthMm,layer},opts={}){
   return isolated(input,opts,async(b,text,kicad,scope)=>{
@@ -285,4 +285,23 @@ export function applyCopper(input,action,opts){
         paths.every(t=>post.tracks.some(q=>q.layer===t.layer&&q.net===t.net&&['x1','y1','x2','y2','width'].every(k=>Math.abs(q[k]-t[k])<.0001)))
     }}
   })
+}
+
+
+// Only transplant regenerated fill data. Never import unrelated editor changes.
+export function withFreshFills(text,rebuilt){
+  const source=records(text),next=records(rebuilt)
+  const original=source.filter(r=>r.type==='POUR')
+  const before=source.filter(r=>r.type==='POURED')
+  const fills=new Map(next.filter(r=>r.type==='POURED').map(r=>[r.id,r.data.pourFill]))
+  if(!original.length||before.length!==original.length||fills.size!==original.length||
+    next.filter(r=>r.type==='POUR').length!==original.length)throw Error('铺铜数量不匹配')
+  for(const r of original){
+    const pour=next.find(p=>p.id===r.id&&p.type==='POUR')
+    const id=JSON.stringify(['POURED',r.id])
+    if(!pour||!before.some(p=>p.id===id)||!fills.get(id)?.length||
+      ['layerId','netName','path','order','pourType'].some(k=>JSON.stringify(r.data[k])!==JSON.stringify(pour.data[k])))
+      throw Error('铺铜边界、网络或回读结果不匹配')
+  }
+  return transformEpcb(text,r=>r.type==='POURED'?{...r.data,pourFill:fills.get(r.id)}:undefined)
 }

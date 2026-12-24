@@ -1,0 +1,12 @@
+{
+  "protocol": "xg.line-follow.v1",
+  "targetMmS": 250, "lineWidthMm": 20, "cycleMs": 10, "stepUs": 1000,
+  "tracks": ["straight", "s", "circle"],
+  "baseline": {"offsetsMm": [0, -5, 5], "required": 9, "maxP95Mm": 10, "maxLostMs": 200},
+  "stress": {
+    "categories": ["motorGain", "friction", "threshold"],
+    "seeds": [4017, 85733, 179017, 983129, 4721021],
+    "range": 0.1, "requiredPerTrack": 14, "requiredPerGroup": 4, "maxP95Mm": 15, "maxLostMs": 300
+  },
+  "checkpointMm": 50, "timeFactor": 2, "backtrackMm": 10, "maxTravelPerSampleMm": 15
+}

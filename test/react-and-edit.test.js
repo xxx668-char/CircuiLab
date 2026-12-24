@@ -73,9 +73,11 @@ test('嘉立创嵌入封装、坐标变换与局部重新布线',async()=>{
     add('ATTR',ref+'a',{parentId:ref,key:'Footprint',value:'f'})
     add('PAD_NET',JSON.stringify(['PAD_NET',ref,'1']),{padNet:'A'})
   }
+  rows.splice(3,0,'{"type":"NET","id":"unused"}||')
   const src=rows.join('|\n')
   const move=await applyComponentMove(src,{ref:'J1',dxMm:2})
   const route=await applyScopedReroute(move.text,{net:'A',widthMm:.25})
+  assert.ok(route.text.includes('"unused"}|||'))
   const board=parseBoardText(route.text,'b.epcb2')
   assert.equal(board.pads.length,2)
   assert.ok(board.tracks.length&&board.tracks.every(t=>t.net==='A'))

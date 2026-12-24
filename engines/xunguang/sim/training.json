@@ -1,0 +1,18 @@
+{
+  "protocol": "xg.optical-training.v2",
+  "tracks": ["curves","junction","ring","gap","lights","mixed"],
+  "offsetsMm": [0,-5,5],
+  "seeds": [828119,854311,1020967,1120361,1134527],
+  "targetMmS": 250,
+  "lineWidthMm": 20,
+  "maxP95Mm": 15,
+  "maxUnplannedLossMs": 300,
+  "maxPlannedRecoveryMs": 100,
+  "maxBranchDistanceMm": 30,
+  "minimumPerTrack": 14,
+  "minimumPerBackend": 86,
+  "timeoutFactor": 2,
+  "developmentSeed": 27911,
+  "developmentOffsetMm": 3,
+  "sampleMs": 10
+}

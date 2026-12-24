@@ -1,0 +1,75 @@
+.home-shell .chat-launch,.chat-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.home-shell .chat-launch{margin-left:auto}
+.chat-launch button,.chat-actions button,.conversation-project button{font-size:12px;padding:5px 10px;border-radius:8px;min-height:30px;white-space:nowrap}
+.home-shell .chat-launch button{background:transparent;border:1px solid transparent;color:var(--muted)}
+.home-shell .chat-launch button:first-child{background:var(--surface);border-color:var(--border);color:var(--text)}
+.home-shell .chat-launch button:hover,.chat-panel button:hover{color:var(--blue);border-color:var(--blue)}
+.home-shell .home-dialog:has(#assistantThread:not([hidden])){height:clamp(380px,calc(100dvh - 184px),930px)}
+.home-shell #assistantThread .conversation-bar{background:var(--surface);padding:9px 16px}
+.conversation-bar strong{white-space:nowrap;min-width:0;text-overflow:ellipsis;overflow:hidden;font-weight:500;color:var(--text);font-size:13px}
+.conversation-bar .chat-actions{flex:none;flex-wrap:nowrap}
+.conversation-bar .chat-actions button{min-height:26px}
+.home-shell #assistantThread [role=log]{padding:20px clamp(16px,4vw,40px);gap:6px;overscroll-behavior:contain;scrollbar-gutter:stable}
+.home-shell #assistantThread [role=log] .question{margin-top:14px;color:var(--text);padding:9px 14px;border-radius:15px 15px 4px 15px;background:var(--up);max-width:88%}
+.home-shell #assistantThread .chat-answer{font-size:15px;line-height:1.8;overflow-wrap:anywhere}
+.home-shell #assistantThread .reply-meta{opacity:.9}
+.conversation-project{background:var(--up);padding:10px 16px;border-bottom:1px solid var(--border);overflow:auto;max-height:38%;flex:none}
+.chat-task{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.chat-task>div{min-width:110px;flex:1;display:grid;font-size:13px}
+.chat-task b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.chat-task small{white-space:normal;overflow-wrap:anywhere;line-height:1.45;color:var(--muted)}
+.chat-task progress{height:4px;width:100%;margin-top:4px}
+.chat-task .chat-go{color:var(--blue);background:var(--surface)}
+.conversation-project details{color:var(--muted);font-size:12px;margin-top:4px}
+.conversation-project summary{cursor:pointer}
+.chat-fact{display:flex;align-items:baseline;gap:9px;overflow-wrap:anywhere;padding:4px 0}
+.chat-fact b,.chat-fact button{flex:none}
+.chat-fact span{flex:1}
+.chat-panel{width:min(92vw,540px);max-height:80dvh;overflow:auto;background:var(--surface);color:var(--text);padding:20px;border:1px solid var(--border);border-radius:18px;box-shadow:0 14px 52px #0b162e24}
+.chat-panel::backdrop{background:#08132748;backdrop-filter:blur(3px)}
+.chat-panel header,.chat-panel footer,.chat-item{display:flex;align-items:center;gap:8px}
+.chat-panel header{justify-content:space-between;margin:0 0 14px;font-size:17px}
+.chat-panel header button{font-size:20px;line-height:1}
+.chat-panel footer{justify-content:flex-end;margin:14px 0 0}
+.chat-panel input{display:block;width:100%;padding:10px 12px;font-size:14px;background:var(--up);border-radius:9px}
+.chat-panel .chat-actions{margin:12px 0}
+.chat-panel p{font-size:13px;color:var(--muted);line-height:1.65;overflow-wrap:anywhere}
+.chat-panel .chat-items{overflow:auto;max-height:46dvh}
+.chat-item{border-top:1px solid var(--border);padding:4px 0}
+.chat-item .subtle{font-size:12px;flex:none;padding:4px 7px}
+.chat-panel .chat-item-title{width:100%;min-width:0;display:grid;gap:4px;text-align:left;border:0;padding:10px;background:transparent}
+.chat-panel .chat-item-title.chat-current,.chat-panel .chat-item-title:hover{background:var(--up)}
+.chat-item-title b{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-item-title small{font-size:12px;color:var(--muted)}
+.chat-panel .chat-danger{background:var(--bad);color:white}
+.chat-panel .chat-error,.chat-task small.chat-error{color:var(--bad)}
+@media(max-width:820px){.home-shell .brand{flex-wrap:wrap;gap:8px}.home-shell .chat-launch button{padding:4px 6px}.home-shell #assistantThread [role=log]{padding:12px 16px}}
+
+.board-plan{background:var(--surface);border:1px solid var(--border);padding:16px 20px;border-radius:15px;margin:10px 0;min-width:0;max-width:100%;width:100%;font-size:13px;overflow-wrap:anywhere}
+.board-plan header,.board-plan footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.board-plan header{margin-bottom:10px}
+.home-shell #assistantThread .conversation-bar .plan-jump{color:var(--blue);background:var(--up);font-weight:600}
+.board-plan:focus{outline:none}
+.board-plan .plan-retained{margin:10px 0;padding:8px 10px;border-radius:8px;background:var(--up);color:var(--text)}
+.board-plan header b{color:var(--text);font-size:16px;margin-right:auto}
+.board-plan footer{height:auto;min-height:44px;padding-inline:0;background:transparent;border-bottom:0;font-family:inherit;border-top:1px solid var(--border);padding-top:12px;margin-top:10px}
+.board-plan footer span{margin-right:auto}
+.board-plan footer button{border-radius:9px;padding:6px 18px;min-height:34px}
+.board-plan .plan-row{display:grid;grid-template-columns:5.3em minmax(0,1fr);line-height:1.65;margin-block:6px}
+.plan-row b{color:var(--muted);font-weight:500}
+.board-plan details{margin:6px 0}
+.board-plan details>div,.board-plan details details{margin-left:16px}
+.board-plan summary{color:var(--blue);cursor:pointer}
+.board-plan details a{max-width:95%;white-space:normal}
+.board-plan .plan-risk{background:var(--up);border-left:3px solid #dd7928;padding:7px 12px;margin:8px 0}
+.home-shell #launchComposer .actions .mode{min-width:94px}
+@media(max-width:920px){.home-shell #launchComposer .actions{flex-wrap:wrap}.home-shell #launchComposer .actions .service{max-width:170px}}
+
+#assistantThread .thinking{display:inline-flex;align-items:center;gap:8px;color:var(--muted);line-height:1.6}
+#assistantThread .thinking::before{content:"";width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--blue);border-radius:50%;flex:none;animation:chat-wait .9s linear infinite}
+@keyframes chat-wait{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#assistantThread .thinking::before{animation:none}}
+#assistantThread .reply-meta summary{cursor:pointer;font-size:12px}
+#assistantThread .plan-question{display:flex;flex-direction:column;gap:12px}
+#assistantThread .plan-question .question{align-self:flex-end}
+#assistantThread .board-plan details a{display:block}

@@ -123,7 +123,7 @@ export async function runEngineeringTask(ctx,source,opts,{promptContext='',knowl
     let previous
     if(opts.continueInWorkspace&&source?.board?.components?.length)
       previous=electricalBaseline(source.board)
-    if(ctx.note){
+    if(ctx.note&&!ctx.amended){
       if(opts.componentPlan)throw Error('结构化方案需重新提交补充要求')
       previous??=ctx.prepared
       ctx.prepared=await prepareEngineering(ctx,{...opts,prompt:opts.prompt+'\n补充要求 '+ctx.note},undefined,{knowledge,promptContext,providerStore,matchedSkills:plan.matchedSkills})

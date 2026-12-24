@@ -1,5 +1,11 @@
 import {listLessons,revokeLesson} from '../core/eda/auto-board/experience.js'
 import {intent} from '../web/js/assistant-intent.js'
+import {desktopStream} from '../core/llm/desktop-stream.js'
+import {conversationStore} from './conversations.js'
+import {revisionReview,checkDelivery} from '../core/eda/revision-review.js'
+import {requireCandidate} from './candidate-adoption.js'
+import {attachPlacement,movePort} from './prelayout.js'
+import {boardPlans} from './board-plans.js'
 import {chatChannel} from './chat.js'
 import {planPlacement} from '../core/eda/auto-board/placement-handoff.js'
 import {readPlanning} from '../core/eda/auto-board/planning-repair.js'
@@ -107,7 +113,19 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   const tasks=createTaskScheduler({dataDir,projectsRoot:config.root})
   const taskModelUpdaters=new Map()
   const skills=createSkillRegistry({dataDir,projectsRoot:config.root,builtinDir:path.join(root,'skills')})
-  const chat=chatChannel({providerStore,skills,dataDir,lookup,tasks})
+  const conversations=conversationStore({providerStore,dataDir,tasks,readBoard(id){
+    const {workspace}=project(id)
+    const entry=listProjectRevisions(workspace).at(-1)
+    if(!entry)return null
+    const {board,sha256:hash}=readRevision(workspace,entry)
+    return {revision:entry.revision,hash,layers:board.layers.filter(Boolean).length,
+      components:board.components.length,nets:board.nets.length,
+      pins:new Map(board.pads.filter(p=>p.ref&&p.num!=null).map(p=>[(p.ref+'.'+p.num).toUpperCase(),p.net||'']))}
+  }})
+  const streamPool=desktopStream(dataDir)
+  const plans=boardPlans({dataDir,conversations,providerStore,tasks,skills,lookup,taskOptions})
+  conversations.draft=plans.draft
+  const chat=chatChannel({desktopStream:streamPool,providerStore,skills,dataDir,lookup,tasks,conversations})
   const mcpRegistry=createMcpRegistry({dataDir})
   function project(id,dir){
     const rows=[...tasks.list(),...store.recent()]
@@ -131,8 +149,20 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     const svg=workspaceFile(workspace,proof&&revision?revisionPath(workspace,revision):workspace,'agent','schematic-preview.svg')
     Object.assign(src.board,{id:key,projectId:id,revision,proof,workspaceDir:workspace,
       schematicUrl:fs.existsSync(svg)?'/api/projects/'+id+'/schematic':undefined})
+    src.board.deliveryReview=revisionReview(workspace,src.board)
     boards.set(key,src)
     return src
+  }
+  // Keep a generated project discoverable after the task history rolls over.
+  // Store only the project locator and thumbnail metrics. Re-open always reads
+  // the latest revision and validates its evidence, never this cached summary.
+  function rememberRevision(board,prior){
+    if(!board.revision||!board.proof?.project)return
+    const {id,workspace,row}=prior
+    const previous=store.recent().find(item=>item.id===id)
+    if(previous?.path||previous?.revision===board.revision)return
+    store.remember({...metrics(board),id,workspaceDir:workspace,revision:board.revision,
+      name:previous?.name||row.title||board.name})
   }
   function latest(prior){
     const {workspace,row}=prior
@@ -170,12 +200,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[]
   }
   const revising=new Set()
-  async function revise(prior,body,rollback=false){
+  async function revise(prior,body,rollback=false,candidate){
     if(revising.has(prior.workspace))throw Error('正在保存修订')
     revising.add(prior.workspace)
-    try{return await reviseLocked(prior,body,rollback)}finally{revising.delete(prior.workspace)}
+    try{return await reviseLocked(prior,body,rollback,candidate)}finally{revising.delete(prior.workspace)}
   }
-  async function reviseLocked(prior,body,rollback){
+  async function reviseLocked(prior,body,rollback,candidate){
     const {workspace}=prior,src=editable(prior)
     if(body.revision!==undefined&&src.board.revision!==body.revision)throw Error('板图已更新，请刷新')
     const {ref,dxMm=0,dyMm=0,rotateDeg=0}=body
@@ -186,7 +216,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       atomicWrite(path.join(revisionDir,'pending'),'1')
       const file=workspaceFile(workspace,revisionDir,name)
       let meta
-      if(target){
+      if(candidate){
+        if(src.sha256!==candidate.before||!src.board.proof?.verified||!src.board.proof.project)
+          throw Error('原修订已变化或未经核验')
+        atomicWrite(file,candidate.text)
+        meta={source:'candidate',summary:'采用备选布局 '+candidate.id,candidateId:candidate.id,sha256:candidate.sha}
+      }else if(target){
         const copy=readRevision(workspace,target)
         atomicWrite(file,copy.text)
         meta={source:'rollback',summary:'回滚至 '+target.id,rolledBackTo:target.id,sha256:copy.sha256}
@@ -202,18 +237,22 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       const parent=target?{revision:target.revision,proof:evidence(workspace,target.revision,target.sha256)}:src.board
       const check=await checkEdit({root:workspace,file,dir:revisionDir,project:parent.proof?.project,withEdaLock:tasks.withEdaLock,signal:AbortSignal.timeout(120000)})
       if(sha256(fs.readFileSync(src.file))!==src.sha256)throw Error('源文件已变化')
-      const proof=snapshot(workspace,revisionDir,file,{parent,check})
+      const proof=snapshot(workspace,revisionDir,file,{parent,check,preflight:candidate?.preflight})
+      if(candidate&&!proof.verified)throw Error('候选重新核验未通过，保留原修订')
       if(!proof.verified)meta.summary='未验证草稿 · '+meta.summary
       atomicWrite(workspaceFile(workspace,revisionDir,'revision.json'),JSON.stringify(redact({...meta,fromRevision,timestamp:new Date().toISOString()}),null,2))
       appendConversation(workspace,{role:'assistant',content:meta.summary,revision,taskId:revisionId})
       const {board}=register(updated,prior,revision)
+      rememberRevision(board,prior)
       return {board,revision,revisionId,artifact,...change}
     }catch(e){safeCleanup(revisionDir);throw e}
   }
   async function open(body){
     if(body.projectId){
-      const source=latest(project(body.projectId))
+      const prior=project(body.projectId)
+      const source=latest(prior)
       if(!source)throw Error('工程尚无板图')
+      rememberRevision(source.board,prior)
       return source.board
     }
     if(body.fixture==='large-150'){
@@ -256,6 +295,41 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     return {type:'frame',caption:event.caption,focus:event.focus,serial:event.serial,sequence:event.sequence,activitySeq:event.activitySeq,
       svg:'/api/drawing/'+id+'?v='+event.serial+(n||event.activitySeq?'&seq='+(n||event.activitySeq):'')}
   }
+  // Board identity is resolved from the isolated workspace on every binding and
+  // every run. Never accept a board, filename or gate result from the browser.
+  const vehicleSnapshot=id=>{
+    if(typeof id!=='string'||!id||id==='large-150')throw Error('请先打开真实 PCB 文件')
+    const prior=project(id), {workspace}=prior
+    if(tasks.isBusy(workspace))throw Error('板级任务运行中，请稍后再核对')
+    const current=latest(prior)
+    let src=current
+    if(!src){
+      const dir=workspaceFile(workspace,'board')
+      const matches=fs.readdirSync(dir).filter(n=>/^source\.(kicad_pcb|epcb2|pcbdoc)$/i.test(n))
+      if(matches.length!==1)throw Error('无法唯一识别板文件，请重新打开')
+      const file=workspaceFile(workspace,'board',matches[0])
+      src=readRevision(workspace,{file})
+      if(boards.get(id)?.text===src.text)src.board=boards.get(id).board
+    }
+    const receipt=workspaceFile(workspace,'agent','vehicle-check.json')
+    const stamp=fs.existsSync(receipt)?JSON.parse(fs.readFileSync(receipt,'utf8')):null
+    const native=stamp?.pcbHash===src.sha256?stamp:null
+    return {projectId:id,revision:src.board.revision??0,sha256:src.sha256,board:src.board,native}
+  }
+  async function makeCarrier(signal,emit){
+    const {buildCarrier}=await import('../core/eda/vehicle-carrier.js')
+    const staging=workspaceFile(config.root(),'carrier-'+randomUUID())
+    const result=await buildCarrier({workspace:staging,signal,withEdaLock:tasks.withEdaLock,
+      emit(type,event){if(type==='step')emit({type:'stage',title:event.steps?.at(-1)?.label||'载板检查中'})}})
+    if(!result.carrier?.ok)throw Error('载板接口或原生检查未通过，未切换版本')
+    signal.throwIfAborted()
+    const board=await open({path:result.artifact.file})
+    const snapshot=vehicleSnapshot(board.projectId)
+    if(snapshot.sha256!==result.carrier.pcbHash)throw Error('独立副本与原生结果不一致')
+    atomicWrite(workspaceFile(board.workspaceDir,'agent','vehicle-check.json'),JSON.stringify(result.carrier))
+    return vehicleSnapshot(board.projectId)
+  }
+  let robot
   const server=http.createServer(async(req,res)=>{
     const send=(data,code=200)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
     let body={},sensitive=[]
@@ -265,6 +339,12 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       const {pathname:url,searchParams}=new URL(req.url,'http://'+host)
       // Check the original target too, before URL dot-segment normalization can
       // turn a vendor traversal into a request for a different route.
+      if(url.startsWith('/robot/')){
+        if(req.url.split('?')[0]!==url||url.includes('%'))return send({error:'路径无效'},404)
+        robot??=import('../engines/xunguang/server.js').then(({start})=>start({
+          dir:path.join(dataDir,'vehicles'),embeddedHost:()=>host,resolveBoard:vehicleSnapshot,makeCarrier}))
+        return (await robot).serve(req,res)
+      }
       if(req.url.startsWith('/vendor/three/')||url.startsWith('/vendor/three/')){
         const name=url.slice('/vendor/three/'.length)
         if(req.method!=='GET'||req.url.split('?')[0]!==url||!['three.module.js','three.core.js'].includes(name))
@@ -285,10 +365,18 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
-        const limitMiB=url==='/api/assistant/chat'?.1:url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
+        const limitMiB=url==='/api/assistant/plans'?215:url.startsWith('/api/assistant/')?.1:url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
         for await(const part of req){if((size+=part.length)>limitMiB*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
       }
+      if(req.method==='POST'&&url==='/api/assistant/plans')return await plans.prepare(body,res,send)
+      if(req.method==='POST'&&url==='/api/assistant/position'){
+        try{return send(plans.position(body))}catch(e){if(e.status===409)return send({error:e.message},409);throw e}
+      }
+      if(req.method==='POST'&&url==='/api/assistant/restore-plan'){
+        try{return send(plans.restore(body))}catch(e){if(e.status===409)return send({error:e.message},409);throw e}
+      }
+      if(conversations.handle(req.method,url,searchParams,body,send))return
       if(req.method==='POST'&&url==='/api/assistant/chat')return await chat(body,res,send)
       if(req.method==='POST'&&url==='/api/pcb/run-task'){
         if(!isHarnessAuthorized(req.headers.authorization,pcbHarness.token)||!pcbHarness.projectId)
@@ -347,7 +435,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(localEdit[2]==='preview'){
             const preview=await previewLocalEdit({
               projectId:prior.id,workspace,revision:src.board.revision,source:src,
-              plan:body.plan,scope:body.scope||{},externalRefs:body.externalRefs||null,
+              plan:body.plan,scope:body.scope||{},externalRefs:body.externalRefs||null,withEdaLock:tasks.withEdaLock,
               rules:body.rules||null,expectedImprovement:body.expectedImprovement||null,
               signal:AbortSignal.timeout(120000)
             })
@@ -400,7 +488,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             const dfm=runDfmCheck(board,{bom:readBom(workspace)})
             if(sha256(fs.readFileSync(file))!==fileSha256)throw Error('制造检查期间板图 SHA-256 已变化')
             const verification=recordManufacturingCheck(workspace,board.revision,fileSha256,dfm)
-            return send({...dfm,revision:board.revision,verification})
+            return send({...dfm,revision:board.revision,verification,...(board.deliveryReview.managed?{review:board.deliveryReview}:{})})
           }
           case 'POST enclosure-fit':return send(enclosureFit(workspace,boardFor3D(prior),body,readBom(workspace)))
           case 'GET exports':return send(listExportPacks(workspace))
@@ -411,13 +499,17 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             res.once('close',()=>controller.abort())
             return send(await tasks.withEdaLock(async()=>{
               const {board,text,name,file,sha256:fileSha256}=editable(prior)
-              if(includeNativeGerber||includeStep3D){
-                const review=tasks.list().find(t=>t.workspaceDir===workspace&&t.revision===board.revision)?.result?.report?.preflight
-                if(review?.work.missing.length)throw Error('封装或焊盘数据待核对，暂不可导出原生制造文件')
-              }
+              const review=board.deliveryReview
+              if(body.revision!=null&&body.revision!==board.revision||body.pcbHash!=null&&body.pcbHash!==fileSha256)
+                throw Error('板图已更新，请重新运行 DFM')
+              checkDelivery(review,{includeNativeGerber,includeStep3D})
               if((!board.proof?.verified||board.proof.hash!==fileSha256)&&(includeNativeGerber||includeStep3D)&&name.endsWith('.epcb2'))throw Error('未验证草稿不可导出原生制造文件')
               const projectDir=board.proof?.project?workspaceFile(workspace,board.proof.project):path.basename(path.dirname(file))==='pcb'?path.dirname(path.dirname(file)):undefined
-              const pack=await exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir})
+              const pack=await exportManufacturingPack({workspace,board,text,name,projectDir,bom:readBom(workspace),includeNativeGerber,includeStep3D,signal,dataDir,
+                assertCurrent:()=>{
+                  const now=editable(prior)
+                  if(now.sha256!==fileSha256||now.board.revision!==board.revision)throw Error('导出期间板图已变化')
+                }})
               if(sha256(fs.readFileSync(file))!==fileSha256)throw Error('导出期间板图 SHA-256 已变化')
               const {nativeGerber,step3D,packId,dfm}=pack
               const verification=recordManufacturingCheck(workspace,board.revision,fileSha256,{...dfm,nativeGerber,step3D,packId})
@@ -437,7 +529,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return fs.createReadStream(file).pipe(res)
       }
       switch(req.method+' '+url){
-        case 'GET /api/health':return send({ok:true,version:'0.9.2'})
+        case 'GET /api/health':return send({ok:true,version:'1.0.0-rc.2'})
         case 'GET /api/lessons':return send(listLessons(dataDir))
         case 'POST /api/lessons/revoke':return revokeLesson(dataDir,body)?send({ok:true}):send({error:'该记录已更新或停用'},409)
         case 'GET /api/skills':return send(skills.list())
@@ -497,7 +589,14 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         }
         case 'GET /api/cli/focus':return send(cliFocus&&Date.now()-cliFocus.time<30000?cliFocus:{})
         case 'GET /api/tasks':return send(tasks.list())
+        case 'POST /api/assistant/execute':
         case 'POST /api/tasks':{
+          let staged
+          if(url==='/api/assistant/execute'){
+            try{staged=plans.claim(body)}catch(e){if(e.status===409)return send({error:e.message},409);throw e}
+          }
+          if(staged?.existing)return send(staged.existing)
+          if(staged)body=staged.body
           let planningDraft,planningParent
           if(body.resumePlanning){
             planningParent=body.resumePlanning
@@ -531,7 +630,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           sensitive=collectSensitiveKeys(body,saved)
           if(!planningDraft?.input?.parts?.length||body.profileId||body.peerReview||saved.profiles.some(p=>p.active))
             body=taskOptions(request.localOnly?body:restoreProfile(body,saved),saved,request)
-          const files=await attachments(body.attachments,sensitive)
+          const files=staged?staged.files:await attachments(body.attachments,sensitive)
           const src=prior?latest(prior):boards.get(body.boardId)
           if(prior)body.boardId=src?.board.id
           if(!src&&(body.boardId||!prior&&body.mode==='read'&&!body.attachments?.length))throw Error('请先打开工程')
@@ -541,13 +640,40 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           if(planningParent&&!tasks.claimResume(planningParent))return send({error:'接线断点已在使用'},409)
           let started
           try{
-            started=tasks.start({continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
+            staged?.claim()
+            started=tasks.start({id:staged?.taskId,planVersion:staged?.planVersion,planDigest:staged?.planDigest,continueInWorkspace:continuing,workspaceDir:prior?.workspace,projectId:prior?.id,
             canSteer:body.mode==='design'&&!!body.provider&&!body.componentPlan,
-            prepare:body.mode==='design'?ctx=>prepareEngineering(ctx,body,lookup,{...match,planningDraft,providerStore:taskProviderStore}):undefined,matchedSkills:match.matchedSkills,
+            amend:body.mode==='design'&&!continuing&&!body.componentPlan&&body.provider?async(ctx,note)=>{
+              const moved=movePort(ctx.prepared,note)
+              if(moved){
+                if(ctx.layoutSeal){
+                  const transfer=readLayoutCheckpoint({workspace:ctx.workspace,revisionDir:ctx.revisionDir,sealHash:ctx.layoutSeal,
+                    identity:{taskId:ctx.id,projectId:ctx.projectId,revision:ctx.revision}})
+                  transfer.prepared=moved
+                  ctx.keepTransfer(transfer)
+                }
+                return moved
+              }
+              const prompt=[body.prompt,ctx.note,note].filter(Boolean).join('\n补充要求 ')
+              if(prompt.length>4000)throw Error('需求过长，请合并后重试')
+              const updated=skills.match({design:true,prompt,explicitIds:body.skillIds??body.explicitIds})
+              const isolated=fs.mkdtempSync(path.join(ctx.workspace,'amend-'))
+              try{
+                const candidate=await prepareEngineering({...ctx,note,revisionDir:isolated,recordPlanningCheckpoint:undefined},
+                  {...body,prompt},lookup,{...updated,providerStore:taskProviderStore})
+                if(candidate.backend==='JLCEDA'&&(!body.layoutPolicy||body.layoutPolicy==='balanced'))
+                  candidate.plan.layoutPolicy='compare'
+                if(candidate.backend!==ctx.prepared.backend)throw Error('切换工程格式需要新建任务')
+                for(const part of ctx.prepared.design?.parts||[])if(part.userPlacement)
+                  attachPlacement(candidate.design?.parts.find(p=>p.ref===part.ref),part.userPlacement,candidate.design)
+                return candidate
+              }finally{safeCleanup(isolated)}
+            }:undefined,
+            prepare:body.mode==='design'?ctx=>staged?structuredClone(staged.prepared):prepareEngineering(ctx,body,lookup,{...match,planningDraft,providerStore:taskProviderStore}):undefined,matchedSkills:match.matchedSkills,
             title:body.prompt.slice(0,100),request:body.prompt,reasoningEffort:body.reasoningEffort,boardId:body.boardId,mode:body.mode,scope:body.scope,
             requireApproval:body.requireApproval,source:src,metrics:src&&metrics(src.board),attachments:files},
             async ctx=>{
-              const result=await runEngineeringTask(ctx,src,body,{...match,mcpRegistry,providerStore:taskProviderStore,verifyNative})
+              const result=await runEngineeringTask(ctx,src,body,{...match,mcpRegistry,providerStore:taskProviderStore,verifyNative,layoutTransfer:ctx.reusedTransfer})
               if(result.artifact)result.projectId=ctx.projectId
               return result
             },sensitive)
@@ -555,6 +681,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
             if(planningParent)tasks.finishResume(planningParent,started?.id)
           }
           const {id,done}=started
+          staged?.finish(tasks.get(id))
           if(!request.localOnly&&!body.componentPlan){
             const modelFields=['profileId','provider','baseUrl','apiKey','model','roleRouting','roleConfigs','label']
             taskModelUpdaters.set(id,override=>{
@@ -617,7 +744,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         return send({...result,reviews:reviews.map(({id,size,access,work,routes})=>({id,size,access,missing:work.missing,routes:routes.map(({net,role,minMm,viaCount,narrowTotalMm})=>({net,role,minMm,viaCount,narrowTotalMm}))}))})
       }
       const preview=url.match(/^\/api\/tasks\/([\w-]{6,64})\/candidate\/(L[123])$/)
-      if(preview&&req.method==='GET'){
+      if(preview&&['GET','POST'].includes(req.method)){
         const job=tasks.get(preview[1])
         const comparison=job?.result?.report?.comparison
         const row=comparison?.results.find(r=>r.id===preview[2]&&r.passed)
@@ -630,6 +757,13 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(sha256(text)!==row.sha||evidence.pcbHash!==row.sha||evidence.candidate?.key!==row.key||
           evidence.schHash!==job.result.report.schHash||evidence.candidate.id!==row.id||evidence.candidate.inputHash!==row.inputHash)
           return send({error:'候选文件或报告与本次修订不符'},409)
+        if(req.method==='POST'){
+          const sch=sha256(fs.readFileSync(workspaceFile(dir,'candidates',row.id,'board',candidateSheet)))
+          const candidate=requireCandidate(job,row,evidence,body,sha256(text),sch)
+          if(job.guided||sch!==sha256(fs.readFileSync(workspaceFile(dir,'board',candidateSheet))))
+            return send({error:'原理图已变化或存在手动接管的走线'},409)
+          return send(await revise(project(job.projectId,workspace),{revision:candidate.revision},false,{...candidate,text}))
+        }
         const bom=JSON.parse(fs.readFileSync(workspaceFile(dir,'agent','bom.json'),'utf8'))
         return send({id:row.id,sha:row.sha,scene:buildBoard3DScene(parseBoardText(text,candidateMember),bom)})
       }
@@ -762,7 +896,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
           try{
             if(Object.hasOwn(body,'modelOverride')&&['awaiting_approval','paused'].includes(tasks.get(id).status))
               rollback=taskModelUpdaters.get(id)?.(body.modelOverride)
-            approved=tasks.approve(id,{note:body.note,pinEvidence:body.pinEvidence,changeHash:body.changeHash})
+            approved=tasks.approve(id,{note:body.note,pinEvidence:body.pinEvidence,changeHash:body.changeHash,decline:body.decline===true})
           }finally{if(!approved)rollback?.()}
           if(!approved)return send({error:'当前任务不在等待确认'},409)
           return send({ok:true})
@@ -791,6 +925,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   const saved=reuse&&fs.existsSync(portFile)?Number(fs.readFileSync(portFile,'utf8')):0
   const preferred=Number.isInteger(saved)&&saved>=1024&&saved<=65535?saved:0
   let temporaryOrigin=false
+  server.once('close',()=>{streamPool.close();robot?.then(x=>x.close()).catch(()=>{})})
   const listen=value=>once(server.listen(value,'127.0.0.1'),'listening')
   let bound=false
   for(let attempt=0;attempt<4;attempt++){

@@ -56,7 +56,7 @@ const entries=['server.js','desktop.cjs','scripts/reproduce.py','docs/reproduce.
 for(const [folder,pattern] of [
  ['core',/^[\w-]+\.js$/],['web',/^[\w-]+\.(js|css|html|svg|png|woff2)$/],
  ['cad',/^(?:[\w-]+\.(js|py)|package\.json|requirements\.txt|README\.md)$/],
- ['sim',/^(?:[\w-]+\.py|criteria\.json|README\.md)$/],
+ ['sim',/^(?:[\w-]+\.py|criteria\.json|training\.json|README\.md)$/],
  ['firmware',/^(?:[\w-]+\.(py|c|cs|h|ld|repl)|requirements\.txt|README\.md)$/]
 ]){
  for(const f of readdirSync(join(root,folder)).filter(f=>pattern.test(f)))entries.push(folder+'/'+f)

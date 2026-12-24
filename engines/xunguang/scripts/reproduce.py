@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r"[0-9a-fA-F]{64}")
 RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.I)
 MIB = 1 << 20
+TRAINING_SOURCES = frozenset({
+    'sim/training_course.py', 'sim/training_runner.py', 'sim/training.py', 'sim/training.json',
+    'firmware/race.c', 'firmware/race.h', 'firmware/race_target.c', 'firmware/racebuild.py'
+})
 
 
 def require(ok, code):
@@ -119,14 +123,22 @@ def verify(data):
     return project
 
 
-def known_sources(data, use_sim):
+def known_sources(data, use_sim, legacy=False):
     # Compare, but never import arbitrary modules from a supplied archive.
+    legacy_hash = sha256()
     for folder in (['firmware','sim'] if use_sim else ['firmware']):
         trusted = {folder+'/'+p.name:p for p in (ROOT/folder).iterdir()
                    if p.suffix in ('.py','.json','.ld','.c','.h','.cs')}
         require(trusted, 'LOCAL_SOURCES_MISSING')
-        for name, local in trusted.items():
+        for name, local in sorted(trusted.items()):
+            if legacy and name in TRAINING_SOURCES:
+                continue
             require(data.get(name)==local.read_bytes(), 'SOURCE_MISMATCH')
+            if legacy and folder=='sim' and local.suffix=='.py':
+                # The original simulator hashes its own set of Python modules.
+                legacy_hash.update(local.name.encode())
+                legacy_hash.update(local.read_text(encoding='utf-8').encode())
+    return legacy_hash.hexdigest() if legacy and use_sim else None
 
 
 def scene_requests(mode, data, speed):
@@ -150,10 +162,14 @@ from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 from firmware import build
 payload = json.load(sys.stdin)
-if payload['mode']=='mcu':
+if payload['mode'] in ('mcu','training'):
     import firmware.arm
 build.TOOLS=Path(sys.argv[2])
-if payload.get('wave'):
+if payload['mode']=='training':
+    from sim.training import run
+    payload.pop('mode')
+    result=run(payload,emit=lambda event: None)
+elif payload.get('wave'):
     from firmware.validate import replay
     meta, frames = replay(Path(payload['buildDir']))
     result = dict(**meta, waveforms=frames)
@@ -196,24 +212,79 @@ def strict_inputs(data, project):
         require(all(a[k]==b[k] for a,b in zip(*records) for k in keys), 'PLATFORM_DIFFERS')
 
 
+def sim_inputs(data, project):
+    cfg = {k:project['spec'][k] for k in ('trackMm','wheelMm','probeMm','speedMmS','controlGain')}
+    geom = project.get('cadMetrics')
+    if 'cad/geometry.json' in data:
+        exported = obj(data['cad/geometry.json'])['metrics']
+        require(geom is None or geom == exported, 'CAD_RECORDS_DISAGREE')
+        geom = exported
+    require(geom is not None, 'MISSING_CAD_METRICS')
+    return cfg, geom
+
+
+def training_replay(tmp, data, project):
+    """Rebuild from trusted sources and compare the complete paired record."""
+    cfg, geom = sim_inputs(data, project)
+    saved = obj(data['training/training.json'])
+    require(saved.get('suite')=='full' and saved.get('qualified') is True and
+            saved.get('total')==180 and saved.get('matched')==90 and
+            saved.get('critical')==0 and saved.get('simulationOnly') is True and
+            saved.get('verifiedOnHardware') is False, 'INVALID_TRAINING_RECORD')
+    out = Path(tmp)/'training'
+    current = execute(tmp, dict(mode='training', suite='full', config=cfg,
+                                cadMetrics=geom, outDir=out))
+    require(current.get('ok') is True and current.get('qualified') is True and
+            current.get('matched')==90 and current.get('total')==180, 'TRAINING_FAILED')
+    # Read only the newly built outputs. No archive member is executed or
+    # allowed to determine a file path, a compiler option or a test scenario.
+    for path in (out/'build').iterdir():
+        require(path.read_bytes()==data.get('training/build/'+path.name), 'TRAINING_BUILD_CHANGED')
+    for path in out.glob('*.json'):
+        if path.name!='training.json':
+            require(path.read_bytes()==data.get('training/'+path.name), 'TRAINING_TRACE_CHANGED')
+    regenerated = obj((out/'training.json').read_bytes())
+    canonical = lambda o: json.dumps(o,sort_keys=True,allow_nan=False)
+    require(canonical(saved)==canonical(regenerated), 'TRAINING_REPORT_CHANGED')
+    if 'training' in project.get('steps',{}):
+        entry = project['steps']['training']
+        require(entry.get('ok') is True and entry.get('elf')==current['trainingElf']
+                and entry.get('training')==current, 'TRAINING_INDEX_CHANGED')
+    return dict(rebuilt=True, identicalTrace=True, **{k:current[k] for k in (
+        'qualified','passed','total','matched','critical','trainingElf','rowsHash','rulesHash')})
+
+
 def replay(data, project, options, result):
     if options.strict:
         strict_inputs(data,project)
-    require('build/build.json' in data, 'MISSING_BUILD')
+    has_training = 'training' in project.get('steps',{}) or any(k.startswith('training/') for k in data)
+    training = options.training or (options.strict and has_training)
+    if training:
+        require('training/training.json' in data, 'MISSING_TRAINING_REPORT')
     run_sim = options.algorithm or options.mcu
-    known_sources(data, run_sim)
+    if options.rebuild or run_sim:
+        require('build/build.json' in data, 'MISSING_BUILD')
+    # Only the complete pre-training source layout is eligible. A partial
+    # package or an altered source file does not activate compatibility mode.
+    legacy = not has_training and TRAINING_SOURCES.isdisjoint(data)
+    legacy_hash = known_sources(data, run_sim or training, legacy)
     local = os.environ.get('XG_FW_ROOT')
     require(not local or Path(local).is_absolute(), 'XG_FW_ROOT_MUST_BE_ABSOLUTE')
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(ROOT))
     from firmware import build as fw
-    if options.mcu:
+    if options.mcu or training:
         require((fw.TOOLS/'arm/unicorn').is_dir(), 'UNICORN_REQUIRED')
     require(fw.ZIG.is_file(), 'LOCAL_ZIG_REQUIRED')
     spec = project['spec']
     speed, gain = spec['speedMmS'], spec['controlGain']
     require(type(speed) in (float,int) and type(gain) in (float,int)
             and 120<=speed<=340 and .08<=gain<=.25, 'INVALID_CONTROL_SETTINGS')
+    if training:
+        with TemporaryDirectory(dir=fw.TOOLS, prefix='reproduce-training-') as tmp:
+            result['training'] = training_replay(tmp, data, project)
+        if not options.rebuild and not run_sim:
+            return
     old_build = obj(data['build/build.json'])
     with TemporaryDirectory(dir=fw.TOOLS, prefix='reproduce-') as tmp:
         # The original Windows DLL must remain unloadable from the source bundle.
@@ -229,13 +300,7 @@ def replay(data, project, options, result):
         result.update(rebuilt=True, elf=info['sha256']['follower.elf'], bin=info['sha256']['follower.bin'])
         if not run_sim:
             return
-        cfg = {k:spec[k] for k in ('trackMm','wheelMm','probeMm','speedMmS','controlGain')}
-        geom = project.get('cadMetrics')
-        if 'cad/geometry.json' in data:
-            exported = obj(data['cad/geometry.json'])['metrics']
-            require(geom is None or geom == exported, 'CAD_RECORDS_DISAGREE')
-            geom = exported
-        require(geom is not None, 'MISSING_CAD_METRICS')
+        cfg, geom = sim_inputs(data, project)
         if options.strict:
             wave = execute(tmp, dict(mode='mcu',wave=True,buildDir=target))
             require(wave==obj(data['wave/waveforms.json']) and wave['ok'], 'WAVEFORM_CHANGED')
@@ -259,8 +324,9 @@ def replay(data, project, options, result):
                             'SAVED_TRACE_CHANGED')
                     item['comparedFrames']=len(report['frames'])
                 if old is not None:
-                    keys = ('ok','mode','suite','config','rulesHash','sourceHash','firmwareId','cad')
-                    require(all(old[k]==report[k] for k in keys), 'REPORT_INPUT_OR_STATUS_CHANGED')
+                    keys = ('ok','mode','suite','config','rulesHash','firmwareId','cad')
+                    require(old['sourceHash']==(legacy_hash or report['sourceHash']) and
+                            all(old[k]==report[k] for k in keys), 'REPORT_INPUT_OR_STATUS_CHANGED')
                     rows = report['rows']
                     recorded = old['rows']
                     require(len(recorded)==len(rows), 'ROW_COUNT_CHANGED')
@@ -285,7 +351,8 @@ def main():
     parser.add_argument('--rebuild', action='store_true', help='fresh local cross-compilation')
     parser.add_argument('--algorithm', action='store_true', help='rebuild and run native suite')
     parser.add_argument('--mcu', action='store_true', help='rebuild and run virtual firmware')
-    parser.add_argument('--strict', action='store_true', help='require both full suites, live traces, negative controls and PWM playback')
+    parser.add_argument('--training', action='store_true', help='require and replay the paired optical training suite')
+    parser.add_argument('--strict', action='store_true', help='require both full suites, live traces, negative controls, PWM playback and any included optical training')
     options = parser.parse_args()
     if options.strict:
         options.algorithm = options.mcu = True
@@ -294,7 +361,7 @@ def main():
         data, digest = snapshot(options.bundle, options.sha256)
         project = verify(data)
         result.update(integrity=True, zipSha256=digest, checkedFiles=len(data)-1)
-        if options.rebuild or options.algorithm or options.mcu:
+        if options.rebuild or options.algorithm or options.mcu or options.training:
             replay(data,project,options,result)
         result['ok'] = True
     except Exception as exc:

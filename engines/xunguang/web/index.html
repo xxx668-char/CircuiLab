@@ -5,7 +5,7 @@
 <section><h1>今天想做什么机器人？</h1><p>从光电循迹小车开始，设计结构、编写固件，在虚拟赛道上验证。</p><div id="linkStart" hidden></div><div id="composerSlot"></div><div id="answer" role="status"></div><div id="last"></div></section></div></main>
 <main id="desk" hidden>
 <section id="work">
-<nav><button data-tab="vehicle" id="vehicleTab" hidden>整机</button><button data-tab="model" class="on">机械装配</button><button data-tab="sim">仿真验证</button><button data-tab="telemetry" id="telemetryTab" hidden>日志与规则</button><button data-tab="guide">指导书</button><span class="fill"></span><button id="focus" title="显示或收起工程助手">◧</button></nav>
+<nav><button data-tab="vehicle" id="vehicleTab" hidden>整机</button><button data-tab="model" class="on">机械装配</button><button data-tab="sim">仿真验证</button><button data-tab="telemetry" id="telemetryTab" hidden>日志与规则</button><button data-tab="guide">制作指导书</button><span class="fill"></span><button id="focus" title="显示或收起工程助手">◧</button></nav>
 <div id="vehicle" class="pane" hidden></div><div id="telemetry" class="pane" hidden></div>
 <div id="board" class="pane">
 <div id="viewer"></div>
@@ -24,7 +24,7 @@
 </main>
 <form id="composer">
 <textarea id="prompt" maxlength="2600" rows="3" placeholder="描述你的目标、预算和制作条件…" aria-label="输入需求"></textarea>
-<div class="tools"><label class="file" title="添加文字需求（txt、md）">＋<input id="file" hidden type="file" accept=".txt,.md"></label><select id="provider" aria-label="规划方式"><option value="local">本地规则</option><option value="codex">Codex CLI</option><option value="agy">Gemini Neon</option><option value="api">兼容 API</option></select><select id="auto" aria-label="执行模式"><option value="yes">自动验证</option><option value="no">仅规划</option></select><span class="fill"></span><button type="submit" id="send" class="accent" aria-label="发送">↑</button></div></form>
+<div class="tools"><label class="file" title="添加文字需求（txt、md）">＋<input id="file" hidden type="file" accept=".txt,.md"></label><select id="provider" aria-label="规划方式"><option value="local">本地规则</option><option value="codex">Codex CLI</option><option value="agy">Gemini CLI</option><option value="api">兼容 API</option></select><select id="auto" aria-label="执行模式"><option value="yes">自动验证</option><option value="no">仅规划</option></select><span class="fill"></span><button type="submit" id="send" class="accent" aria-label="发送">↑</button></div></form>
 <dialog id="modal"><form method="dialog"><h2 id="dialogTitle"></h2><span class="fill"></span><button id="close" aria-label="关闭">×</button></form><div id="body"></div></dialog>
 <div id="busy" hidden><span id="progress"></span><button id="stop">停止</button></div><output id="toast" hidden></output>
 <script type="module" src="app.js"></script></body></html>

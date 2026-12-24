@@ -71,7 +71,10 @@ async function launch(){
     return files.filePaths[0]
   })
   await win.loadURL(runtime.url)
-  if(!smoke){win.show();return}
+  if(!smoke){
+    if(process.argv.includes('--vehicle'))await web.executeJavaScript("document.querySelector('[data-nav=robot]')?.click()")
+    win.show();return
+  }
   const info=await web.executeJavaScript('('+async function(){
     async function waitFor(fn){
       for(let i=0;i<160;i++){
@@ -86,10 +89,19 @@ async function launch(){
     if(!(await window.circuilab.openPath(config.projectsRoot)).headless)throw Error('测试目录验证失败')
     get('#fixture').click()
     await waitFor(()=>get('#metrics').textContent.includes('150 器件')&&get('#lod').textContent)
-    return {sandbox:typeof require==='undefined'&&typeof process==='undefined',bridge:Object.isFrozen(window.circuilab)&&typeof window.circuilab.openProject==='function',
-      title:document.title,metrics:get('#metrics').textContent,lod:get('#pcbCanvas').getLodLevel()}
+    const metrics=get('#metrics').textContent,lod=get('#pcbCanvas').getLodLevel()
+    get('[data-nav=robot]').click()
+    const car=s=>get('#robotFrame')?.contentDocument?.querySelector(s)
+    await waitFor(()=>car('#vehicleTab')?.hidden===false&&car('#prompt'))
+    car('#provider').value='local';car('#auto').value='no'
+    car('#prompt').value='设计一辆五路光电循迹小车，预算 380 元'
+    car('#composer').requestSubmit()
+    await waitFor(()=>car('#executeMission')&&car('#busy').hidden)
+    const vehicle=car('#vehicle').textContent.includes('288')&&car('#versions').value==='1'
+    return {vehicle,sandbox:typeof require==='undefined'&&typeof process==='undefined',bridge:Object.isFrozen(window.circuilab)&&typeof window.circuilab.openProject==='function',
+      title:document.title,metrics,lod}
   }+')()')
-  const ok=info.sandbox&&info.bridge&&info.title==='CircuiLab'&&!pageErrors.length
+  const ok=info.vehicle&&info.sandbox&&info.bridge&&info.title==='CircuiLab'&&!pageErrors.length
   console.log('CIRCUILAB_SMOKE_JSON:'+JSON.stringify({...info,packed:app.isPackaged,ok,pageErrors}))
   app.quit()
 }

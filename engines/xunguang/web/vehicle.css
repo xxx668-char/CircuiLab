@@ -23,3 +23,20 @@
 #work nav{overflow-x:auto;scrollbar-width:thin}
 #work nav button{flex-shrink:0}
 @media(max-width:950px){.car-layout{padding:12px}.car-layout td,.car-layout th{padding:6px 3px;font-size:12px}.car-bind select{max-width:100%}#work nav button{font-size:12px;padding:4px 6px}}
+.mission{padding:16px;border-radius:14px;border:1px solid var(--line);margin:14px 0 18px;background:var(--soft)}
+.mission-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px}
+.mission-top:first-child{margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.mission-top strong{font-size:17px}
+.mission-top p{margin:1px 0}
+.mission-list{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(192px,1fr));gap:6px 20px;padding:0;margin:8px 0 0}
+.mission-list li{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:7px;font-size:13px;padding:5px 0}
+.mission-list li:before{content:'';width:8px;height:8px;border:1px solid var(--sub);border-radius:50%}
+.mission-list b{color:var(--sub);font-weight:500;font-size:12px}
+.mission-list .passed:before,.mission-list .running:before{background:var(--accent);border-color:var(--accent)}
+.mission-list .passed b,.mission-list .running b{color:var(--accent)}
+.mission-list .running:before{box-shadow:0 0 0 4px var(--line)}
+.mission-list li:is(.failed,.stale) b,.mission-list small{color:var(--yellow)}
+.mission-list small{grid-column:2/-1;overflow-wrap:anywhere}
+#raceProgress:not(:empty){display:block;margin:8px 0 0;font-weight:600;color:var(--accent)}
+@media(max-width:900px){.mission-list{grid-template-columns:1fr 1fr;gap:0 10px}.mission-list li{font-size:12px;gap:4px}.mission{padding:10px}}
+@media(max-width:460px){.mission-list{grid-template-columns:1fr}}

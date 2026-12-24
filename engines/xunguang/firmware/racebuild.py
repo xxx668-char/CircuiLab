@@ -1,6 +1,5 @@
 """Rebuild trusted host and ARM training controllers from the same fixed-point source."""
 import ctypes as ct
-import json
 from math import pi
 import os
 from pathlib import Path
@@ -55,6 +54,9 @@ def compile_training(directory, config):
             unit+'.c','-o',unit+'.o')
     zig('ld.lld','-T','f407.ld','race.o','race_target.o','-o','race.elf')
     zig('objcopy','-O','binary','race.elf','race.bin')
+    # The report directory is exported. Do not ship compiler intermediates.
+    for name in ('race.lib','host.obj','race.o','race_target.o'):
+        (root/name).unlink(missing_ok=True)
     source = hashes(SRC,SOURCES)
     if hashes(root,SOURCES) != source:
         raise RuntimeError('TRAINING_SOURCE_CHANGED')

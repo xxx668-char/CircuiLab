@@ -55,24 +55,36 @@ export async function runCanvasHandoff({url,root,taskId,guide,editor}){
       const k=Math.min(1660*width/1800/editor.width,1010*height/1170/editor.height)
       return [left+width/2+u*k,top+height/2-v*k]
     }
-    const [cx,cy]=await project(0,0)
-    const [tx,ty]=await project(x,y)
     // Pan using the real pointer, then zoom around the centred escape point.
-    await page.mouse.move(cx,cy)
-    await page.mouse.down({button:'right'})
-    await page.mouse.move(2*cx-tx,2*cy-ty,{steps:4})
-    await page.mouse.up({button:'right'})
-    await settle()
-    for(let i=0;i<9;i++)await panel.locator('[data-plus]').click()
-    await settle()
+    const focus=async (u,v)=>{
+      const [cx,cy]=await project(0,0)
+      const [tx,ty]=await project(u,v)
+      await page.mouse.move(cx,cy)
+      await page.mouse.down({button:'right'})
+      await page.mouse.move(2*cx-tx,2*cy-ty,{steps:4})
+      await page.mouse.up({button:'right'})
+      await settle()
+      for(let i=0;i<9;i++)await panel.locator('[data-plus]').click()
+      await settle()
+    }
+    await focus(x,y)
     assert.deepEqual(await canvas.evaluate(c=>[c.width,c.height]),[cw,ch])
     if(via){
       await page.mouse.move(...await project(x,y))
       await page.keyboard.press('v')
       assert.equal(await control('start-layer').textContent(),'底层')
     }else await page.mouse.click(...await project(x,y))
-    await page.keyboard.press('b')
     const z=guide.zone
+    // A valid corridor can be far from the source pad. Recenter before
+    // pressing B so the drag lands on the board, never outside the viewport.
+    const rect=await canvas.boundingBox()
+    const visible=([u,v])=>u>rect.x+20&&u<rect.x+rect.width-20&&v>rect.y+60&&v<rect.y+rect.height-20
+    if(!visible(await project(z.x1,z.y1))||!visible(await project(z.x2,z.y2))){
+      await panel.locator('[data-fit]').click()
+      await settle()
+      await focus((z.x1+z.x2)/2,(z.y1+z.y2)/2)
+    }
+    await page.keyboard.press('b')
     await control('mode').waitFor()
     assert.equal(await control('mode').inputValue(),z.mode)
     await control('layer').selectOption(String(z.layer))

@@ -4,15 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeCleanup } from '../core/runtime/project-store.js';
-import { buildCarrier, carrierDesign, inspectCarrier } from '../core/eda/vehicle-carrier.js';
+import { buildCarrier, carrierDesign, inspectCarrier, reviewCarrierChecks } from '../core/eda/vehicle-carrier.js';
 
 const order = ['3V3', 'GND', 'S1', 'S2', 'S3', 'S4', 'S5'];
 function fixture() {
-  const components = [{ ref: 'J1' }, { ref: 'J2' }];
+  const components = ['J1','J2'].map(ref => ({ ref, part: 'C2932700', layer: 'TOP' }));
   return {
-    components,
+    width: 22, height: 13, layers: ['TOP','BOTTOM'], components,
     pads: components.flatMap(({ ref }, i) => order.map((net, j) => ({
-      ref, net, num: j + 1, x: 2.54 * j, y: 7.62 * i, drill: 1, plated: true,
+      ref, net, num: j + 1, x: 3.38 + 2.54 * j, y: 2.69 + 7.62 * i,
+      drill: 1.1, plated: true, layer: 'ALL',
     }))),
   };
 }
@@ -39,11 +40,30 @@ test('carrier rejects miswired, unplated, missing, duplicated and misaligned hea
     b => { b.pads.slice(7).forEach(p => { p.x = 15.24 - p.x; }); },
     b => { b.pads.slice(7).forEach(p => { p.y -= 2.54; }); },
     b => { b.components.push({ ref: 'U1' }); },
+    b => { b.components[1].part = 'C123'; },
+    b => { b.components[0].layer = 'BOTTOM'; },
+    b => { b.layers[1] = 'INNER_1'; },
+    b => { b.width = 23; },
+    b => { b.pads[0].drill = 0.8; },
+    b => { b.pads[2].layer = 'TOP'; },
+    b => { b.pads.forEach(p => { p.x = 22 - p.x; }); },
+    b => { b.pads.forEach(p => { p.y = 13 - p.y; }); },
   ]) {
     const board = fixture();
     change(board);
     assert.equal(inspectCarrier(board).ok, false);
   }
+});
+
+test('a local ERC pass never substitutes for absent native checks', () => {
+  const report = { ercPassed: true, ercErrorCount: 0, passed: true, readback: true,
+    drcCount: 0, ratlineCount: 0, geometry: { opens: 0 } };
+  const erc = { ok: true, errors: [] };
+  assert.deepEqual(reviewCarrierChecks(report, erc), []);
+  for (const change of [{ercPassed:null, ercErrorCount:null}, {ercPassed:false}, {ercErrorCount:1},
+    {readback:false}, {drcCount:1}, {ratlineCount:1}, {geometry:{}}, {passed:false}])
+    assert.ok(reviewCarrierChecks({...report,...change}, erc).length);
+  assert.ok(reviewCarrierChecks(report, {ok:true,errors:['short']}).length);
 });
 
 test('carrier refuses populated workspaces and cancellation before touching EDA', async () => {
@@ -57,6 +77,12 @@ test('carrier refuses populated workspaces and cancellation before touching EDA'
     await assert.rejects(buildCarrier({ workspace }), /空目录/);
     assert.deepEqual(fs.readdirSync(workspace), ['board.txt']);
     assert.equal(fs.readFileSync(path.join(workspace, 'board.txt'), 'utf8'), 'original');
+    const target = path.join(workspace, 'protected');
+    const alias = path.join(workspace, 'alias');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(buildCarrier({ workspace: path.join(alias, 'new', 'board') }), /链接/);
+    assert.deepEqual(fs.readdirSync(target), []);
   } finally {
     safeCleanup(workspace);
   }

@@ -39,7 +39,7 @@ function page(){
   $('pending').innerHTML=esc(pending.reason+'\n'+pending.labels.join('，'))+'<div><button id="accept" class="accent">应用到新版</button><button id="decline">保留原版</button></div>'
   $('accept').onclick=()=>send({action:'approve',auto:$('auto').value==='yes'});$('decline').onclick=()=>send({action:'discard'})
  }
- $('run').textContent=project.status==='interrupted'?'继续检查':'运行检查'
+ $('run').textContent=project.status==='interrupted'?'继续检查':embedded&&project.plan?.standard?'执行整车检查':'运行检查'
  checkLabels()
  connection?.render()
  telemetry?.refresh()
@@ -51,7 +51,7 @@ function rebuildScene(){
  $('explode').classList.remove('on')
  scene=drawModel($(project?'viewer':'hero'),rev()?.spec||{wheelMm:60,trackMm:120,probeMm:50},p=>{
   $('object').textContent=p?p.name+'　'+p.size.join(' × ')+' mm':''
- })
+ },rev()?.integration?.datum)
  $('explode').disabled=!!scene.fallback
  $('fit').disabled=!!scene.fallback
  $('board').querySelector('.hint').textContent=scene.fallback?'无法启用 WebGL，显示平面预览':'拖动旋转 · 滚轮缩放 · 点击检查零件'
@@ -91,7 +91,7 @@ document.addEventListener('click',async e=>{
   const tag=++session
   $('modal').close()
   const next=await get('project?id='+id)
-  if(tag===session){$('prompt').value='';active(next);tab('model')}
+  if(tag===session){$('prompt').value='';active(next);tab(embedded?'vehicle':'model')}
  }
  const part=e.target.closest('[data-part]')?.dataset.part
  if(part&&project){tab('model');scene.pick(part)}
@@ -156,12 +156,12 @@ $('stop').onclick=async()=>{
 }
 async function send(data){
  if(task)return notify('当前任务运行中，可阅读其他项目或停止任务。')
- const tag=session,key=crypto.randomUUID(),body={key,id:project?.id,head:project?.head,...data}
+ const tag=session,key=crypto.randomUUID(),body={key,id:project?.id,head:project?.head,token:project?.plan?.token,...data}
  const download=data.action==='export'
  task={key};$('busy').hidden=false;$('progress').textContent=download?'正在校验文件与生成指导书…':'正在处理…';$('send').disabled=true
  let failed=false
  const handle=e=>{
-  if(tag===session&&e.type==='progress')connection?.progress(e)
+  if(tag===session&&['progress','stage','check'].includes(e.type))connection?.progress(e)
   if(e.type==='stage'||e.type==='progress'||e.type==='text')$('progress').textContent=e.title??e.value??('验证 '+e.done+' / '+e.total)
   if(tag!==session)return
   if(e.type==='project'){if(!project)tab(embedded?'vehicle':'model',false);active(e.project)}
@@ -191,8 +191,10 @@ async function send(data){
  }catch(e){failed=true;notify(e.message)}
  finally{
   task=null;$('busy').hidden=true;$('send').disabled=false;race.finish()
+  if(session===tag){connection?.render();if(!failed&&data.mode==='auto'&&embedded&&view==='sim')tab('vehicle')}
   if(failed&&data.text&&session===tag&&!$('prompt').value)$('prompt').value=data.text
  }
+ return !failed&&session===tag
 }
 $('file').onchange=async e=>{
  const f=e.target.files[0];if(!f)return
@@ -214,10 +216,11 @@ $('composer').onsubmit=e=>{
 }
 window.addEventListener('unhandledrejection',e=>notify(e.reason?.message||'页面操作失败'))
 if(embedded){
+  document.querySelector('[data-tab=guide]').textContent='指导书'
   const {installVehicle}=await import('./vehicle.js')
   connection=installVehicle({$: $,esc,send,notify,theme,tab,home,project:()=>project,busy:()=>!!task})
   const {installTelemetry}=await import('./telemetry.js')
-  telemetry=installTelemetry({project:()=>project,notify})
+  telemetry=installTelemetry({project:()=>project,notify,onRules:()=>connection?.render()})
   $('vehicleTab').hidden=$('telemetryTab').hidden=false
   $('auto').value='no'
 }

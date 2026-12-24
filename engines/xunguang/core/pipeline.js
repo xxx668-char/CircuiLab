@@ -1,3 +1,4 @@
+import {sequence,qualifiedTraining} from './mission.js'
 import {spawn} from 'node:child_process'
 import fs from 'node:fs'
 import {join} from 'node:path'
@@ -41,7 +42,12 @@ function sourceHash(name){
 }
 export function check(store,p,report){
  if(!report?.path)return false
- if(report.ok&&report.name!=='cad'&&report.name!=='build'&&report.elf!==version(p).steps.build?.elf)return false
+ if(report.ok&&report.name==='training'){
+  try{
+   if(!qualifiedTraining(report.training)||report.training.trainingElf!==hash(fs.readFileSync(store.folder(p,report.path,'build','race.elf'))))return false
+  }catch{return false}
+ }
+ if(report.ok&&report.name!=='training'&&report.name!=='cad'&&report.name!=='build'&&report.elf!==version(p).steps.build?.elf)return false
  try{
   return digest(catalog(store.folder(p,report.path)))===report.checksum&&sourceHash(report.name)===report.source
  }catch{return false}
@@ -52,9 +58,10 @@ export function inspectStored(store,p){
 }
 export async function pipeline(store,p,opts,emit,signal){
  const {mode='auto',track='s'}=opts
+ const bulk=mode==='auto'||mode==='vehicle'
  const v=version(p),s=v.spec
- if(!['straight','s','circle'].includes(track)||!Object.hasOwn(titles,mode)&&mode!=='auto')throw Error('未知试验')
- const tasks=mode==='auto'?['cad','build','single',...(s.speedMmS===250?['full']:[]),'faults','wave','mcu',...(s.speedMmS===250?['mcuFull']:[]),'mcuFaults']:mode==='cad'?['cad']:Array.from(new Set(['build',...(mode.startsWith('mcu')?['wave']:[]),mode]))
+ if(!['straight','s','circle'].includes(track)||!Object.hasOwn(titles,mode)&&!bulk)throw Error('未知试验')
+ const tasks=bulk?sequence(s,mode==='vehicle'):mode==='cad'?['cad']:Array.from(new Set(['build',...(mode.startsWith('mcu')?['wave']:[]),mode]))
  if(opts.rebuild)for(const key of Object.keys(v.steps)){
   if(!check(store,p,v.steps[key]))delete v.steps[key]
  }
@@ -70,9 +77,10 @@ export async function pipeline(store,p,opts,emit,signal){
  let failed=false
  for(const name of tasks){
   signal.throwIfAborted()
+  opts.validate?.()
   if(name!=='cad'&&name!=='build'&&!v.steps.build?.ok)continue
   if(name.startsWith('mcu')&&!v.steps.wave?.ok)continue
-  if(prior[name]?.ok&&!opts.rebuild&&(mode==='auto'||name==='build'&&mode!=='build')&&(!['single','mcu'].includes(name)||prior[name].track===track)){
+  if(prior[name]?.ok&&!opts.rebuild&&(bulk||name==='build'&&mode!=='build')&&(!['single','mcu'].includes(name)||prior[name].track===track)){
    emit({type:'stage',name,title:titles[name]+' · 已核验断点'});continue
   }
   const rel='runs/'+randomUUID(),dir=store.folder(p,rel)
@@ -83,14 +91,15 @@ export async function pipeline(store,p,opts,emit,signal){
   let details={},ok=false
   try{
    if(name==='cad'){
-    const data=await exportCad(cadParams(s),dir,{signal:timeout})
+    const data=await exportCad(cadParams(s),dir,{signal:timeout,carrier:v.integration?.datum})
     if(!data.ok)throw Error(data.code||'CAD 校验未通过')
-    ok=true;details={count:data.files.length,checks:data.checks?.length}
+    ok=true;details={count:data.files.length,checks:data.checks?.length,readback:data.checks.find(t=>t.id==='step'),carrier:!!v.integration?.datum}
    }else if(name==='build'){
     let meta
     await python(['firmware.build','--out',dir,'--speed',String(s.speedMmS/1000),'--gain',String(s.controlGain)],{},timeout,e=>{meta=e})
+    if(v.integration?.mapping.ok&&v.integration.mapping.channels.some((c,n)=>c.gpio!==meta?.pins?.sensors?.[n]))throw Error('参考引脚与目标固件不符')
     if(!meta?.sha256?.['follower.elf']||!meta?.sha256?.['follower.bin'])throw Error('目标板文件不完整')
-    ok=true;details={elf:meta.sha256['follower.elf'],compiler:meta.compiler,pins:meta.pins}
+    ok=true;details={bin:meta.sha256['follower.bin'],elf:meta.sha256['follower.elf'],compiler:meta.compiler,pins:meta.pins}
    }else if(name==='training'){
     let result
     const {wheelMm,trackMm,probeMm,speedMmS,controlGain}=s
@@ -99,8 +108,9 @@ export async function pipeline(store,p,opts,emit,signal){
       if(e.type==='stage'||e.type==='progress')emit(e)
     })
     if(!result||result.total!==180)throw Error('竞赛训练未完成全部工况')
-    ok=result.ok===true
-    details={training:result,elf:v.steps.build.elf}
+    if(hash(fs.readFileSync(join(dir,'build','race.elf')))!==result.trainingElf)throw Error('训练固件校验不符')
+    ok=qualifiedTraining(result)
+    details={training:result,elf:result.trainingElf,...(!ok?{fault:s.speedMmS===250?'训练未满足判定要求':'非标准速度，仅作探索'}:{})}
    }else if(name==='wave'){
     fs.mkdirSync(dir)
     let wave
@@ -155,6 +165,7 @@ export async function pipeline(store,p,opts,emit,signal){
    signal.throwIfAborted()
    v.steps[name]={name,ok:false,rev:p.head,error:clean(error.message),ms:Date.now()-start}
   }
+  opts.validate?.()
   if(!v.steps[name].ok)failed=true
   store.save(p,name)
   emit({type:'check',report:v.steps[name]})

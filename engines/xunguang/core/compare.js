@@ -36,6 +36,7 @@ export function recall(p,store){
  const found=[]
  for(let i=p.versions.length-1;i>=0&&found.length<3;i--){
   const v=p.versions[i],other={...p,head:i+1}
+  if(current.integration?.board.sha256!==v.integration?.board.sha256)continue
   if(diff(current.spec,v.spec).filter(k=>k!=='budget'&&k!=='noPrinter').some(k=>k!=='controlGain'))continue
   if(!complete(other,store)||found.some(item=>item.gain===v.spec.controlGain))continue
   const s=v.steps.mcuFull

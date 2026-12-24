@@ -13,6 +13,8 @@
     "test": "node --test test/*.test.js",
     "test:studio": "node --test test/studio-ui.mjs test/home-dialog.mjs test/sessions-ui.mjs test/plans-ui.mjs",
     "test:ui": "node --test test/ui-e2e.mjs",
+    "test:vehicle-ui": "node scripts/robot-ui.mjs",
+    "test:vehicle": "node scripts/robot-accept.mjs",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "desktop:start": "electron desktop/main.mjs",
     "desktop:pack": "node scripts/pack-desktop.mjs"

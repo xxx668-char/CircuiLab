@@ -15,7 +15,7 @@ async function pdf(html){
   return await page.pdf({format:'A4',preferCSSPageSize:true,printBackground:true})
  }finally{await browser.close()}
 }
-export async function deliver(store,p,printPDF=pdf,signal){
+export async function deliver(store,p,printPDF=pdf,signal,boardFiles={}){
  const v=version(p)
  const {printable}=await import('./guide.js')
  const entries={}
@@ -40,6 +40,15 @@ export async function deliver(store,p,printPDF=pdf,signal){
   steps:Object.fromEntries(Object.entries(v.steps).map(([k,{path,...data}])=>[k,data]))}
  add('project.json',snapshot)
  add('vehicle.json',vehicleReport(p))
+ if(p.plan)add('mission.json',p.plan)
+ if(v.integration?.native){
+   const proof=v.integration.native
+   for(const [file,sha] of [['pcb/PCB1.epcb2',proof.pcbHash],['sch/Schematic1/P1.esch2',proof.schHash]]){
+     const data=boardFiles[file]
+     if(!data||hash(data)!==sha)throw Error('转接板快照校验失败')
+     add('carrier/'+file,data)
+   }
+ }
  if(fs.existsSync(join(root,'core','telemetry.js'))){
    const {rulesSummary}=await import('./telemetry.js')
    add('rules-review.json',rulesSummary(store,p))

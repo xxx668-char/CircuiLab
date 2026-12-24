@@ -19,12 +19,12 @@ function page(n,title,revision,content){
  </section>`
 }
 
-const paths={
+const paths={training:'training/training.json',
  cad:'cad/checks.json',build:'build/build.json',single:'single/trace.json',
  full:'full/report.json',faults:'faults/report.json',wave:'wave/waveforms.json',
  mcu:'mcu/trace.json',mcuFull:'mcuFull/report.json',mcuFaults:'mcuFaults/report.json',tune:'tune/report.json'
 }
-const names={cad:'装配与 STEP 回读',build:'目标板双构建',single:'桌面试跑',full:'桌面验收',faults:'桌面故障注入',wave:'固件波形回放',mcu:'固件试跑',mcuFull:'固件验收',mcuFaults:'固件故障注入',tune:'增益比较'}
+const names={training:'拓展训练 · 双端',cad:'装配与 STEP 回读',build:'目标板双构建',single:'桌面试跑',full:'桌面验收',faults:'桌面故障注入',wave:'固件波形回放',mcu:'固件试跑',mcuFull:'固件验收',mcuFaults:'固件故障注入',tune:'增益比较'}
 const built = (project,steps) => project.status!=='stale'&&steps.build?.ok===true&&/^[0-9a-f]{64}$/i.test(steps.build.elf)
 function checkRows(project,v){
  const labels = {straight:'直线',circle:'圆环',s:'S 弯'}
@@ -34,6 +34,7 @@ function checkRows(project,v){
    if(!rec)return [name,old?'待复测':'未运行','—']
    if(project.status==='stale')return [name,'需重新验证','校验不符']
    if(rec.ok!==true)return [name,'未通过',rec.path?paths[key]:'请查看工具记录']
+   if(key==='training')return [name,'匹配 '+rec.training?.matched+'/90 对',paths[key]]
    if(key!=='cad'&&(!built(project,v.steps)||rec.elf!==v.steps.build.elf))return [name,'待复测','目标固件记录不符']
    let text='通过'
    if(key==='single'||key==='mcu')text+=' · '+(labels[rec.track]||'单次')
@@ -118,6 +119,7 @@ export function guide(p){
  add('接线与电源核对',`
    <p class="guide-intro">信号路径示意。电源、保护和连接器编号须按所选实物另行核对。</p>
    ${connectionMap()}
+   ${v.integration?warn('关联板 '+esc(v.integration.board.sha256.slice(0,12))+' · '+(p.boardStale?'快照已失效':v.integration.mapping.ok?'五路端点一致，实物待测':'接口未确认，仅供参考')+'。'+(p.physical&&p.physical.sha256!==v.integration.board.sha256?'设计与实板记录不同。':'')+'参考控制器不得据此直接接线。'):''}
    ${hasFirmware&&namesMatch?'':warn('当前版尚无一致的引脚构建记录。下图表只描述参考源码，暂不按图接线。')}
    ${table(['模块信号','主控端','用途'],[
     ['探头 1 至 5',pins.sensors.join(' / '),'从车体左侧到右侧，黑线为低电平'],

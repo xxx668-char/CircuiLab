@@ -7,7 +7,7 @@ export function providerFailure(which,raw,status){
  const label=({codex:'Codex CLI',agy:'Gemini CLI',api:'模型 API'})[which]||'模型'
  const reason=/location is not supported|user location|unsupported.country|地区限制/i.test(raw)?'当前地区无法使用此服务'
   :/insufficient[_ ](?:user[_ ])?quota|quota exhausted|insufficient.balance|额度不足|余额不足/i.test(raw)?'可用额度不足，请检查账户余额或配额'
-  :/model_not_found|model.*(?:not supported|not available|does not exist)|unsupported model/i.test(raw)?'账号不支持当前型号，请检查模型权限或型号'
+  :/model_not_found|model[^\n]{0,100}(?:not supported|not available|does not exist)|unsupported model/i.test(raw)?'账号不支持当前型号，请检查模型权限或型号'
   :status===401||/unauthorized|authentication_failed|invalid.api.key/i.test(raw)?'身份验证失败，请检查登录或凭据'
   :status===429||/rate.limit/i.test(raw)?'请求频率受限，请稍后重试'
   :status===403?'服务拒绝访问，请核对权限':'未返回可用答复，请检查服务和连接'
@@ -30,7 +30,7 @@ export function parseReply(v) {
 }
 function cli(which,input,{cwd,signal,onText}){
  const cod=which==='codex'
- const args=cod?['exec','-m',process.env.XG_CODEX_MODEL||'gpt-6.3-astra','--ignore-user-config','--skip-git-repo-check','--ephemeral','--sandbox','read-only','-c','model_reasoning_effort="low"','-c','mcp_servers={}','--json','-']:['--no-server','--mode','plan','--sandbox','--model','gemini-4-neon-medium','--effort','medium','--print-timeout','95s','--print',input]
+ const args=cod?['exec',...(process.env.XG_CODEX_MODEL?['-m',process.env.XG_CODEX_MODEL]:[]),'--ignore-user-config','--ignore-rules','--skip-git-repo-check','--ephemeral','--sandbox','read-only','-c','model_reasoning_effort="low"','-c','mcp_servers={}','--json','-']:['--no-server','--mode','plan','--sandbox','--disable-slash-commands','--model',process.env.XG_AGY_MODEL||'gemini-helium-low','--print-timeout','95s','--print',input]
  return new Promise((resolve,reject)=>{
   signal.throwIfAborted()
   const p=spawn(cliPath(which),args,{cwd,windowsHide:true,env:envForChild(),stdio:'pipe'})
@@ -45,7 +45,12 @@ function cli(which,input,{cwd,signal,onText}){
   p.on('close',code=>{
    signal.removeEventListener('abort',abort)
    if(signal.aborted)return reject(signal.reason)
-   if(code)return reject(Error(providerFailure(which,error+out)))
+   if(code){
+    const events=out.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}})
+    const cause=events.findLast(e=>e.type==='turn.failed'||e.type==='error')
+    const diagnostic=cause?.error?.message||cause?.message||error
+    return reject(Error(providerFailure(which,diagnostic)))
+   }
    let usage=null
    if(cod){
     const events=out.split(/\r?\n/).flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}})
@@ -85,13 +90,13 @@ async function api(input,{signal,onText}){
  }
  return {out,usage}
 }
-export async function propose(which,text,spec,{cwd,signal=new AbortController().signal,emit=()=>{},history=[]}){
+export async function propose(which,text,spec,{cwd,signal=new AbortController().signal,emit=()=>{},history=[],context=null}){
  if(!['codex','agy','api'].includes(which))throw Error('未知模型')
  mkdirSync(cwd,{recursive:true})
  const start=performance.now()
  let first=null
  const onText=s=>{first??=Math.round(performance.now()-start);const m=/"reply"\s*:\s*"([^"\\]*)/.exec(s);if(m?.[1])emit({type:'text',value:clean(m[1])})}
- const input=rules+'\n工程和最近对话 '+JSON.stringify({spec,history:history.slice(-4).map(s=>clean(s).slice(0,280))})+'\n本轮输入 '+JSON.stringify(clean(text))
+ const input=rules+'\n工程和最近对话 '+JSON.stringify({spec,context,history:history.slice(-4).map(s=>clean(s).slice(0,280))})+'\n本轮输入 '+JSON.stringify(clean(text))
  const opts={cwd,signal:AbortSignal.any([signal,AbortSignal.timeout(110000)]),onText}
  const {out,usage}=await (which==='api'?api(input,opts):cli(which,input,opts))
  const counts=Object.fromEntries(Object.entries(usage||{}).filter(([k,v])=>/^(input|output|cached_input|prompt|completion|total)_tokens$/.test(k)&&Number.isSafeInteger(v)&&v>=0))

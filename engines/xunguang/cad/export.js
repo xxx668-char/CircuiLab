@@ -67,10 +67,10 @@ async function unused(path) {
 
 // Only the project manager selects the output path. Never use a model-supplied
 // path. The parent must already exist. Fail closed if a previous version exists.
-export async function exportCad(params, outDir, {signal}={}) {
+export async function exportCad(params, outDir, {signal,carrier}={}) {
   const failed={ok:false,files:[],checks:[],fabricationReady:false}
   signal?.throwIfAborted()
-  const model=design(params)
+  const model=design(params,carrier)
   if (!model.ok) return {...failed,code:model.errors[0].code,errors:model.errors}
   if (!isAbsolute(outDir)) return {...failed,code:'CAD_EXPECTED_ABSOLUTE'}
   const destination=resolve(outDir)

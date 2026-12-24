@@ -14,7 +14,7 @@ const colors = {
 }
 const {deck, plate, rubber, rim, graphite, board, driver, green, metal, dark, gold, led} = colors
 
-export function design(input = {}) {
+export function design(input = {},carrier=null) {
   const params = {}, errors = [], warnings = [], parts = [], holes = []
   const result = {ok:false, params, errors, warnings, parts, holes, metrics:{}, unit:'mm',
     fabricationReady:false,
@@ -122,6 +122,24 @@ export function design(input = {}) {
   box('bridge','driver','电机驱动',dark,17,0,upper+4.6,8,9,2,.5)
   for (const sign of [1,-1]) {
     box('term-'+(sign>0?'l':'r'),'driver','驱动端子',green,17,sign*9,upper+7.1,20,5,7,.4)
+  }
+
+  if(carrier){
+    // Reference-only insulated stand-off above the front of the deck.
+    // Board normal +Z, J1 faces +X, decreasing pad number points to +Y.
+    if(carrier.side!=='TOP'||carrier.contacts?.length!==14||
+       carrier.contacts.some(({u,v,diameter,id},k)=>id!=='J'+(1+Math.floor(k/7))+'.'+(1+k%7)||
+          !(Math.hypot(u-(k%7-3)*2.54,v-(Math.floor(k/7)-.5)*7.62)<.01&&diameter>0&&diameter<1.54))){
+      errors.push({code:'CAD_CARRIER_DATUM',target:'carrier',hint:'检查转接板面向与孔距'});return result
+    }
+    box('carrier','carrier','五路转接板 · 厚度暂估',board,S,15,upper+4.8,13,22,1.6)
+    box('carrier-foot','carrier','绝缘支撑预留区',plate,S,15,upper+2,3,18,4)
+    for(const {u,v,diameter} of carrier.contacts)hole('carrier',S-v,15-u,diameter)
+    for(const [n,offset] of [[1,3.81],[2,-3.81]]){
+      box('socket-'+n,'carrier','J'+n+' 插座预留区',graphite,S+offset,15,upper+8.6,2.54,17.78,6)
+    }
+    result.carrier={origin:[S,15,round(upper+4.8)],profile:carrier,verifiedOnHardware:false}
+    warnings.push({code:'CARRIER_REVIEW',target:'carrier',hint:'板厚、插座高度与固定方式暂估。未计入转接板质量和线束。'})
   }
 
   // Preliminary center of gravity and yaw inertia are mass-budget estimates.

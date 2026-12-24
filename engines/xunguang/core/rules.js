@@ -1,6 +1,8 @@
 import {execFile} from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import {tmpdir} from 'node:os'
 import {clean} from './models.js'
 import {hash, version} from './store.js'
 import {model} from './plan.js'
@@ -11,27 +13,47 @@ const MAX_PAGES=160
 
 export function pdfTool(){
   const candidates=process.platform==='win32'
-    ? [path.join(process.env.ProgramFiles||'C:/Program Files','Git','mingw64','bin','pdftotext.exe'),
-       path.join(process.env.ProgramFiles||'C:/Program Files','poppler','Library','bin','pdftotext.exe')]
+    ? [path.join(process.env.ProgramFiles||'C:/Program Files','poppler','Library','bin','pdftotext.exe'),
+       path.join(process.env.ProgramFiles||'C:/Program Files','Git','mingw64','bin','pdftotext.exe')]
     : ['/usr/bin/pdftotext','/usr/local/bin/pdftotext']
   return candidates.find(x=>path.isAbsolute(x)&&fs.statSync(x,{throwIfNoEntry:false})?.isFile())
 }
-export function extractPdf(raw,tool=pdfTool()){
+async function removeScratch(fn,file){
+  for(let i=0;;i++){
+    try{return await fn(file)}
+    catch(e){
+      if(e.code==='ENOENT')return
+      if(i>=5||!['EPERM','EBUSY','EACCES'].includes(e.code))throw Error('临时文件仍被占用，请检查本地资料缓存')
+      await delay(40*(i+1))
+    }
+  }
+}
+export async function extractPdf(raw,dir=tmpdir()){
+  const tool=pdfTool()
   if(!tool)throw Error('未检测到本地 PDF 文本工具。请导入按页分隔的 TXT 或 Markdown。')
   if(raw.length>PDF_LIMIT||!raw.subarray(0,5).equals(Buffer.from('%PDF-')))throw Error('需要不超过 6 MB 的 PDF 文件')
-  return new Promise((resolve,reject)=>{
-    // Input, not an executable path or command line, is the only user-supplied data.
-    const {SystemRoot,WINDIR,TEMP,TMP}=process.env
-    const child=execFile(tool,['-enc','UTF-8','-layout','-','-'],{
-      cwd:path.dirname(tool),windowsHide:true,shell:false,timeout:12000,maxBuffer:2*1024*1024,
-      env:{SystemRoot,WINDIR,TEMP,TMP}
-    },(error,out)=>{
-      if(error)reject(Error('PDF 文字提取失败，可能已加密、过大或缺少文字层'))
-      else resolve(out)
+  // Windows Git's Xpdf only supports named input. Use a per-request
+  // directory in the engine store and never expose a user's filename.
+  const cwd=await fs.promises.mkdtemp(path.join(dir,'rule-source-'))
+  const file=path.join(cwd,'source.pdf')
+  try{
+    await fs.promises.writeFile(file,raw,{flag:'wx',mode:0o600})
+    return await new Promise((resolve,reject)=>{
+      const {SystemRoot,WINDIR}=process.env
+      const child=execFile(tool,['-enc','UTF-8','-layout','source.pdf','-'],{
+        cwd,windowsHide:true,shell:false,timeout:12000,maxBuffer:2*1024*1024,
+        env:{SystemRoot,WINDIR,TEMP:cwd,TMP:cwd}
+      },(error,out)=>{
+        if(error)reject(Error('PDF 文字提取失败，可能已加密、过大或缺少文字层'))
+        else resolve(out)
+      })
+      child.stdin.on('error',()=>{})
+      child.stdin.end()
     })
-    child.stdin.on('error',()=>{})
-    child.stdin.end(raw)
-  })
+  }finally{
+    await removeScratch(fs.promises.unlink,file)
+    await removeScratch(fs.promises.rmdir,cwd)
+  }
 }
 
 const bounds=[
@@ -67,17 +89,23 @@ function evaluate(line,inputs){
       detail:label+' '+actual+' mm，规则 '+(lower?(strict?'>':'≥'):(strict?'<':'≤'))+' '+limit+' mm。按设计尺寸预审，实物待测。'}
   }
   const lineColor=expr.match(/^(?:赛道|赛道引导线|循迹线|引导线)(?:必须为|采用|为|颜色为)(黑|白)色?(?:引导线|线)?$/)
-  if(lineColor)return {scope:'限制',key:'line',status:lineColor[1]+'色'===inputs.line?'模型范围内':'模型冲突',detail:'当前基础训练按'+inputs.line+'线试跑，换色需重新标定与复测。'}
+  if(lineColor)return {scope:'限制',key:'line',required:lineColor[1]+'色',status:lineColor[1]+'色'===inputs.line?'模型范围内':'模型冲突',detail:'当前基础训练按'+inputs.line+'线试跑，换色需重新标定与复测。'}
   const cpu=expr.match(/^(?:主控|控制器|芯片)(?:必须为|必须使用|仅限|必须采用|只能使用|限定为)(STM32[0-9A-Z]+|AURIX[0-9A-Z]*)$/i)
   if(cpu&&inputs.target){
     const need=cpu[1].toUpperCase()
-    return {scope:'限制',key:'target',status:inputs.target.toUpperCase().startsWith(need)?'型号前缀匹配':'模型冲突',
+    return {scope:'限制',key:'target',required:need,status:inputs.target.toUpperCase().startsWith(need)?'型号前缀匹配':'模型冲突',
       detail:'固件目标 '+inputs.target+'，要求 '+need+'，板卡、封装与授权另核。'}
   }
   return pending
 }
 
 function conflicts(rows){
+  for(const key of ['line','target']){
+    const rowsForKey=rows.filter(c=>c.key===key&&c.required)
+    for(const a of rowsForKey)for(const b of rowsForKey){
+      if(!a.required.startsWith(b.required)&&!b.required.startsWith(a.required))a.disputed=b.disputed=true
+    }
+  }
   const groups=new Map()
   for(const item of rows){
     if(!item.key||!Number.isFinite(item.limit))continue
@@ -91,6 +119,17 @@ function conflicts(rows){
       }
     }
   }
+}
+
+// Re-apply only our supported predicates after a vehicle revision. Human
+// decisions on the old assembly never count as reviews of the new one.
+export function reassessRules(prior,p){
+  const inputs=ruleInputs(p)
+  const clauses=prior.clauses.map(({page,line,text,scope,detail,status})=>({
+    page,line,text,...(scope==='截断'?{scope,detail,status}:evaluate(text,inputs))
+  }))
+  conflicts(clauses)
+  return {...prior,inputs,clauses,flags:[...prior.flags,'沿用上版条款预审，需重新确认适用范围']}
 }
 
 // Treat imported documents as inert evidence. Fragment extraction is never a
@@ -138,12 +177,11 @@ export function compareRules(prior,current){
   if(!affected.length&&changed)affected.push('人工确认变化范围')
   const merged=[...prior.clauses,...current.clauses].map(row=>({...row}))
   conflicts(merged)
-  const incompatible=merged.some(r=>r.disputed)||['line','target'].some(key=>
-    prior.clauses.some(x=>x.key===key)&&current.clauses.some(x=>x.key===key&&!a.has(x.text)))
+  const incompatible=merged.some(r=>r.disputed)
   return {prior:prior.sha256,removed:removed.length,inserted:inserted.length,affected,incompatible}
 }
-export async function parseRuleFile(raw,p,params){
+export async function parseRuleFile(raw,p,params,dir){
   const pdf=params.format==='pdf'
-  const text=pdf?await extractPdf(raw):new TextDecoder('utf-8',{fatal:true}).decode(raw)
+  const text=pdf?await extractPdf(raw,dir):new TextDecoder('utf-8',{fatal:true}).decode(raw)
   return reviewRules(text,ruleInputs(p),{...params,pdf,sha256:hash(raw)})
 }

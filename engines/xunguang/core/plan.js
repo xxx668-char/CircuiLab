@@ -53,7 +53,7 @@ export function interpret(text,spec,advice){
  if(resuming(t))return spec?{intent:'resume',changes:{},reply:'核验断点后继续。'}:ask('当前没有可恢复的项目。')
  const changes={}
  const read=(k,re,mult=1)=>{const m=t.match(re);if(m)changes[k]=Number(m[1])*mult}
- read('probeMm',/(?:探头|传感器|阵列|前伸)(?:(?!轮距|轮径|速度|预算|增益)[^\d。，]){0,12}(\d+(?:\.\d+)?)/)
+ read('probeMm',/(?:探头|传感器|阵列|前伸)(?:(?!轮距|轮径|速度|预算|增益)[^\d。，]){0,12}(\d+(?:\.\d+)?)(?![\d.路个通])/)
  read('wheelMm',/(?:轮径|轮子直径|车轮直径)[^\d。，]{0,10}(\d+(?:\.\d+)?)/)
  read('trackMm',/轮距[^\d。，]{0,10}(\d+(?:\.\d+)?)/)
  read('speedMmS',/(?:速度|车速)[^\d。，]{0,10}(\d+(?:\.\d+)?)/,/(?:\d)\s*(?:m\/s|米每秒)/.test(t)&&!/(?:mm\/s|毫米每秒)/.test(t)?1000:1)
@@ -62,7 +62,7 @@ export function interpret(text,spec,advice){
  if(/没(?:有)?\s*(?:3D\s*)?打印机|不要打印|不用打印|无需打印/i.test(t))changes.noPrinter=true
  if(/前移|后移|往前移|向前移|往后移/.test(t)&&changes.probeMm&&!/移到|移至/.test(t))changes.probeMm=s.probeMm+(/后移/.test(t)?-1:1)*changes.probeMm
  if(/[-−]\s*\d|\d\s*(?:cm|厘米|英寸|米(?!每秒))/.test(t.replace(/毫米/g,'mm')))return ask('请用正数和毫米指定尺寸，速度用 mm/s。原值已保留。')
- const starting=!spec&&/(循迹|巡线|循线|寻迹|小车|差速)/.test(t)
+ const starting=!spec&&/(循迹|巡线|循线|寻迹|小车|光电智能车|差速)/.test(t)
  if(starting){
   const chosen={...(advice?.intent==='create'?advice.changes:{}),...changes}
   if(!Object.hasOwn(changes,'budget'))delete chosen.budget

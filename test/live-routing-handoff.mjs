@@ -100,7 +100,25 @@ async function viaEscape(editor,design,submit){
     const x=axis==='x'?t:from.x,y=axis==='y'?t:from.y
     const guide={revision:editor.revision,from:from.id,to:to.id,points:[[from.x,from.y,1],[x,y,1],[x,y,2]]}
     const result=await submit(guide)
-    if(!result.ok)continue
+    if(!result.ok){
+      // A direct approach can fold back right at the target. Independently
+      // preflight up to three bottom corridors outside its pad row.
+      const along=to.w>=to.h?'x':'y'
+      const side=editor.pads.filter(p=>p.ref===to.ref)
+      const outward=Math.sign(to[along]-side.reduce((s,p)=>s+p[along],0)/side.length)
+      const across=along==='x'?'y':'x'
+      const towards=Math.sign(from[across]-to[across])
+      for(const distance of [4,3,5]){
+        const center={...to}
+        center[along]=Math.round(to[along]+outward*(Math.max(to.w,to.h)/2+.6))
+        center[across]=Math.round(to[across]+towards*distance)
+        const {x:u,y:v}=center
+        const zone={x1:u-.25,x2:u+.25,y1:v-.25,y2:v+.25,layer:2,mode:'must'}
+        if([from,to,{x,y}].some(p=>Math.abs(p.x-u)<=.25&&Math.abs(p.y-v)<=.25))continue
+        if((await submit({...guide,zone})).ok)return {...guide,zone}
+      }
+      continue
+    }
     // Target the middle of a routable bottom segment, with both terminals
     // and the via centre outside the box. Replan and verify it independently.
     const line=result.paths.find(p=>p.layer===2&&Math.hypot(p.a[0]-p.b[0],p.a[1]-p.b[1])>1.2)

@@ -96,7 +96,7 @@ window.addEventListener('message',e=>{
   if(e.data?.type==='xg:ready'){robotReady=true;sendVehicle()}
   if(e.data?.type==='xg:board'){
     if(!e.data.id)navigate('workbench')
-    else if(typeof e.data.id==='string')safe(async()=>{await openBoard({id:e.data.id});navigate('workbench')})()
+    else if(typeof e.data.id==='string')safe(async()=>{await openBoard({projectId:e.data.id,vehicleSnapshot:e.data.sha256});navigate('workbench')})()
   }
 })
 function navigate(view){

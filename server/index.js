@@ -251,7 +251,17 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     if(body.projectId){
       const prior=project(body.projectId)
       const source=latest(prior)
+      if(!source&&body.vehicleSnapshot){
+        const snap=vehicleSnapshot(body.projectId)
+        if(snap.sha256!==body.vehicleSnapshot)throw Error('板卡版本已变化，请先重新关联')
+        const file=fs.readdirSync(workspaceFile(prior.workspace,'board')).find(n=>/^source\.(kicad_pcb|epcb2|pcbdoc)$/i.test(n))
+        const raw=readRevision(prior.workspace,{file:workspaceFile(prior.workspace,'board',file),sha256:snap.sha256})
+        Object.assign(raw.board,{id:prior.id,projectId:prior.id,workspaceDir:prior.workspace})
+        boards.set(prior.id,raw)
+        return raw.board
+      }
       if(!source)throw Error('工程尚无板图')
+      if(body.vehicleSnapshot&&source.sha256!==body.vehicleSnapshot)throw Error('板卡版本已变化，请先重新关联')
       rememberRevision(source.board,prior)
       return source.board
     }
@@ -297,7 +307,7 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
   }
   // Board identity is resolved from the isolated workspace on every binding and
   // every run. Never accept a board, filename or gate result from the browser.
-  const vehicleSnapshot=id=>{
+  const vehicleSnapshot=(id,includeFiles=false)=>{
     if(typeof id!=='string'||!id||id==='large-150')throw Error('请先打开真实 PCB 文件')
     const prior=project(id), {workspace}=prior
     if(tasks.isBusy(workspace))throw Error('板级任务运行中，请稍后再核对')
@@ -314,7 +324,15 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     const receipt=workspaceFile(workspace,'agent','vehicle-check.json')
     const stamp=fs.existsSync(receipt)?JSON.parse(fs.readFileSync(receipt,'utf8')):null
     const native=stamp?.pcbHash===src.sha256?stamp:null
-    return {projectId:id,revision:src.board.revision??0,sha256:src.sha256,board:src.board,native}
+    const files={}
+    if(native){
+      const sheet=fs.readFileSync(workspaceFile(workspace,'board','P1.esch2'))
+      if(sha256(sheet)!==native.schHash||native.ok!==true||native.erc!==0||native.nativeErc!==0||
+         native.drc!==0||native.opens!==0||native.ratlines!==0||native.readback!==true)
+        throw Error('原理图、PCB 或载板检查结果发生变化。')
+      if(includeFiles){files['pcb/PCB1.epcb2']=Buffer.from(src.text);files['sch/Schematic1/P1.esch2']=sheet}
+    }
+    return {projectId:id,revision:src.board.revision??0,sha256:src.sha256,board:src.board,native,files}
   }
   async function makeCarrier(signal,emit){
     const {buildCarrier}=await import('../core/eda/vehicle-carrier.js')
@@ -323,7 +341,11 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
       emit(type,event){if(type==='step')emit({type:'stage',title:event.steps?.at(-1)?.label||'载板检查中'})}})
     if(!result.carrier?.ok)throw Error('载板接口或原生检查未通过，未切换版本')
     signal.throwIfAborted()
-    const board=await open({path:result.artifact.file})
+    const bytes=fs.readFileSync(workspaceFile(staging,'board','pcb','PCB1.epcb2'))
+    const schematic=fs.readFileSync(workspaceFile(staging,'board','sch','Schematic1','P1.esch2'))
+    if(sha256(schematic)!==result.carrier.schHash||sha256(bytes)!==result.carrier.pcbHash)throw Error('载板文件校验不符')
+    const board=await open({name:'Optical-'+randomUUID()+'.epcb2',base64:bytes.toString('base64')})
+    atomicWrite(workspaceFile(board.workspaceDir,'board','P1.esch2'),schematic)
     const snapshot=vehicleSnapshot(board.projectId)
     if(snapshot.sha256!==result.carrier.pcbHash)throw Error('独立副本与原生结果不一致')
     atomicWrite(workspaceFile(board.workspaceDir,'agent','vehicle-check.json'),JSON.stringify(result.carrier))

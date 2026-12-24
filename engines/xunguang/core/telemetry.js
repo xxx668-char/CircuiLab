@@ -6,7 +6,8 @@ import {version,digest,write,hash} from './store.js'
 import {clean} from './models.js'
 import {check} from './pipeline.js'
 import {createDecoder} from './telemetry-decoder.js'
-import {parseRuleFile,compareRules,pdfTool} from './rules.js'
+import {parseRuleFile,compareRules,pdfTool,reassessRules} from './rules.js'
+import {requireCurrent} from './vehicle.js'
 
 const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const maxSourceBytes=6*1024*1024
@@ -28,8 +29,8 @@ function allocate(store,p){
   fs.mkdirSync(folder(store,p,token),{recursive:true})
   return token
 }
-function persist(store,p,token,data){
-  const content={...data,binding:binding(p),token,created:Date.now()}
+function persist(store,p,token,data,after=0){
+  const content={...data,binding:binding(p),token,created:Math.max(Date.now(),after+1)}
   const checksum=digest(content)
   write(folder(store,p,token,'record.json'),{content,checksum})
   return content
@@ -45,7 +46,7 @@ function record(store,p,token){
 function short(item){
   const {type,token,created,source,count,sha256,durationMs}=item
   return {type,token,created,source,count,sha256,durationMs,...(type==='rules'?{
-    clauses:item.clauses.length,conflicts:item.clauses.filter(c=>c.status==='模型冲突'||c.disputed).length,
+    clauses:item.clauses.length,conflicts:item.clauses.filter(isConflict).length,
     reviewed:item.clauses.filter(c=>c.review).length,flags:item.flags.length,compliance:'未认证'
   }:{})}
 }
@@ -63,14 +64,43 @@ function records(store,p,strict=false){
 export function rulesSummary(store,p){
   // No original rules, serial port names, logs or personal notes in the ZIP.
   const items=records(store,p,true).filter(x=>x.type==='rules').map(({token,...fields})=>fields)
-  return {version:p.head,scope:'本地预审，未认证',items}
+  return {version:p.head,scope:'本地预审，未认证',items,advisory:ruleAdvisory(store,p)}
+}
+const isConflict=c=>c.status==='模型冲突'||c.disputed||c.review?.label==='冲突'
+export function ruleAdvisory(store,p){
+  const empty={status:'none',total:0,conflicts:0,pending:0,flags:0,sha256:null,findings:[]}
+  let head=p.head
+  try{
+    while(head){
+      const origin={...p,head}
+      const latest=records(store,origin,true).find(x=>x.type==='rules')
+      if(latest){
+        const saved=record(store,origin,latest.token)
+        const rules=head===p.head?saved:reassessRules(saved,p)
+        const conflicts=rules.clauses.filter(isConflict)
+        const pending=rules.clauses.filter(c=>!isConflict(c)&&
+          (!c.review||c.review.label==='待核实'))
+        const findings=[...conflicts,...pending].slice(0,10).map(c=>({
+          page:c.page,line:c.line,key:c.key||null,detail:c.review?.label==='冲突'?'人工复核标记冲突':c.detail
+        }))
+        return {status:conflicts.length?'conflict':'review',sourceVersion:head,
+          total:rules.clauses.length,conflicts:conflicts.length,pending:pending.length,
+          flags:rules.flags.length,sha256:rules.sha256,findings}
+      }
+      const parent=version(origin).parent
+      if(parent!=null&&(!Number.isInteger(parent)||parent<1||parent>=head))throw Error('版本链异常')
+      head=parent
+    }
+    return empty
+  }catch{return {...empty,status:'invalid'}}
 }
 function compareIdentity(p,summary){
   const {identity,stats}=summary, b=binding(p)
   const fw=version(p).steps.build
-  const conflict=Boolean(stats.IDENTITY||identity.firmware&&fw?.elf&&![fw.elf,fw.bin].includes(identity.firmware)
+  const conflict=Boolean(stats.IDENTITY||summary.firmware&&summary.firmware!==fw?.elf||
+    identity.firmware&&fw?.elf&&![fw.elf,fw.bin].includes(identity.firmware)
     ||identity.board&&b.board&&identity.board!==b.board||identity.revision!=null&&b.revision!=null&&String(identity.revision)!==String(b.revision))
-  return conflict?'版本冲突，仅作独立回放':identity.board&&b.board&&identity.firmware&&fw?.elf?'声明的板图与固件摘要相符，实物待核':'身份信息不足，不能证明属于当前硬件'
+  return conflict?'版本冲突，仅作独立回放':identity.board&&b.board&&identity.firmware&&fw?.ok&&summary.firmware?'声明的板图与固件摘要相符，实物待核':'身份信息不足，不能证明属于当前硬件'
 }
 function readWindow(store,p,item,part=0){
   if(item.type==='rules')return item
@@ -178,12 +208,16 @@ function fromTrace(store,p,mode){
   return capture.end('simulation-'+mode)
 }
 
-export function createTelemetry(store,{open=openReader}={}){
+export function createTelemetry(store,{open=openReader,resolveBoard}={}){
   let active
+  const opened=new Set()
   function stream(res,p,params){
     const settings=serialSettings(params)
     if(active)throw Error('已有采集会话，请先停止')
-    if(!idPattern.test(params.key))throw Error('采集会话编号无效')
+    if(typeof params.key!=='string'||!idPattern.test(params.key)||opened.has(params.key))throw Error('重复或无效的采集会话编号')
+    if(res.destroyed||res.writableEnded)throw Error('连接已关闭')
+    opened.add(params.key)
+    if(opened.size>4096)opened.delete(opened.values().next().value)
     const emit=o=>{if(!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(o)+'\n')}
     const capture=makeCapture(store,p,{source:'serial',emit,requireChecksum:params.requireChecksum===true})
     const child=open(settings)
@@ -206,7 +240,7 @@ export function createTelemetry(store,{open=openReader}={}){
       if(!ready&&status.includes('READY')){ready=true;emit({kind:'connected'})}
     })
     child.stdout.on('data',raw=>{
-      if(ended)return
+      if(ended||stopped)return
       if(res.writableLength>2*1024*1024)return stop('backpressure')
       try{capture.feed(raw)}catch{stop('limit')}
     })
@@ -234,9 +268,20 @@ export function createTelemetry(store,{open=openReader}={}){
       }
       const p=store.get(params.id)
       if(p.head!==params.head)throw Error('版本已改变，请刷新后重新选择资料')
-      const read=(item,part=0)=>send(readWindow(store,p,item,part))
-      if(route==='/api/telemetry/list')return send({rows:records(store,p),pdf:!!pdfTool(),live:process.platform==='win32'})
+      let stale=false
+      try{requireCurrent(p,resolveBoard)}catch{stale=true}
+      const read=(item,part=0)=>{
+        const result=readWindow(store,p,item,part)
+        if(stale){
+          if(result.type==='rules')result.flags.push('关联板卡已变化，当前仅显示旧版复核记录')
+          else result.match='关联板卡已变化，仅作历史回放'
+        }
+        return send(result)
+      }
+      if(route==='/api/telemetry/list')return send({rows:records(store,p),pdf:!!pdfTool(),
+        live:process.platform==='win32'&&!stale,stale,advisory:ruleAdvisory(store,p)})
       if(route==='/api/telemetry/read')return read(record(store,p,params.token),params.part)
+      if(stale)throw Error('关联板已变化，历史记录仅供查看。请先重新关联。')
       if(route==='/api/telemetry/live')return stream(res,p,params)
       if(route==='/api/telemetry/sim')return read(fromTrace(store,p,params.mode))
       if(route==='/api/telemetry/import'){
@@ -246,11 +291,12 @@ export function createTelemetry(store,{open=openReader}={}){
           capture.feed(raw);return read(capture.end())
         }
         if(params.kind!=='rules'||!['pdf','text'].includes(params.format))throw Error('请核对输入类型')
-        const rules=await parseRuleFile(raw,p,{format:params.format,group:String(params.group||''),edition:String(params.edition||'')})
+        const rules=await parseRuleFile(raw,p,{format:params.format,group:String(params.group||''),edition:String(params.edition||'')},store.folder(p))
         if(store.get(p.id).head!==p.head)throw Error('工程版本已经改变')
+        requireCurrent(p,resolveBoard)
         const latest=records(store,p).find(x=>x.type==='rules')
         if(latest)rules.changes=compareRules(record(store,p,latest.token),rules)
-        return read(persist(store,p,allocate(store,p),rules))
+        return read(persist(store,p,allocate(store,p),rules,latest?.created))
       }
       if(route==='/api/telemetry/review'){
         const prev=record(store,p,params.token)
@@ -259,7 +305,7 @@ export function createTelemetry(store,{open=openReader}={}){
         const note=clean(params.note||'').trim().slice(0,240)
         if(!['待核实','人工复核','不适用','冲突'].includes(params.label)||!note)throw Error('请选择结论并说明依据')
         prev.clauses[params.row].review={label:params.label,note}
-        return read(persist(store,p,allocate(store,p),{...prev,parent:prev.token}))
+        return read(persist(store,p,allocate(store,p),{...prev,parent:prev.token},prev.created))
       }
       return send({},404)
     }catch(e){

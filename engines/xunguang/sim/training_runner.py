@@ -4,11 +4,15 @@ from math import pi
 from random import Random
 from struct import pack
 from firmware.racebuild import COUNTS
+from .evaluation import CYCLE_MS
 from .physics import Vehicle, Case
 from .training_course import PROTOCOL, TRACKS, Lane, Paint, RouteJudge
 
 
 def scenarios(suite):
+    # The independent judge and the F407 SysTick configuration both use 10 ms.
+    if PROTOCOL['sampleMs'] != CYCLE_MS or CYCLE_MS != 10:
+        raise ValueError('TRAINING_CLOCK_MISMATCH')
     if suite == 'smoke':
         for name in TRACKS:
             yield Case(name,offset=0,seed=PROTOCOL['developmentSeed'],group='development')

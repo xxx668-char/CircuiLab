@@ -1,6 +1,6 @@
 # CircuiLab
 
-> **整车集成开发版** · 在首页进入循光工坊，或从已有 PCB 核对光电接口。首次启动前依次运行 `npm ci`、`npm ci --prefix engines/xunguang --ignore-scripts`、`npm start`。机械建模和固件仿真另有[本地工具要求](engines/xunguang/README.md)。板级检查、仿真与实车测试分别记录。整车联调尚未完成，未验证实车。
+> **整车集成开发版** · 在首页进入循光工坊，或从已有 PCB 核对光电接口。首次启动前依次运行 `npm ci`、`npm ci --prefix engines/xunguang --ignore-scripts`、`npm start`。机械建模和固件仿真另有[本地工具要求](engines/xunguang/README.md)。板级检查、仿真与实车测试分别记录。[五路光电循迹车的操作与验收](docs/VEHICLE_AUTOMATION.md)覆盖板卡关联、断点续跑、双端仿真和离线复现。实车尚未验证。
 
 [![Windows CI](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml/badge.svg)](https://github.com/xxx668-char/CircuiLab/actions/workflows/ci.yml)
 

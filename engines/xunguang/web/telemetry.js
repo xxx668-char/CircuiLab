@@ -84,10 +84,10 @@ function assess(item,frame){
   return '这里显示已有采样。未提供外部定位时，不能据此判定真实轨迹偏差。'
 }
 const html='<div class="tm-bar"><button data-mode="log" class="on">波形回放</button><button data-mode="serial">只读串口</button><button data-mode="rules">赛事规则</button><span id="tm-version"></span></div>'+
-'<div id="tm-log" class="tm-tools"><label class="tm-file">导入日志<input id="tm-source" type="file" accept=".csv,.jsonl,.ndjson" hidden></label><button id="tm-sim">桌面试跑</button><button id="tm-mcu">固件试跑</button></div>'+
+'<div id="tm-log" class="tm-tools"><button data-file="source" class="accent">导入日志</button><input id="tm-source" type="file" accept=".csv,.jsonl,.ndjson" hidden><button id="tm-sim">载入桌面试跑</button><button id="tm-mcu">载入固件试跑</button></div>'+
 '<details id="tm-format"><summary>查看日志列名与单位</summary><p>支持 UTF-8 CSV（首行为表头）或逐行 JSON，文件 ≤ 6 MB。时间必填，至少提供一个信号。空值按缺失处理。</p><code>t_ms,seq,left_mm_s,right_mm_s,pwm_left_pct,pwm_right_pct,mask,yaw_deg_s,battery_v</code>'+
 '<p>时间可改用 t_us 或 t_s。可选 target_mm_s、left_target_mm_s、right_target_mm_s、board_sha256、firmware_sha256、revision。阵列 mask 取 0 到 31，第 0 位在左。可在行尾加 *HH，按前文 UTF-8 字节异或校验。</p></details>'+
-'<div id="tm-rules" hidden><div class="tm-tools"><input id="tm-edition" maxlength="72" placeholder="赛事与届次" aria-label="赛事与届次"><input id="tm-group" maxlength="72" placeholder="参赛组别" aria-label="参赛组别"><label class="tm-file">导入规则<input id="tm-rulefile" type="file" accept=".pdf,.md,.txt" hidden></label></div><p id="tm-pdf"></p></div>'+
+'<div id="tm-rules" hidden><div class="tm-tools"><input id="tm-edition" maxlength="72" placeholder="赛事与届次" aria-label="赛事与届次"><input id="tm-group" maxlength="72" placeholder="参赛组别" aria-label="参赛组别"><button data-file="rulefile" class="accent">导入规则</button><input id="tm-rulefile" type="file" accept=".pdf,.md,.txt" hidden></div><p id="tm-pdf"></p></div>'+
 '<div id="tm-serial" hidden><p>只读采集，8N1，无握手。不自动重连、不写参数。端口打开时驱动仍可能改变 DTR 或 RTS，引发设备复位。先隔离动力并核实接线。</p><div class="tm-tools"><input id="tm-port" placeholder="COM 端口" aria-label="COM 端口" maxlength="6"><select id="tm-baud" aria-label="波特率">'+
 [9600,19200,38400,57600,115200,230400,460800,921600].map(n=>'<option '+(n===115200?'selected':'')+'>'+n+'</option>').join('')+'</select><label><input type="checkbox" id="tm-xor"> 必须有校验码</label></div><div class="tm-tools"><label><input type="checkbox" id="tm-consent"> 已确认端口与复位风险</label>'+
 '<button id="tm-start" class="accent">开始采集</button><button id="tm-stop" hidden>停止并保存</button></div><p>单次最多 30 分钟、36 万帧或 96 MB，以先到者为准。请按日志格式每帧发送换行符。</p></div>'+
@@ -96,7 +96,7 @@ const html='<div class="tm-bar"><button data-mode="log" class="on">波形回放<
 '<canvas id="tm-plot" aria-label="采样波形，缺帧处断线"></canvas><div id="tm-legend"></div><div class="tm-tools"><button id="tm-play">播放</button><input aria-label="采样帧" id="tm-at" type="range" min="0" value="0"><b id="tm-clock"></b></div><div id="tm-tip"></div><div id="tm-events"></div></div>'+
 '<div id="tm-detail"></div>'
 
-export function installTelemetry({project,notify}){
+export function installTelemetry({project,notify,onRules}){
   const root=document.getElementById('telemetry')
   if(!root)return {refresh(){},home(){}}
   root.innerHTML=html
@@ -141,6 +141,7 @@ export function installTelemetry({project,notify}){
     el('clock').textContent=fmt(point.x/1000)+' s'
   }
   function showLog(data){
+    const wasLive=!!live&&!!item?.frames
     item=data
     const f=data.frames
     el('chart').hidden=false;el('detail').replaceChildren()
@@ -152,10 +153,12 @@ export function installTelemetry({project,notify}){
     el('part').textContent=live?'实时':(data.part+1)+' / '+data.total
     el('play').disabled=!!live
     el('at').max=f.length-1;el('at').value=live?f.length-1:0
-    if(!live||!el('view').options.length){
+    if(!wasLive){
+      const previous=el('view').value
       const available=views.map(([label,keys],i)=>[label,i,keys.some(k=>data.coverage?.[k]||f.some(x=>x[k]!=null))])
       el('view').replaceChildren(...available.filter(t=>live||t[2]).map(([label,i])=>new Option(label,i)))
       if(!el('view').options.length)el('view').append(new Option('轮速',0))
+      if([...el('view').options].some(o=>o.value===previous))el('view').value=previous
     }
     el('events').replaceChildren(...(data.events||[]).slice(0,24).map(e=>{
       const b=document.createElement('button')
@@ -194,12 +197,26 @@ export function installTelemetry({project,notify}){
     rows=list.rows
     el('pdf').textContent='按页分隔的 UTF-8 文本或 Markdown'+(list.pdf?'，也可读取文字 PDF':'。PDF 工具不可用')+'。原文仅在本地提取，自动核对部分尺寸、主控和线色。'
     el('start').disabled=!list.live
+    for(const b of root.querySelectorAll('[data-file],#tm-sim,#tm-mcu'))b.disabled=!!list.stale
+    if(project()?.plan&&list.advisory&&JSON.stringify(project().plan.rules)!==JSON.stringify(list.advisory)){
+      project().plan.rules=list.advisory
+      onRules?.()
+    }
     const first=history()
     clear()
     if(result)return show(result)
     if(mode!=='serial'&&first){
       const value=await request('read',{token:first.token})
       if(tag===generation)show(value)
+    }else if(list.stale)el('status').textContent='关联板卡已变化。请先重新关联，旧记录仅供查看。'
+    else if(mode==='rules'&&list.advisory?.sourceVersion){
+      const a=list.advisory
+      el('status').textContent='按 V'+a.sourceVersion+' 条款对本版重新预审，'+a.conflicts+' 处冲突，'+a.pending+' 条待核。请在当前版本导入适用规则后复核。'
+      el('detail').replaceChildren(...a.findings.map(f=>{
+        const row=document.createElement('p')
+        row.textContent='第 '+f.page+' 页 · '+f.line+' 行　'+f.detail
+        return row
+      }))
     }else if(mode!=='serial')el('status').textContent='当前整机版本没有'+(mode==='rules'?'赛事规则，继续通用训练。':'记录，可导入日志或载入已完成的试跑。')
   }
   function save(name,params){
@@ -224,6 +241,8 @@ export function installTelemetry({project,notify}){
     clear();busy(tag=>fetchList(tag))
   }
   for(const b of root.querySelectorAll('[data-mode]'))b.onclick=()=>changeMode(b.dataset.mode)
+  for(const b of root.querySelectorAll('[data-file]'))b.onclick=()=>el(b.dataset.file).click()
+  for(const id of ['port','baud'])el(id).oninput=()=>{el('consent').checked=false}
   for(const name of ['source','rulefile'])el(name).onchange=async evt=>{
     const source=evt.target.files[0],tag=generation
     evt.target.value=''

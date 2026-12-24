@@ -46,7 +46,8 @@ test('无工程首页，输入法、连续对话、清空与等待中停止',asy
           heights:buttons.map(r=>r.height),left:e.firstElementChild.getBoundingClientRect().left-rect.left,
           right:rect.right-buttons.at(-1).right,overflow:document.documentElement.scrollWidth-innerWidth}
       })
-      assert.deepEqual(stats,{bg:'none',shadow:'none',border:'0px',heights:[34,34,34],left:8,right:8,overflow:0})
+      assert.deepEqual(stats,{bg:'none',shadow:'none',border:'0px',heights:[34,34,34,34],left:8,right:8,overflow:0})
+      assert.equal(await bar.locator('#carStart').innerText(),'整车设计')
       await bar.dispatchEvent('dragover')
       assert.equal(await bar.evaluate(e=>getComputedStyle(e).outlineStyle),'dashed')
       await bar.dispatchEvent('dragleave')

@@ -1,8 +1,17 @@
-#telemetry{overflow:auto;padding:clamp(12px,2vw,26px);line-height:1.65;overflow-wrap:anywhere}
+#telemetry{overflow:auto;padding:clamp(12px,2vw,26px);line-height:1.65;overflow-wrap:anywhere;background:var(--paper);color:var(--ink)}
 #telemetry :is(input,select,button){max-width:100%;min-width:0}
 .tm-bar,.tm-tools,#tm-legend{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:10px 0}
 .tm-bar{border-bottom:1px solid #8884;padding-bottom:12px}
-.tm-file{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%}
+#tm-version{margin-left:auto;color:var(--sub)}
+#tm-at{flex:1;min-width:100px;accent-color:var(--accent)}
+#tm-legend span{border-left:3px solid;padding-left:8px;font-variant-numeric:tabular-nums}
+#tm-events{display:flex;gap:4px;flex-wrap:wrap}
+#tm-events button{font-size:12px;background:var(--soft)}
+#tm-tip,#tm-format,#tm-pdf{font-size:13px;color:var(--sub)}
+#tm-detail blockquote{margin:8px 0;padding:12px;background:var(--soft);border-radius:8px}
+#tm-format summary{cursor:pointer}
+#tm-format code{white-space:normal}
+.tm-tools input[placeholder="填写依据"]{flex:1 1 150px}
 #tm-plot{width:100%;height:clamp(160px,35vh,380px);display:block;border:1px solid #8885;border-radius:8px}
 #tm-status,#tm-meta,#tm-legend{font-size:13px}
 .tm-warning{border-left:3px solid #d68c36;padding:8px 12px;background:#d68c3614}

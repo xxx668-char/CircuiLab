@@ -1,13 +1,15 @@
 """Frozen software-only optical training. Volatile serial and hardware are never opened."""
 from hashlib import sha256
 import json
+from math import isfinite
 from pathlib import Path
+import re
 from statistics import median
 import sys
 
 from firmware.racebuild import TrainingController
 from .physics import config_for, validate_cad, Case
-from .training_course import PROTOCOL, TRACKS
+from .training_course import Lane, PROTOCOL, TRACKS
 from .training_runner import scenarios, attempt
 
 
@@ -24,17 +26,40 @@ def evaluate(rows,suite):
     required = [(mode,vars(case)) for case in scenarios(suite) for mode in ('native','mcu')]
     if [(r['mode'],r['case']) for r in rows]!=required:
         raise ValueError('TRAINING_CASES_INCOMPLETE')
+    lanes = {name: Lane(name) for name in TRACKS}
     for row in rows:
-        if row['track']!=row['case']['track'] or row['policy']!=3:
+        if row['track']!=row['case']['track'] or row['policy']!=3 or row['stepUs']!=1000:
             raise ValueError('TRAINING_CASES_MIXED')
-        if row['ok'] and (row['code']!='FINISHED' or row['p95Mm']>PROTOCOL['maxP95Mm']
+        lane = lanes[row['track']]
+        if any(not isinstance(row.get(k),str) or not re.fullmatch('[0-9a-f]{64}',row[k])
+               for k in ('inputHash','outputHash','traceHash')):
+            raise ValueError('TRAINING_MISSING_TRACE')
+        for key in ('p95Mm','maxMm','unplannedLostMs','lostMs','saturatedMs','wheelMaeMmS'):
+            value = row[key]
+            if type(value) not in (int,float) or not isfinite(value) or value < 0:
+                raise ValueError('TRAINING_INVALID_METRIC')
+        if (type(row['samples']) is not int or row['samples']<1 or
+                row['elapsedMs'] != row['timeMs'] or
+                row['timeMs']!=(row['samples']-1)*PROTOCOL['sampleMs'] or
+                row['requiredGates']!=len(lane.gates) or
+                row['lengthMm']!=round(lane.length*1000,3) or
+                row['unplannedLostMs']>row['lostMs'] or row['p95Mm']>row['maxMm'] or
+                type(row['critical']) is not bool or row['ok'] is not (row['code']=='FINISHED')):
+            raise ValueError('TRAINING_INVALID_RECORD')
+        recovery = row['recoveryMs']
+        if row['ok'] and (row['critical'] or row['p95Mm']>PROTOCOL['maxP95Mm']
+                or row['timeMs']<=0 or row['distanceMm']!=row['lengthMm']
+                or row['timeMs']>lane.length*1e6*PROTOCOL['timeoutFactor']/PROTOCOL['targetMmS']
+                or recovery is not None and (not lane.gap or type(recovery) is not int
+                    or not 0<=recovery<=PROTOCOL['maxPlannedRecoveryMs'])
                 or row['unplannedLostMs']>PROTOCOL['maxUnplannedLossMs']
                 or row['passedGates']!=row['requiredGates'] or row['haltSamples']):
             raise ValueError('TRAINING_INVALID_VERDICT')
     discrepancies = []
     for a,b in zip(rows[::2],rows[1::2]):
-        for key in ('inputHash','outputHash','traceHash','samples','code'):
-            if a[key]!=b[key]:
+        # Same trace hashes alone cannot excuse different reported outcomes.
+        for key in sorted((a.keys()|b.keys())-{'mode'}):
+            if key not in a or key not in b or a[key]!=b[key]:
                 discrepancies.append(dict(case=a['case'],field=key))
                 break
     counts = {mode:{track:sum(x['ok'] for x in rows if x['mode']==mode and x['track']==track)
@@ -65,7 +90,9 @@ def compare(baseline,candidates):
     improvement = median(gains) if gains else None
     eligible = improvement is not None and improvement>=.05 and not any(
         a['ok'] and not b['ok'] for a,b in zip(baseline,candidates))
-    return dict(base=base,candidate=current,paired=len(gains),
+    regressions=[key for key in ('worstP95Mm','worstLossMs','meanWheelError','saturationMs')
+                 if current[key]>base[key]]
+    return dict(base=base,candidate=current,paired=len(gains),regressions=regressions,
                 medianTimeGainPct=None if improvement is None else round(improvement*100,3),
                 speedGoal=eligible)
 
@@ -107,9 +134,10 @@ def run(req,emit=output):
                 emit(dict(type='progress',done=len(rows),total=total,row=row))
         result=evaluate(rows,suite)
         comparison=compare(reference,rows[::2])
-        qualified = (suite=='full' and cfg['speedMmS']==PROTOCOL['targetMmS'] and
+        qualified = (suite=='full' and cad is not None and cfg['speedMmS']==PROTOCOL['targetMmS'] and
                      result['ok'] and half['code']==ablation[-1]['code'])
         out=dict(type='result',protocol=PROTOCOL['protocol'],suite=suite,config=cfg,
+                 trainingElf=ctl.build['sha256']['race.elf'],cadMatched=cad is not None,
                  hardware='virtual encoders TIM2/TIM4 and IMU sample port; no bus timing',
                  verifiedOnHardware=False,simulationOnly=True,qualified=qualified,
                  rulesHash=digest(PROTOCOL),rowsHash=digest(rows),comparison=comparison,

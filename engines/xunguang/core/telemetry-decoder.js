@@ -23,13 +23,16 @@ const num=(x,lo=-1e6,hi=1e6,integer=false)=>{
 }
 function splitCsv(line){
   const out=[]
-  let value='',quoted=false
+  let value='',quoted=false,closed=false
   for(let i=0;i<line.length;i++){
     const c=line[i]
     if(c==='"'){
       if(quoted&&line[i+1]==='"'){value+='"';i++}
-      else quoted=!quoted
-    }else if(c===','&&!quoted){out.push(value.trim());value=''}
+      else if(quoted){quoted=false;closed=true}
+      else if(!closed&&!value.trim())quoted=true
+      else throw Error('CSV')
+    }else if(c===','&&!quoted){out.push(value.trim());value='';closed=false}
+    else if(closed&&c.trim())throw Error('CSV')
     else value+=c
   }
   if(quoted)throw Error('CSV')
@@ -43,6 +46,7 @@ function unpack(values,identity){
     const key=fields.get(name)
     if(!key||raw===null||raw==='')continue
     if(key==='firmware'||key==='board'||key==='revision'){
+      if(key!=='revision'&&typeof raw!=='string')throw Error('IDENTITY')
       const v=key==='revision'?num(raw,0,1e9,true):String(raw).toLowerCase()
       if(key!=='revision'&&!/^[0-9a-f]{64}$/.test(v))throw Error('IDENTITY')
       if(identity[key]!=null&&identity[key]!==v)throw Error('IDENTITY')
@@ -121,7 +125,7 @@ export function createDecoder({onFrame,onEvent=()=>{},onRaw=()=>{},requireChecks
       }else if(dt<0&&row.t<1000&&(b===0||b===1)&&!wraps){
         event('RESTART');gap=true;delta=undefined;dt=0
       }else if(dt<0){event('ORDER');breakNext=true;return}
-      if(a!=null&&b!=null&&dt>0){
+      if(a!=null&&b!=null&&(dt>0||!gap)){
         if(wraps)event('SEQ_WRAP')
         else if(b===a){event('DUP');breakNext=true;return}
         else if(b<a){
@@ -131,7 +135,7 @@ export function createDecoder({onFrame,onEvent=()=>{},onRaw=()=>{},requireChecks
       }
       if(dt>0&&delta&&dt>2.5*delta){event('TIME_GAP',{ms:dt});gap=true}
       if(!gap&&dt>0)delta=delta?delta*.9+dt*.1:dt
-      for(const k of ['l','r','yaw','mask','pl','pr']){
+      for(const k of ['l','r','yaw','mask','pl','pr','v','target','targetL','targetR']){
         if(last[k]!=null&&row[k]==null)event('MISSING',{field:k})
       }
     }

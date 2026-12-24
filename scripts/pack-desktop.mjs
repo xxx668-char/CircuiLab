@@ -27,7 +27,7 @@ if(needsInstall){
   execFileSync(process.execPath,[process.env.npm_execpath,'ci','--ignore-scripts','--no-audit','--no-fund'],{cwd:xg,stdio:'inherit'})
 }
 for(const name of ['package.json','server.js','core','web','cad','sim','firmware','docs/firmware.md','docs/reproduce.md',
-  'scripts/reproduce.py','scripts/prepare-fw.py','scripts/serial-reader.ps1','node_modules/three/build',
+  'scripts/reproduce.py','scripts/prepare-fw.py','scripts/serial-reader.ps1','node_modules/three/LICENSE','node_modules/three/build',
   'node_modules/three/examples/jsm/controls/OrbitControls.js','node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js',
   'node_modules/fflate','node_modules/playwright-core']){
   fs.cpSync(path.join(xg,name),path.join(app,xg,name),{recursive:true,filter:f=>!/(?:__pycache__|\.pyc$|\.env$|\.local[\\/]|\.log$|\.pem$|providers\.json)/.test(f)})

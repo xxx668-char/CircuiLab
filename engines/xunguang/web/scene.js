@@ -3,8 +3,8 @@ import {OrbitControls} from './orbit.js'
 import {RoundedBoxGeometry} from './rounded.js'
 import {design} from './design.js'
 
-export function drawModel(element,spec,onPick){
- const model=design({wheelDiameter:spec.wheelMm,trackWidth:spec.trackMm,sensorOffset:spec.probeMm})
+export function drawModel(element,spec,onPick,carrier){
+ const model=design({wheelDiameter:spec.wheelMm,trackWidth:spec.trackMm,sensorOffset:spec.probeMm},carrier)
  let exploded=false
  const canvas=document.createElement('canvas')
  element.replaceChildren(canvas)
@@ -105,7 +105,7 @@ export function drawModel(element,spec,onPick){
    if(exploded){
     if(p.group==='left')obj.position.y+=33
     if(p.group==='right')obj.position.y-=33
-    obj.position.z+=({controller:65,driver:42,chassis:20,battery:-12,sensor:-8,caster:-16})[p.group]||0
+    obj.position.z+=({controller:65,carrier:42,driver:42,chassis:20,battery:-12,sensor:-8,caster:-16})[p.group]||0
    }
   }
   plane.visible=!exploded;fit();return exploded

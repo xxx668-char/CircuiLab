@@ -34,6 +34,7 @@
 <div class="hud" id="revBar" hidden>
   <label for="revSelect">修订</label><select id="revSelect"></select>
   <button id="diffBtn" aria-pressed="false" disabled><i data-icon="diff"></i>对比 Diff</button>
+  <button id="mentorBtn" aria-controls="mentorDrawer" aria-expanded="false" disabled title="定位问题、查看原因，在独立副本中修复"><i data-icon="ai"></i>工程导师</button>
   <button id="localEditBtn" aria-controls="localEditCard" aria-expanded="false" disabled>局部改板</button>
   <button id="rollbackBtn" disabled><i data-icon="clock"></i>回滚到此版</button>
   <button id="diffBadge" hidden></button>
@@ -108,6 +109,15 @@
 <div id="telemetry" hidden></div>
 <aside id="layerDrawer" hidden><h3>图层与属性<button data-close="layerBtn">×</button></h3><div id="layers"></div><div class="routeTools"><label><input id="followWires" type="checkbox" checked>移动器件时调整端点走线</label><br><small>点击起止焊盘，V 放换层孔。G 拖动直线或过孔，按住 Shift 尝试推挤。</small></div><button id="single">单层聚焦　⇧S</button><h3>对象属性</h3><div id="inspect">选择器件、走线或网络查看属性</div></aside>
 </div>
+<aside id="mentorDrawer" aria-labelledby="mentorTitle" hidden>
+  <div class="mentor-head">
+    <h3 id="mentorTitle"><i data-icon="ai"></i>工程导师</h3>
+    <button id="mentorRefresh" title="重新检查当前板图">重新检查</button>
+    <button id="mentorClose" aria-label="关闭工程导师"><i data-icon="close"></i></button>
+  </div>
+  <div id="mentorNotice" role="status"></div>
+  <div id="mentorBody"></div>
+</aside>
 <div id="copilotResizer" class="v1-resizer" data-resize="right" role="separator" aria-orientation="vertical" aria-label="调整右侧 AI 副驾宽度" hidden></div>
 <aside id="copilotDrawer" hidden>
 <div class="copilot-head">

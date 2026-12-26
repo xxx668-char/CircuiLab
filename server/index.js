@@ -7,6 +7,7 @@ import {requireCandidate} from './candidate-adoption.js'
 import {attachPlacement,movePort} from './prelayout.js'
 import {boardPlans} from './board-plans.js'
 import {chatChannel} from './chat.js'
+import {createMentor} from './mentor.js'
 import {planPlacement} from '../core/eda/auto-board/placement-handoff.js'
 import {readPlanning} from '../core/eda/auto-board/planning-repair.js'
 import {restoreProfile,publicProfiles} from '../core/llm/profile-store.js'
@@ -105,7 +106,7 @@ function enclosureFit(workspace,board,body,bom){
   return {shell:{...report.shell,previewPositions},fit:report.fit}
 }
 
-export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,verifyNative,projectsRoot,
+export async function startServer({dataDir=path.join(root,'data'),port=0,converter,lookup=lookupCatalog,verifyNative,mentorVerifier,projectsRoot,
   pcbHarness={token:process.env.CIRCUILAB_HARNESS_TOKEN,projectId:process.env.CIRCUILAB_HARNESS_PROJECT_ID},smoke=process.env.CIRCUILAB_SMOKE==='1',headless=smoke||!!process.env.NODE_TEST_CONTEXT,rememberPort=!!process.versions.electron&&!smoke}={}){
   const store=createProjectStore(dataDir),boards=new Map()
   const providerStore=createProviderStore(dataDir)
@@ -200,6 +201,18 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
     return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[]
   }
   const revising=new Set()
+  const mentor=createMentor({project(id){
+    const prior=project(id)
+    // A later read-only task can be the first matching row, with no import path.
+    const source=store.recent().find(r=>r.id===prior.id&&r.workspaceDir===prior.workspace&&r.path)
+    if(source)return {...prior,row:source}
+    const file=workspaceFile(prior.workspace,'agent','project.circuilab.json')
+    if(fs.existsSync(file)){
+      const record=JSON.parse(fs.readFileSync(file,'utf8'))
+      if(record.id===prior.id&&record.workspaceDir===prior.workspace&&record.path)return {...prior,row:record}
+    }
+    return prior
+  },editable,revising,withEdaLock:tasks.withEdaLock,verify:mentorVerifier})
   async function revise(prior,body,rollback=false,candidate){
     if(revising.has(prior.workspace))throw Error('正在保存修订')
     revising.add(prior.workspace)
@@ -387,9 +400,17 @@ export async function startServer({dataDir=path.join(root,'data'),port=0,convert
         if(!req.headers['content-type']?.startsWith('application/json'))return send({error:'需要 JSON 请求'},415)
         const chunks=[]
         let size=0
-        const limitMiB=url==='/api/assistant/plans'?215:url.startsWith('/api/assistant/')?.1:url==='/api/pcb/run-task' ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
+        const limitMiB=url==='/api/assistant/plans'?215:url.startsWith('/api/assistant/')?.1:url==='/api/pcb/run-task'||url.startsWith('/api/mentor/') ? .02 : url==='/api/tasks'?215:url.endsWith('/enclosure-fit')?28:90
         for await(const part of req){if((size+=part.length)>limitMiB*1024*1024)throw Error('请求过大');chunks.push(part)}
         body=JSON.parse(Buffer.concat(chunks).toString()||'{}')
+      }
+      const lesson=url.match(/^\/api\/mentor\/(inspect|preview|apply|cancel|verify|undo|report)$/)
+      if(req.method==='POST'&&lesson){
+        const cancel=new AbortController()
+        res.once('close',()=>cancel.abort())
+          // Explicit copper rebuild opens two sequential, isolated editor sessions.
+          const timeout=lesson[1]==='verify'&&body?.repour===true?300000:150000
+          return send(await mentor(lesson[1],body,AbortSignal.any([cancel.signal,AbortSignal.timeout(timeout)])))
       }
       if(req.method==='POST'&&url==='/api/assistant/plans')return await plans.prepare(body,res,send)
       if(req.method==='POST'&&url==='/api/assistant/position'){

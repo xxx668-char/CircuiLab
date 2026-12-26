@@ -10,6 +10,7 @@ import {createCanvas,colors} from './pcb-canvas.js'
 import {fillModelSelectors,setupProviders} from './providers.js'
 import {setupEcosystem} from './ecosystem.js'
 import {setupDelivery} from './delivery.js'
+import {setupMentor} from './mentor.js'
 import {setupWorkbenchV1} from './workbench-v1.js'
 import {designStatus} from './design-status.js'
 import {createDesignHistory} from './design-history.js'
@@ -592,6 +593,7 @@ function updateRevisionControls(){
   $('#rotateBtn').disabled=saving||!getProjectId()||!selectedRef
   $('#localEditBtn').disabled=saving||!getProjectId()||!board?.components.length
   $('#deliveryBtn').disabled=saving
+  $('#mentorBtn').disabled=saving||!getProjectId()
   revSelect.disabled=saving||!latest
   $('#diffBtn').disabled=saving||revSelect.selectedIndex<1
   $('#rollbackBtn').disabled=saving||!selected||selected===latest
@@ -810,7 +812,13 @@ async function openFolder(path){
   if(!result.opened)toast(result.path)
   return result
 }
-setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder,onVerificationUpdate:updateVerification,onDfmUpdate:data=>wbV1?.setDfm(data)})
+const mentor=setupMentor({
+  api,esc,toast,getProjectId,openFolder,renderer,
+  boardHash:()=>board?.proof?.hash??revisions.at(-1)?.sha256,
+  showBoard(){wbV1?.setStage('review');switchView('pcb');drawer('layerBtn',false);clearDiff()},
+  getProfile:()=>manager.activeProfile()
+})
+setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder:openFolder,onVerificationUpdate:updateVerification,onDfmUpdate:data=>wbV1?.setDfm(data),onMentor:mentor.open})
 async function openBoard(args,{loaded,ref,title}={}){
   const request=++opening
   let b=loaded||cache.get(args.cached)||await api('boards/open',args)
@@ -821,6 +829,7 @@ async function openBoard(args,{loaded,ref,title}={}){
     b=await api('boards/open',{projectId:b.projectId})
   }
   if(request!==opening)return
+  mentor.close()
   const sameProject=b.projectId&&b.projectId===board?.projectId
   if(!sameProject||b.revision!==board?.revision){
     clearLocalEdit()

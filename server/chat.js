@@ -21,6 +21,14 @@ export function boundedHistory(rows,limit=3200){
 export function chatChannel({desktopStream,providerStore,skills,dataDir,lookup,tasks,conversations}){
   const recent=new Set()
   return async function chat(body,res,send){
+    if(body?.mentor){
+      const {kind,question}=body.mentor
+      const categories={width:'线宽',clearance:'铜间距',edge:'板边距离',via:'过孔',collision:'器件重叠',decoupling:'去耦布局',reroute:'局部重布'}
+      const questions={review:'如何手工复核？',after:'修复后还要检查什么？'}
+      if(!Object.hasOwn(categories,kind)||!Object.hasOwn(questions,question))return send({error:'导师问题超出范围'},400)
+      body={mentor:true,turnId:body.turnId,profileId:body.profileId,reasoningEffort:'low',history:[],
+        prompt:'PCB '+categories[kind]+'。'+questions[question]+' 仅作通用教学，请简明回答。'}
+    }
     if(typeof body?.prompt!=='string'||!body.prompt.trim()||body.prompt.length>6000||
        !/^[\da-f-]{36}$/i.test(body.turnId)||!Array.isArray(body.history)||body.history.length>8||
        body.history.some(t=>!['user','assistant'].includes(t?.role)||typeof t.text!=='string'||t.text.length>1600))
@@ -62,7 +70,7 @@ export function chatChannel({desktopStream,providerStore,skills,dataDir,lookup,t
       const memory=session?.memory
       const facts=memory?{current:memory.facts,notice:memory.notice,unknown:memory.pending.map(d=>d.text).slice(-4),confirmed:memory.accepted.map(d=>d.text).slice(-6)}:undefined
       if(memory)write({memory})
-      const match=skills.match({prompt:[...history.filter(x=>x.role==='user').slice(-1).map(x=>x.text),prompt].join('\n')})
+      const match=body.mentor?{}:skills.match({prompt:[...history.filter(x=>x.role==='user').slice(-1).map(x=>x.text),prompt].join('\n')})
       const refs=/资料|引用|出处|链接|依据|参考|文档|手册|教程|来源/.test(prompt)
         ?sourceLedger(match.knowledge).filter(r=>r.url).map(r=>({title:r.title,url:r.url})):[]
       // Look up only explicit public catalogue identifiers, never the original question.

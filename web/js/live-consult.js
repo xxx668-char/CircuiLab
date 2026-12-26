@@ -1,6 +1,23 @@
 
 // One conversation per task. No workspace paths, files, copper or model
 // credentials enter the consultation request.
+export async function consultText({prompt,history=[],settings,signal,onText}){
+  const res=await fetch('/api/assistant/chat',{method:'POST',headers:{'Content-Type':'application/json'},
+    signal,body:JSON.stringify({...settings,turnId:crypto.randomUUID(),history,prompt,research:false})})
+  if(!res.ok)throw Error((await res.json()).error||'咨询失败')
+  let buffer='',complete=false
+  for await(const text of res.body.pipeThrough(new TextDecoderStream())){
+    const lines=(buffer+text).split('\n');buffer=lines.pop()
+    for(const line of lines.filter(Boolean)){
+      const msg=JSON.parse(line)
+      if(msg.error)throw Error(msg.error)
+      if(msg.text)onText(msg.text)
+      if(msg.done)complete=true
+    }
+  }
+  if(!complete)throw Error('回复中断')
+}
+
 export function liveConsult(input){
   const host=document.createElement('div')
   host.className='live-consult';host.hidden=true
@@ -25,23 +42,9 @@ export function liveConsult(input){
     close.onclick=()=>{if(row.controller)controller.abort();else{host.hidden=true;host.replaceChildren();rows.delete(id)}}
     node.append(close,label,answer)
     select(id)
-    let complete=false
     try{
       const question='当前进度 '+(task.progress||0)+'%，'+(task.placement?'已选布局':'布局尚待核实')+'。仅解释，不更改任务。'+prompt
-      const res=await fetch('/api/assistant/chat',{method:'POST',headers:{'Content-Type':'application/json'},
-        signal:controller.signal,body:JSON.stringify({...settings,turnId:crypto.randomUUID(),history:row.history,prompt:question,research:false})})
-      if(!res.ok)throw Error((await res.json()).error||'咨询失败')
-      let buffer=''
-      for await(const text of res.body.pipeThrough(new TextDecoderStream())){
-        const lines=(buffer+text).split('\n');buffer=lines.pop()
-        for(const line of lines.filter(Boolean)){
-          const msg=JSON.parse(line)
-          if(msg.error)throw Error(msg.error)
-          if(msg.text)answer.textContent+=msg.text
-          if(msg.done)complete=true
-        }
-      }
-      if(!complete)throw Error('回复中断')
+      await consultText({prompt:question,history:row.history,settings,signal:controller.signal,onText:text=>{answer.textContent+=text}})
       row.history=[...row.history,{role:'user',text:prompt.slice(0,1600)},{role:'assistant',text:answer.textContent.slice(0,1600)}].slice(-8)
       label.textContent='仅咨询 · 未改板'
     }catch(error){

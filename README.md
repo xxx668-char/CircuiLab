@@ -13,7 +13,11 @@ CircuiLab is a local-first AI PCB design workstation for JLCEDA Pro and KiCad.
 
 ## Quick start
 
-**Windows x64 portable (no Node.js needed):** download and extract the [v0.7.7 portable ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7), then double-click `CircuiLab.exe` inside the extracted folder. Keep the folder intact. The two no-key KiCad demo boards and their guide are included in `examples/circuilab-kicad-demo/` next to the executable.
+**Windows x64 portable** — extract the [public v0.9.2 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.9.2) and run `CircuiLab.exe`. No Node.js or model key is required for local DFM. Keep the folder intact. The two KiCad practice boards and guide are in `examples/circuilab-kicad-demo/`.
+
+**Engineering Mentor is in development.** In this checkout, open the narrow practice board, choose **工程导师**, locate the highlighted segment and review a change from 0.10 to 0.15 mm. Save a copy and reopen the project to see what still needs native verification. [Walkthrough and limits](docs/ENGINEERING_MENTOR.md) · [Local verification](docs/MENTOR_VERIFICATION.md) · [Contributing](CONTRIBUTING.md) · [Private reporting](SECURITY.md).
+
+[Preview notes and maintenance evidence · 工程导师试用说明与维护记录](docs/MENTOR_PREVIEW.md)
 
 See the [v0.7.7 clean Windows verification](docs/V077_CLEAN_WINDOWS_VERIFICATION.md) for the anonymous download, checksum, and offline demo results.
 
@@ -21,6 +25,7 @@ See the [v0.7.7 clean Windows verification](docs/V077_CLEAN_WINDOWS_VERIFICATION
 
 ~~~powershell
 npm.cmd ci
+npm.cmd ci --prefix engines/xunguang --ignore-scripts
 npm.cmd start
 ~~~
 
@@ -69,11 +74,11 @@ The development build supports a placement checkpoint before routing, a locked h
 
 The development branch adds stage-specific hardware checklists, review of electrical changes and a JLCEDA Pro layout comparison mode. [Verification notes](docs/CHECKLIST_AND_COMPARISON.md) distinguish real native checks from offline tests and list unresolved checks.
 
-**Development snapshot v0.9.2.** This branch adds per-revision drawing history, compact and detailed progress views, a pin-to-net review table, guided routing and automatic outline comparison. See the [layout and routing verification report](docs/LAYOUT_AND_HANDOFF_VERIFICATION.md) for the native checks and remaining limits. The portable download above is still v0.7.7.
+**Development branch 1.0.0-rc.2.** Engineering Mentor runs locally on supported KiCad and JLCEDA geometry. The optional online tutor explains general concepts on request. The [layout and routing verification report](docs/LAYOUT_AND_HANDOFF_VERIFICATION.md) covers earlier tests. The public v0.9.2 ZIP predates Engineering Mentor.
 
 For AI-generated JLCEDA designs, public research is on by default. It searches public catalog identifiers using manufacturer sites, LCSC, Bing, GitHub and Electronics Stack Exchange. Turn off **检索公开资料** to disable these lookups. The model and EDA library have separate network requirements. Search matches alone cannot verify a pinout.
 
-CircuiLab is under active development. The current release (v0.7.7) covers
+CircuiLab is under active development. The public release (v0.9.2) covers
 module design, schematic and PCB generation for JLCEDA Pro and KiCad,
 manual-edit diff and rollback, 3D enclosure fit checks, and DFM delivery packs.
 
@@ -108,14 +113,16 @@ See the [full benchmark report](benchmarks/RESULTS.md) for per-pin distances, va
 
 [从命令行启动 AI 画板、观看进度与检查交付](CLI.md)
 
-## 试用 0.7.7
+## 试用公开版与工程导师开发版
+
+工程导师在当前开发分支提供逐段定位、离线讲解、修复预览、保存独立副本、撤销与原生补验。公开版 v0.9.2 可用于练习 DFM。体验导师请使用当前源码或本地候选包。[上手指南](docs/ENGINEERING_MENTOR.md) · [验收范围](docs/MENTOR_VERIFICATION.md) · [反馈与贡献](CONTRIBUTING.md)。
 
 DeepSeek 官方配置只保留最新 Flash，使用官方模型 ID `deepseek-flash`。已保存的官方配置在读取时自动更新。拉取模型只查询列表，测试连接会发送一条简短请求。
 
 [原理图操作与 0.7.2 验证报告](V072_VERIFICATION.md)
 
-- **Windows x64 便携版**：解压完整的 [v0.7.7 ZIP](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.7.7)，双击解压目录内的 `CircuiLab.exe`，不需要安装 Node.js。EXE 旁的 `examples/circuilab-kicad-demo/` 自带两份免密钥示例板和操作说明。
-- **源码版**：先安装 Node.js 22.18 或更高版本，在仓库根目录运行 `npm.cmd ci`，再双击 `start-circuilab.bat` 启动桌面版。
+- **Windows x64 便携版**可从 [v0.9.2 Release](https://github.com/xxx668-char/CircuiLab/releases/tag/v0.9.2) 下载。完整解压后双击 `CircuiLab.exe`，不需要安装 Node.js。EXE 旁的 `examples/circuilab-kicad-demo/` 自带两份免密钥练习板和操作说明。
+- **源码版**需要 Node.js 22.18 或更高版本。在仓库根目录依次运行 `npm.cmd ci`、`npm.cmd ci --prefix engines/xunguang --ignore-scripts`、`npm.cmd run desktop:start`。
 - **免密钥试跑**：分别打开两份示例板，在「交付与 DFM」中检查线宽：正常板 0.20 mm 通过，偏细板 0.10 mm 不通过。关闭原生 Gerber 和 STEP 选项后可以导出本地报告。详见[示例说明](examples/circuilab-kicad-demo/)。
 
 [v0.7.7 干净 Windows 验收报告](docs/V077_CLEAN_WINDOWS_VERIFICATION.md)记录公开 ZIP 的下载和校验、两块示例板的 DFM 结果与免密钥报告导出。

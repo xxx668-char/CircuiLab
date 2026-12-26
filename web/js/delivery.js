@@ -2,8 +2,9 @@ import {deliverySummary,reviewOptions} from './review-status.js'
 const $=selector=>document.querySelector(selector)
 const tiers={basic:'基础库',extended:'扩展库',unassigned:'未分配'}
 const statuses={pass:'通过',warn:'警告',fail:'失败'}
+const mentorKinds={traceWidth:'width',clearance:'clearance',edgeClearance:'edge',viaDrill:'via',annularRing:'via',collision:'collision'}
 
-export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVerificationUpdate,onDfmUpdate}){
+export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVerificationUpdate,onDfmUpdate,onMentor}){
   const modal=$('#deliveryModal'),report=$('#dfmReport'),history=$('#packHistory')
   const detail=$('#packDetail'),status=$('#packStatus'),run=$('#runDfm'),generate=$('#exportPack')
   const native=$('#includeNativeGerber'),step=$('#includeStep3D')
@@ -29,12 +30,20 @@ export function setupDelivery({api,esc,safe,toast,getProjectId,onOpenFolder,onVe
       '<strong>'+(!passed?'未通过':summary.warn?'通过，需复核':'检查通过')+'</strong>'+
       '<span>通过 '+summary.pass+' · 警告 '+summary.warn+' · 失败 '+summary.fail+'</span></div>'+
       '<ul class="dfm-checks">'+checks.map(c=>'<li>'+badge(c.status,statuses[c.status])+
-        '<b>'+esc(c.label)+'</b><span>'+esc(c.detail)+'</span></li>').join('')+'</ul>'+
+        '<b>'+esc(c.label)+'</b><span>'+esc(c.detail)+'</span>'+
+        (mentorKinds[c.id]&&c.status!=='pass'?'<button data-mentor-kind="'+mentorKinds[c.id]+'">导师解读</button>':'')+'</li>').join('')+'</ul>'+
       '<h4>BOM 基础库分类</h4><p>基础库 '+b.basicCount+' · 扩展库 '+b.extendedCount+' · 未分配 '+b.unassignedCount+'</p>'+
       '<div class="dfm-bom"><table><thead><tr><th>位号</th><th>料号</th><th>值</th><th>封装</th><th>分类</th><th>替换建议</th></tr></thead><tbody>'+
       b.items.map(i=>'<tr><td>'+esc(i.designators.join(', '))+'</td><td>'+esc(i.part||'—')+'</td><td>'+esc(i.value||'—')+
         '</td><td>'+esc(i.footprint||'—')+'</td><td>'+esc(tiers[i.tier])+'</td><td>'+esc(i.suggestion||'—')+'</td></tr>').join('')+
       '</tbody></table></div><p>按本地规则与静态料号表估算，投产前请复核原生 DRC、封装与库存。</p>'
+  }
+  report.onclick=e=>{
+    const kind=e.target.closest('[data-mentor-kind]')?.dataset.mentorKind
+    if(!kind)return
+    if(getProjectId()!==projectId)return toast('工程已切换，请重新打开交付面板')
+    modal.close()
+    onMentor(kind)
   }
   function showPack(index){
     const pack=packs[index]

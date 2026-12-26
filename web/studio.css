@@ -766,3 +766,107 @@ footer .checks .is-bad {
 #homeJobs .home-job time { color:var(--muted); font-size:12px }
 #homeJobs .home-job .board-thumb { width:60px; height:38px; background:#101d2a; border-radius:4px }
 #homeJobs .home-job .thumb-missing { flex:none }
+
+/* The mentor shares the workbench rail. Keep the canvas and change controls
+   reachable even when the usual sidebars are open or resized. */
+.stage:has(#mentorDrawer:not([hidden])) > :is(#reviewRail,#copilotDrawer,.v1-resizer) { display:none }
+#revBar #mentorBtn[aria-expanded=true],.dfm-checks [data-mentor-kind] {
+  color:var(--copper); border-color:color-mix(in srgb,var(--copper) 42%,var(--border));
+  background:color-mix(in srgb,var(--copper) 8%,var(--surface))
+}
+.dfm-checks [data-mentor-kind] { margin-left:auto; padding:4px 8px; font-size:12px; flex:none }
+.dfm-checks li:has([data-mentor-kind]) { flex-wrap:wrap }
+.dfm-checks li>span:has(+[data-mentor-kind]) { color:var(--muted) }
+#mentorDrawer {
+  --mentor-orange:light-dark(#a33d07,#ffa35f);
+  --mentor-tint:color-mix(in srgb,var(--mentor-orange) 7%,var(--surface));
+  flex:0 0 clamp(318px,31vw,402px); min-height:0; border-left:1px solid var(--border);
+  background:var(--surface); display:flex; flex-direction:column; font-size:13px;
+  line-height:1.6; overflow-wrap:anywhere; color:var(--text)
+}
+.mentor-head,.mentor-row,.mentor-end { display:flex; align-items:center; gap:8px }
+.mentor-head { padding:9px 14px; border-bottom:1px solid var(--border) }
+.mentor-head h3 { margin-right:auto; gap:7px; font-size:15px }
+#mentorDrawer button { padding:6px 10px; font-size:13px; flex:none; max-width:100%; white-space:normal }
+#mentorDrawer button svg { width:15px; height:15px }
+#mentorDrawer :is(#mentorClose,#mentorRefresh,#mentorFeedback) { border-color:transparent; color:var(--muted); padding:6px; font-size:12px }
+#mentorDrawer :is(#mentorClose,#mentorRefresh,#mentorFeedback):hover { background:var(--up); color:var(--text) }
+#mentorNotice:not(:empty) { padding:10px 16px; color:var(--muted); background:var(--up) }
+#mentorNotice.is-error { color:light-dark(#af291b,#ff9386) }
+#mentorBody {
+  padding:0 16px 10px; min-height:0; flex:1; overflow:auto; scrollbar-width:thin;
+  display:flex; flex-direction:column; gap:13px; overscroll-behavior:contain
+}
+#mentorBody>* { flex:none }
+#mentorBody>.mentor-row:first-child { padding-top:14px; justify-content:space-between }
+.mentor-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-bottom:1px solid var(--border) }
+#mentorDrawer .mentor-tabs button {
+  background:transparent; border:0; border-radius:0; color:var(--muted); padding:10px 4px;
+  outline-offset:-3px; font-variant-numeric:tabular-nums
+}
+#mentorDrawer .mentor-tabs button:hover { background:var(--up); color:var(--text) }
+#mentorDrawer .mentor-tabs button[aria-pressed=true] {
+  color:var(--mentor-orange); font-weight:600; box-shadow:inset 0 -2px currentColor
+}
+.mentor-select { display:flex; gap:10px; align-items:center; color:var(--muted); font-size:12px }
+.mentor-select select { flex:1; color:var(--text); text-overflow:ellipsis; padding:6px 26px 6px 10px }
+.mentor-row { flex-wrap:wrap }
+.mentor-card>.mentor-row { justify-content:space-between; flex-wrap:nowrap; margin:8px 0 12px }
+.mentor-card strong { font:600 13px/1.5 var(--mono) }
+#mentorDrawer #mentorLocate { padding:5px 9px; font-size:12px; gap:5px }
+.mentor-metrics {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border:1px solid var(--border);
+  border-radius:7px; overflow:hidden; background:var(--up)
+}
+.mentor-metrics div { padding:10px 12px; font-size:12px; color:var(--muted) }
+.mentor-metrics div:first-child { background:var(--mentor-tint); color:var(--mentor-orange) }
+.mentor-metrics div+div { border-left:1px solid var(--border) }
+.mentor-metrics b { display:block; font:600 20px/1.35 var(--mono); font-variant-numeric:tabular-nums; color:var(--text) }
+.mentor-metrics div:first-child b,#mentorDrawer .mentor-metrics small { color:inherit }
+.mentor-lesson { border-top:1px solid var(--border); padding-top:12px }
+.mentor-lesson p,#mentorDrawer details p,#mentorShare p { margin:3px 0 10px }
+.mentor-lesson b { color:var(--muted); font-size:12px }
+.mentor-lesson p { color:var(--text); line-height:1.65 }
+.mentor-lesson p:last-child { margin-bottom:0 }
+#mentorDrawer .primary { padding:9px 12px; background:#b8490c; border-color:#b8490c; box-shadow:none; color:white }
+#mentorDrawer :is(#mentorApply,#mentorFolder,#mentorReport) { flex:1 1 auto }
+#mentorDrawer .primary:hover { background:#a43c05 }
+#mentorDrawer summary { cursor:pointer; color:var(--muted); font-weight:500; list-style-position:inside }
+#mentorDrawer summary:hover { color:var(--text) }
+#mentorDrawer h4 { margin:0; font-size:14px }
+#mentorDrawer small { font-family:inherit; font-size:12px }
+.mentor-end { margin-top:auto; border-top:1px solid var(--border); padding-top:8px; justify-content:space-between }
+.mentor-note,.mentor-empty,#mentorShare { background:var(--up); border-radius:7px; padding:12px; margin-top:0 }
+#mentorAnswer:not(:empty),#mentorShare pre { white-space:pre-wrap; margin:10px 0 0; color:var(--text); line-height:1.65 }
+#mentorShare pre { margin:10px 0; font-family:inherit }
+#mentorStatus {
+  display:block; border-left:3px solid currentColor; border-radius:4px;
+  padding:8px 10px; font-size:14px; color:var(--mentor-orange);
+  background:color-mix(in srgb,currentColor 7%,var(--surface))
+}
+#mentorStatus[data-status=pending] { border-left-style:dashed }
+#mentorStatus[data-status=undone] { color:var(--muted) }
+#mentorStatus[data-status=passed] { color:light-dark(#047749,#46db99) }
+#mentorStatus:is([data-status=failed],[data-status=stale]) { color:light-dark(#af291b,#ff9386) }
+.mentor-local { margin:10px 0 3px; font-weight:600; color:var(--text) }
+.mentor-diff>div { border:1px solid var(--border); border-radius:6px; overflow:hidden }
+.mentor-diff>div+div { margin-top:10px }
+.mentor-diff b { display:block; font:600 13px/1.5 var(--mono); background:var(--up); padding:8px 10px }
+.mentor-diff dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px; margin:10px; font-size:12px }
+.mentor-diff dt,.mentor-diff dd { color:var(--muted) }
+.mentor-diff dd { margin:0; font:12px/1.6 var(--mono); text-wrap:pretty }
+.mentor-diff dt:last-of-type,.mentor-diff dd:last-child { font-weight:600; color:var(--text) }
+@media(max-width:1120px) {
+  .mentor-diff dl { margin:8px; gap:6px }
+  .mentor-diff dd { font-family:Consolas,var(--mono) }
+}
+@media(max-width:900px){
+  #revBar { height:auto; min-height:36px; padding:4px; gap:4px }
+  #revBar button { font-size:12px; padding-inline:6px }
+  #mentorDrawer { flex-basis:min(318px,48vw) }
+  #mentorBody { padding:0 12px 10px; gap:10px }
+  .mentor-metrics b { font-size:18px }
+}
+@media(max-width:620px){
+  #mentorDrawer { position:absolute; inset:0 0 0 auto; width:min(340px,100%); z-index:5 }
+}

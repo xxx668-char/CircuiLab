@@ -24,3 +24,9 @@ jobs:
       - run: npm test
         env:
           CIRCUILAB_TEST_PACKED_DEMO: '1'
+      - run: npm run test:mentor
+        env:
+          CIRCUILAB_PACKED_WEB: '1'
+          CIRCUILAB_MENTOR_BROWSER: msedge
+      - run: npm run test:portable
+      - run: npm run test:desktop -- --packed

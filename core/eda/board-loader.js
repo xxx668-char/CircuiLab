@@ -179,9 +179,12 @@ export function parseEpcb2(text,name='板图.epcb2',library=new Map()){
     }
     if(type==='COMPONENT'){
       const a=attrs.get(id)||d.attrs||{}
-      const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value:a.Value||a.Name||a.Footprint,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
-      c.footprint=a['Supplier Footprint']||a['Footprint Name']||a.Footprint
+      // PCB instances can reference the DEVICE document instead of repeating
+      // its value. An explicit instance value always takes precedence.
       const device=devices.get(a.Device)
+      const value=a.Value??d.attrs?.Value??device?.Value??a.Name??a.Footprint
+      const c={id,locked:!!d.locked,x:mm(d.x),y:-mm(d.y),ref:a.Designator||d.designator||id,value,angle:d.angle||0,layer:layer||'TOP',w:2,h:2}
+      c.footprint=a['Supplier Footprint']||a['Footprint Name']||a.Footprint
       c.part=a['Supplier Part']||a.LCSC||device?.['Supplier Part']
       const manufacturerPart=a['Manufacturer Part']||device?.['Manufacturer Part']
       if(typeof manufacturerPart==='string'&&manufacturerPart.trim())c.manufacturerPart=manufacturerPart.trim()

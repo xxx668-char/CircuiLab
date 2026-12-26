@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const demoDir=path.join('examples','circuilab-kicad-demo')
-const names=['README.md','circuilab-demo-ok.kicad_pcb','circuilab-demo-narrow.kicad_pcb']
+const names=['README.md',...['ok','narrow'].flatMap(kind=>['kicad_pcb','kicad_pro'].map(ext=>'circuilab-demo-'+kind+'.'+ext))]
 
 // Only stage the public tutorial, not other boards from a developer's checkout.
 export function stagePortableDemo(sourceRoot,portableRoot){

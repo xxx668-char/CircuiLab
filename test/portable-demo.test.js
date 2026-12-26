@@ -9,7 +9,7 @@ import {stagePortableDemo} from '../scripts/stage-portable-demo.mjs'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const demoPath=path.join('examples','circuilab-kicad-demo')
 const boards=[['circuilab-demo-ok.kicad_pcb',0.20,'pass'],['circuilab-demo-narrow.kicad_pcb',0.10,'fail']]
-const names=['README.md',...boards.map(([name])=>name)].sort()
+const names=['README.md',...boards.flatMap(([name])=>[name,name.replace('kicad_pcb','kicad_pro')])].sort()
 
 function temp(t){
   // Windows may put the system temp directory under AppData, outside allowed project roots.
@@ -64,6 +64,18 @@ test('portable demo: open both boards, compare local DFM and export the report w
       const line=dfm.checks.find(check=>check.id==='traceWidth')
       assert.equal(line.value,width)
       assert.equal(line.status,status)
+      const scan=await post('mentor/inspect',{projectId:board.projectId})
+      assert.equal(scan.findings.length,status==='pass'?0:1)
+      if(status==='fail'){
+        const projectId=board.projectId
+        const preview=await post('mentor/preview',{projectId,sourceHash:scan.sourceHash,findingId:scan.findings[0].id})
+        const revision=await post('mentor/apply',{projectId,previewId:preview.previewId})
+        assert.equal(revision.status,'pending')
+        const report=await post('mentor/report',{projectId,revisionId:revision.revisionId})
+        assert.equal(report.local.after.minWidth,.15)
+        assert.equal(report.native,null)
+        assert.notEqual(report.hash,report.sourceHash)
+      }
       const pack=await post(route+'export',{includeNativeGerber:false,includeStep3D:false})
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(pack.exportDir,'DFM_Report.json'))),dfm)
       assert.equal(fs.readFileSync(path.join(folder,name),'utf8'),text)

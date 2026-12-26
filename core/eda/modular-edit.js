@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {atomicWrite} from '../runtime/project-store.js'
 import {analyzeBoardScope,scoped} from './erc-drc.js'
-import {parseBoardText} from './board-loader.js'
+import {parseBoardText,parseEpcb2} from './board-loader.js'
 import {checkLayout} from './auto-board/measure.js'
 import {routeBoard} from './auto-board/router.js'
 import {records,sexpr} from './board-loader.js'
@@ -65,7 +65,7 @@ export async function applyScopedPatch(input,action,opts={}){
 }
 
 // Locate direct children without reserializing unrelated KiCad objects or quoted strings.
-function forms(text,fn){
+export function forms(text,fn){
   let depth=0,start=0,last=0,result=''
   for(const {0:s,index} of text.matchAll(/"(?:\\.|[^"\\])*"|;[^\n]*|[()]/g)){
     if(s==='('&&depth++===1)start=index
@@ -80,7 +80,7 @@ function forms(text,fn){
 const num=n=>+n.toFixed(7)
 const inside=(b,r)=>b.x1>=r.x1-1e-7&&b.x2<=r.x2+1e-7&&b.y1>=r.y1-1e-7&&b.y2<=r.y2+1e-7
 const region=b=>({x1:0,y1:0,x2:b.width,y2:b.height})
-function transformEpcb(text,fn){
+export function transformEpcb(text,fn){
   const rows=new Map(records(text).map(r=>[r.index,r]))
   return text.split(/(\|\s*(?=\{\s*"type"\s*:)|\r?\n)/).map((s,i)=>{
     if(i%2||!rows.has(i/2))return s
@@ -95,9 +95,11 @@ async function isolated(input,opts,modify){
   if(opts.expectedHash&&before!==opts.expectedHash)throw Error('源文件校验失败')
   const name=path.basename(opts.name||from||(text.trimStart().startsWith('(')?'board.kicad_pcb':'board.epcb2'))
   if(!/\.(kicad_pcb|epcb2)$/i.test(name))throw Error('板图格式无效')
-  const board=parseBoardText(text,name)
+  const read=raw=>opts.library&&/\.epcb2$/i.test(name)
+    ?parseEpcb2(raw,name,new Map(opts.library)):parseBoardText(raw,name)
+  const board=read(text)
   const {updated,changed,validate}=await modify(board,text,/\.kicad_pcb$/i.test(name),opts.scope||{})
-  const after=sha256(updated),check=parseBoardText(updated,name)
+  const after=sha256(updated),check=read(updated)
   if(after===before||opts.expectedAfterHash&&opts.expectedAfterHash!==after||!validate(check)||
     opts.postCheck&&!await opts.postCheck(check,analyzeBoardScope(check,opts.scope)))throw Error('复核失败，已回滚')
   opts.signal?.throwIfAborted()

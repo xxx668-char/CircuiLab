@@ -46,6 +46,14 @@ async function launch(){
       preload:path.join(here,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}})
   win.removeMenu()
   const web=win.webContents
+  const phase=smoke&&app.isPackaged&&process.env.CIRCUILAB_MENTOR_SMOKE
+  let blocked=0
+  if(phase)session.defaultSession.webRequest.onBeforeRequest((request,respond)=>{
+    const u=new URL(request.url)
+    const cancel=u.origin!==runtime.url||u.pathname.startsWith('/api/assistant/')||u.pathname.startsWith('/api/llm/')
+    if(cancel)blocked++
+    respond({cancel})
+  })
   web.setWindowOpenHandler(()=>({action:'deny'}))
   web.on('will-navigate',e=>e.preventDefault())
   web.on('console-message',(_,d)=>{if(d.level==='error')pageErrors.push(d.message)})
@@ -71,6 +79,14 @@ async function launch(){
     return files.filePaths[0]
   })
   await win.loadURL(runtime.url)
+  if(phase){
+    const {mentorSmoke}=await import('./mentor-smoke.mjs')
+    const info=await mentorSmoke(web,path.dirname(process.execPath),phase)
+    const ok=!pageErrors.length&&!blocked
+    console.log('CIRCUILAB_SMOKE_JSON:'+JSON.stringify({...info,packed:true,ok,pageErrors,blocked}))
+    app.quit()
+    return
+  }
   if(!smoke){
     if(process.argv.includes('--vehicle'))await web.executeJavaScript("document.querySelector('[data-nav=robot]')?.click()")
     win.show();return

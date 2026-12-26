@@ -33,6 +33,7 @@ for(const name of ['package.json','server.js','core','web','cad','sim','firmware
   fs.cpSync(path.join(xg,name),path.join(app,xg,name),{recursive:true,filter:f=>!/(?:__pycache__|\.pyc$|\.env$|\.local[\\/]|\.log$|\.pem$|providers\.json)/.test(f)})
 }
 stagePortableDemo(process.cwd(),dest)
+fs.copyFileSync('docs/MENTOR_TRIAL.txt',path.join(dest,'START-HERE.txt'))
 const lock=JSON.parse(fs.readFileSync('package-lock.json'))
 for(const [p,meta] of Object.entries(lock.packages)){
   if(!p.startsWith('node_modules/')||meta.dev)continue

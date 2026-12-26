@@ -16,6 +16,8 @@
     "test:vehicle-ui": "node scripts/robot-ui.mjs",
     "test:vehicle": "node scripts/robot-accept.mjs",
     "test:desktop": "node scripts/desktop-smoke.mjs",
+    "test:mentor": "node --test test/mentor-ui.mjs",
+    "test:portable": "node scripts/check-mentor-zip.mjs",
     "desktop:start": "electron desktop/main.mjs",
     "desktop:pack": "node scripts/pack-desktop.mjs"
   },

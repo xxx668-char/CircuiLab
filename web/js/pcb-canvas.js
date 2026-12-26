@@ -5,7 +5,7 @@ const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
 export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveComponent,onClearDiff,toast}){
   const ctx=canvas.getContext('2d'),mc=mini.getContext('2d')
   let board,W,H,s=1,ox=0,oy=0,dirty=false,mode='V',focus='',target,drag,ruler,region,space,diff
-  let components=new Map(),wire,preview
+  let components=new Map(),wire,preview,mentorItem
   let single=false,active='TOP',hidden=new Set(),cursor=[0,0],miniMap
   const lod=()=>s<6?'overview':s<=18?'mid':'detail'
   canvas.getLodLevel=lod
@@ -36,8 +36,8 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     invalidate()
   }
   new ResizeObserver(resize).observe(canvas)
-  function visible(o){return !o.layer||o.layer==='ALL'||!hidden.has(o.layer)&&(!single||active===o.layer)}
-  function matches(o){return !focus||o.net===focus||o.ref===focus}
+  function visible(o){return o===mentorItem||!o.layer||o.layer==='ALL'||!hidden.has(o.layer)&&(!single||active===o.layer)}
+  function matches(o){return mentorItem?o===mentorItem:!focus||o.net===focus||o.ref===focus}
   function show(o){ctx.globalAlpha=matches(o)?1:(diff ? .55 : .12)}
   const world=(x,y)=>[(x-ox)/s,(y-oy)/s]
   function trace(c,line){
@@ -188,6 +188,20 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
       }
     }
     ctx.globalAlpha=1
+    if(mentorItem){
+      const o=mentorItem
+      ctx.save()
+      pen(light?'#b74109':'#ffae56',false,2)
+      if('x1' in o){
+        ctx.lineWidth=Math.max(3/s,o.width)
+        ctx.beginPath();trace(ctx,[[o.x1,o.y1],[o.x2,o.y2]]);ctx.stroke()
+        for(const [x,y] of [[o.x1,o.y1],[o.x2,o.y2]]){
+          ctx.lineWidth=2/s
+          ctx.beginPath();ctx.arc(x,y,Math.max(5/s,o.width/2+3/s),0,Math.PI*2);ctx.stroke()
+        }
+      }else outline({...o,w:o.w+10/s,h:o.h+10/s})
+      ctx.restore()
+    }
     if(diff)drawDiff()
     if(region){
       const {x1,y1,x2,y2}=region
@@ -238,6 +252,8 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     rendered++
   }
   function spotlight(query,item){
+    mentorItem=null
+    delete canvas.dataset.mentorObject
     const key=query.trim().toUpperCase()
     const ref=board.components.find(o=>o.ref.toUpperCase()===key)
     const net=board.nets.find(n=>n.toUpperCase()===key)
@@ -252,6 +268,25 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     onScope(ref?{refs:[ref.ref]}:net?{nets:[net]}:null)
     onInspect(target||net&&{net,trackCount:board.tracks.filter(t=>t.net===net).length},selectedComponent())
     invalidate()
+  }
+  // Diagnostic object indexes are scoped to the loaded board. Never promote
+  // one segment to a net-wide edit scope, even when its net is named.
+  function locateObject({type,index,net,ref,layer}){
+    const item=({track:board.tracks,via:board.vias,component:board.components})[type]?.[index]
+    if(!item||ref&&item.ref!==ref||net&&item.net!==net||layer&&item.layer&&item.layer!==layer)return false
+    tool('V')
+    spotlight('',item)
+    mentorItem=item
+    canvas.dataset.mentorObject=type+':'+index
+    const line=type==='track'
+    const x=line?(item.x1+item.x2)/2:item.x,y=line?(item.y1+item.y2)/2:item.y
+    const w=line?Math.abs(item.x1-item.x2):item.w,h=line?Math.abs(item.y1-item.y2):item.h
+    resize()
+    autoFit=false
+    s=clamp(Math.min(W/(w+7),H/(h+7))*.72,.05,90)
+    ox=W/2-x*s;oy=H/2-y*s
+    invalidate()
+    return true
   }
   function selectedComponent(){return target?.ref&&components.get(target.ref)}
   function rotateSelected(){
@@ -393,7 +428,8 @@ export function createCanvas(canvas,mini,{onScope,onHud,onInspect,onMode,onMoveC
     if(tap&&shortcuts(e))rotateSelected()
   })
   window.addEventListener('blur',()=>{space=null;cancelDrag()})
-  const api={fit,tool,spotlight,invalidate,getLodLevel:lod,setDiff,rotateSelected,
+  const api={fit,tool,spotlight,invalidate,getLodLevel:lod,setDiff,rotateSelected,locateObject,
+    clearLocation(){if(mentorItem){spotlight('');fit()}},
     load(b,{preserve=false,ref=''}={}){
       board=b;components=new Map(b.components.map(c=>[c.ref,c]))
       space=null;setDiff(null)
